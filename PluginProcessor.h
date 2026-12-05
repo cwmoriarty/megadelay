@@ -1,0 +1,147 @@
+#pragma once
+
+#include "DelayEngine.h"
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <array>
+#include <atomic>
+#include <memory>
+
+class MegaDelayProcessor : public juce::AudioProcessor,
+                           private juce::ChangeListener
+{
+public:
+    static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
+
+    MegaDelayProcessor();
+    ~MegaDelayProcessor() override;
+
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override;
+    bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
+
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    void processBlockBypassed (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+
+    const juce::String getName() const override { return JucePlugin_Name; }
+    bool acceptsMidi() const override { return false; }
+    bool producesMidi() const override { return false; }
+    bool isMidiEffect() const override { return false; }
+    double getTailLengthSeconds() const override;
+
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+
+    void getStateInformation (juce::MemoryBlock& destData) override;
+    void setStateInformation (const void* data, int sizeInBytes) override;
+
+    juce::AudioProcessorValueTreeState& getAPVTS() noexcept { return apvts; }
+    juce::AudioPluginFormatManager& getFormatManager() noexcept { return formatManager; }
+    juce::KnownPluginList& getKnownPlugins() noexcept { return knownPlugins; }
+    juce::PropertiesFile* getScannerProperties() noexcept { return scannerProps.get(); }
+    juce::File getDeadMansPedalFile() const { return appDataDir.getChildFile ("DeadMansPedal.txt"); }
+    void saveKnownPluginsCache() const;
+
+    Layer3TapStrip& getTap (int index) noexcept { return taps[static_cast<size_t> (index)]; }
+    const Layer3TapStrip& getTap (int index) const noexcept { return taps[static_cast<size_t> (index)]; }
+    HostedSlot& getSlot (int index) noexcept { return taps[static_cast<size_t> (index)].getSlot(); }
+    DeletionPool& getDeletionPool() noexcept { return deletionPool; }
+
+    bool loadPluginOnTap (int tapIndex, const juce::PluginDescription& desc, juce::String* errorOut = nullptr);
+    void clearPluginOnTap (int tapIndex);
+    void panic() noexcept { safety.triggerPanic(); }
+
+    int getActiveTapCount() const noexcept;
+    void setActiveTapCount (int count);
+    bool isAutoScanning() const noexcept;
+
+    double getPreparedSampleRate() const noexcept { return preparedSampleRate.load (std::memory_order_acquire); }
+    int getPreparedBlockSize() const noexcept { return preparedBlockSize.load (std::memory_order_acquire); }
+    double getCurrentBpm() const noexcept { return currentBpm.load (std::memory_order_acquire); }
+    float getTapEffectiveDelayMs (int index) const noexcept;
+
+private:
+    struct RawGlobalParams
+    {
+        std::atomic<float>* timeMs = nullptr;
+        std::atomic<float>* sync = nullptr;
+        std::atomic<float>* parallelSerial = nullptr;
+        std::atomic<float>* feedback = nullptr;
+        std::atomic<float>* mix = nullptr;
+        std::atomic<float>* killDry = nullptr;
+        std::atomic<float>* trails = nullptr;
+        std::atomic<float>* numTaps = nullptr;
+    };
+
+    struct RawTapParams
+    {
+        std::atomic<float>* subdiv = nullptr;
+        std::atomic<float>* bypass = nullptr;
+        std::atomic<float>* loCut = nullptr;
+        std::atomic<float>* hiCut = nullptr;
+        std::atomic<float>* pan = nullptr;
+        std::atomic<float>* phase = nullptr;
+        std::atomic<float>* mute = nullptr;
+        std::atomic<float>* solo = nullptr;
+        std::atomic<float>* gain = nullptr;
+        std::atomic<float>* autoSleep = nullptr;
+    };
+
+    struct PendingTapRestore
+    {
+        bool hasPlugin = false;
+        juce::PluginDescription desc;
+        juce::MemoryBlock stateChunk;
+    };
+
+    void changeListenerCallback (juce::ChangeBroadcaster* source) override;
+    void processInternal (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi, bool isBypassed);
+    void processChunk (int chunkSamples, juce::AudioPlayHead* activePlayHead, bool isBypassed);
+    void applyTapRestores (std::array<PendingTapRestore, kNumTaps> restores);
+    void startDefaultPluginScanIfEmpty();
+
+    class AutoPluginScanner;
+    std::unique_ptr<AutoPluginScanner> autoScanner;
+
+    DeletionPool deletionPool;
+
+    juce::AudioPluginFormatManager formatManager;
+    juce::KnownPluginList knownPlugins;
+    std::unique_ptr<juce::PropertiesFile> scannerProps;
+    juce::File appDataDir;
+    juce::File knownPluginsXmlFile;
+
+    juce::AudioProcessorValueTreeState apvts;
+    RawGlobalParams rawGlobal;
+    std::array<RawTapParams, kNumTaps> rawTaps;
+
+    Layer1Clock clock;
+    Layer2Routing routing;
+    std::array<Layer3TapStrip, kNumTaps> taps;
+    Layer4Safety safety;
+
+    juce::AudioBuffer<float> dryBuf;
+    juce::AudioBuffer<float> tapBuf;
+    juce::AudioBuffer<float> wetAccum;
+    juce::AudioBuffer<float> feedbackBuf;
+    juce::AudioBuffer<float> serialPrevBuf;
+    juce::AudioBuffer<float> outScratchBuf;
+    juce::MidiBuffer scratchMidi;
+
+    juce::SmoothedValue<float> inputSendSmoother;
+    bool inputSendNeedsSnap = true;
+    bool wasBypassedLastBlock = false;
+
+    int allocatedBlockSize = 512;
+    std::atomic<double> preparedSampleRate { 44100.0 };
+    std::atomic<int> preparedBlockSize { 512 };
+    std::atomic<double> currentBpm { 120.0 };
+
+    JUCE_DECLARE_WEAK_REFERENCEABLE (MegaDelayProcessor)
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MegaDelayProcessor)
+};

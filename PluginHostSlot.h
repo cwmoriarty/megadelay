@@ -1,0 +1,81 @@
+#pragma once
+
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <atomic>
+#include <memory>
+#include <optional>
+#include <vector>
+
+struct LoadedPluginHandle
+{
+    std::unique_ptr<juce::AudioPluginInstance> plugin;
+    juce::AudioBuffer<float> scratchBuffer;
+};
+
+class DeletionPool : private juce::Timer
+{
+public:
+    DeletionPool() = default;
+    ~DeletionPool() override;
+
+    void retire (LoadedPluginHandle* ptr, std::atomic<int>* activeReaders);
+    void flushAll();
+
+private:
+    struct RetiredEntry
+    {
+        LoadedPluginHandle* ptr = nullptr;
+        std::atomic<int>* activeReaders = nullptr;
+        juce::int64 retiredTimeMs = 0;
+    };
+
+    void timerCallback() override;
+
+    juce::CriticalSection lock;
+    std::vector<RetiredEntry> pool;
+};
+
+class HostedSlot
+{
+public:
+    HostedSlot() = default;
+    ~HostedSlot();
+
+    bool loadPlugin (const juce::PluginDescription& desc,
+                     juce::AudioPluginFormatManager& fm,
+                     double sampleRate,
+                     int blockSize,
+                     DeletionPool* deletionPool,
+                     const juce::MemoryBlock* initialState = nullptr,
+                     juce::String* errorOut = nullptr);
+
+    void unload (DeletionPool* deletionPool);
+    void prepare (double sampleRate, int blockSize);
+    void releaseResources();
+
+    // Real-time audio thread entry point: lock-free, allocation-free.
+    void processAudio (juce::AudioBuffer<float>& stereoBuffer,
+                       juce::MidiBuffer& scratchMidi,
+                       juce::AudioPlayHead* playHead);
+
+    juce::AudioProcessorEditor* createEditor();
+    bool hasInstance() const noexcept { return handle.load (std::memory_order_acquire) != nullptr; }
+    int getLatencySamples() const noexcept { return latencySamples.load (std::memory_order_acquire); }
+    juce::String getPluginName() const;
+    std::optional<juce::PluginDescription> getDescription() const;
+
+    bool getState (juce::PluginDescription& outDesc, juce::MemoryBlock& outChunk) const;
+
+private:
+    mutable juce::CriticalSection metaLock;
+    std::optional<juce::PluginDescription> description;
+
+    std::atomic<LoadedPluginHandle*> handle { nullptr };
+    std::atomic<int> activeReaders { 0 };
+    std::atomic<int> latencySamples { 0 };
+
+    double currentSampleRate = 44100.0;
+    int currentBlockSize = 512;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (HostedSlot)
+};
