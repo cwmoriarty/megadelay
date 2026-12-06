@@ -982,7 +982,7 @@ void testRoutingViewToggleSchematicCircularAndInteraction()
     }
 }
 
-void testFeedbackSourceAndBucketB()
+void testFeedbackSourceAndZoneB()
 {
     // 1. Feedback tap source: FB Last vs FB All
     // With 2 taps: Tap 0 at 1/4 (10 ms) and Tap 1 at 1/1 (40 ms), feedback = 0.75:
@@ -1089,8 +1089,8 @@ void testFeedbackSourceAndBucketB()
         setFloatParam (p, "tap0res", 0.88f);
         setFloatParam (p, "tap0disp", 0.7f);
         setFloatParam (p, "tap0attack", 0.5f);
-        EXPECT_TRUE (p.hasActiveTapBucketBEffects (0));
-        EXPECT_TRUE (! p.hasActiveTapBucketBEffects (1));
+        EXPECT_TRUE (p.hasActiveTapZoneBEffects (0));
+        EXPECT_TRUE (! p.hasActiveTapZoneBEffects (1));
 
         juce::MidiBuffer midi;
         float peakOut = 0.0f;
@@ -2416,7 +2416,7 @@ int main (int argc, char** argv)
     testNaNAndInfDoNotPoisonTapFilters();
     testTimelineDragThresholdAndGestures();
     testRoutingViewToggleSchematicCircularAndInteraction();
-    testFeedbackSourceAndBucketB();
+    testFeedbackSourceAndZoneB();
     testVoiceDrawerAndPerTapFxUi();
     testFactoryPresetsAndUiMenu();
     testMacroParameterPickerAndUserPresets();

@@ -90,7 +90,7 @@ public:
     void setTapMacroParamIndex (int tapIndex, int paramIndex) noexcept;
     float getTapMacroMin (int tapIndex) const noexcept;
     float getTapMacroMax (int tapIndex) const noexcept;
-    bool hasActiveTapBucketBEffects (int tapIndex) const noexcept;
+    bool hasActiveTapZoneBEffects (int tapIndex) const noexcept;
     bool hasActiveTapShapeSettings() const noexcept;
     bool hasActiveLooperSettings() const noexcept;
 
@@ -139,7 +139,7 @@ private:
         std::atomic<float>* fbAllTaps = nullptr;
         std::atomic<float>* numTaps = nullptr;
 
-        // Bucket B Global
+        // Zone B Global
         std::atomic<float>* spacingMode = nullptr;
         std::atomic<float>* taper = nullptr;
         std::atomic<float>* drag = nullptr;
@@ -186,7 +186,7 @@ private:
         std::atomic<float>* autoSleep = nullptr;
         std::atomic<float>* serial = nullptr;
 
-        // Bucket B Per-Tap
+        // Zone B Per-Tap
         std::atomic<float>* reverse = nullptr;
         std::atomic<float>* pitch = nullptr;
         std::atomic<float>* fltMode = nullptr;

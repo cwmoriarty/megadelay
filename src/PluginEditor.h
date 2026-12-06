@@ -129,11 +129,11 @@ private:
         bool held = false;
     };
 
-    class BucketBDrawer : public juce::Component
+    class ZoneBDrawer : public juce::Component
     {
     public:
-        BucketBDrawer (MegaDelayEditor& ownerEditor, MegaDelayProcessor& processor);
-        ~BucketBDrawer() override;
+        ZoneBDrawer (MegaDelayEditor& ownerEditor, MegaDelayProcessor& processor);
+        ~ZoneBDrawer() override;
 
         void paint (juce::Graphics& g) override;
         void resized() override;
@@ -225,7 +225,7 @@ private:
         std::array<float, 6> vertDividers { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
         int numRows = 4;
 
-        JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BucketBDrawer)
+        JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ZoneBDrawer)
     };
 
     class TapStrip : public juce::Component,
@@ -310,7 +310,7 @@ private:
         juce::Label gainLabel { {}, "DB" };
         juce::Slider gainSlider;
 
-        // Expandable Bucket B per-tap playhead & voicing controls
+        // Expandable Zone B per-tap playhead & voicing controls
         juce::TextButton revBtn { "REV" };
         juce::Label pitchLabel { {}, "PITCH" };
         juce::ComboBox pitchBox;
@@ -414,7 +414,7 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> killDryAtt;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> trailsAtt;
 
-    BucketBDrawer voiceDrawer;
+    ZoneBDrawer voiceDrawer;
     MultitapTimeline timeline;
     RoutingDiagram routingDiagram;
     juce::Viewport tapViewport;

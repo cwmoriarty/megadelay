@@ -130,7 +130,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
     layout.add (std::make_unique<juce::AudioParameterInt> (
         juce::ParameterID { "numTaps", 1 }, "Active Taps", kMinTaps, kMaxTaps, kDefaultTaps));
 
-    // Bucket B Global Parameters
+    // Zone B Global Parameters
     layout.add (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { "spacingMode", 1 }, "Tap Spacing",
         juce::StringArray { "Subdiv", "Golden", "Bounce", "Euclid" }, 0));
@@ -296,7 +296,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
             juce::ParameterID { tapParamId (i, "serial"), 1 }, tapParamName (i, "Serial Blend"),
             juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
 
-        // Bucket B Per-Tap Parameters
+        // Zone B Per-Tap Parameters
         layout.add (std::make_unique<juce::AudioParameterBool> (
             juce::ParameterID { tapParamId (i, "reverse"), 1 }, tapParamName (i, "Reverse"), false));
 
@@ -1399,7 +1399,7 @@ float MegaDelayProcessor::getTapMacroMax (int tapIndex) const noexcept
     return ptr != nullptr ? juce::jlimit (0.0f, 1.0f, ptr->load (std::memory_order_relaxed)) : 1.0f;
 }
 
-bool MegaDelayProcessor::hasActiveTapBucketBEffects (int tapIndex) const noexcept
+bool MegaDelayProcessor::hasActiveTapZoneBEffects (int tapIndex) const noexcept
 {
     if (tapIndex < 0 || tapIndex >= kNumTaps)
         return false;

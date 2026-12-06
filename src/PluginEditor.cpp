@@ -919,7 +919,7 @@ void MegaDelayEditor::TapResourceMeter::paint (juce::Graphics& g)
 }
 
 //==============================================================================
-// MegaDelayEditor::MomentaryChickletButton & BucketBDrawer
+// MegaDelayEditor::MomentaryChickletButton & ZoneBDrawer
 //==============================================================================
 MegaDelayEditor::MomentaryChickletButton::MomentaryChickletButton (const juce::String& text)
     : juce::TextButton (text)
@@ -969,7 +969,7 @@ void MegaDelayEditor::MomentaryChickletButton::visibilityChanged()
         setHeld (false);
 }
 
-MegaDelayEditor::BucketBDrawer::BucketBDrawer (MegaDelayEditor& ownerEditor, MegaDelayProcessor& processor)
+MegaDelayEditor::ZoneBDrawer::ZoneBDrawer (MegaDelayEditor& ownerEditor, MegaDelayProcessor& processor)
     : editor (ownerEditor), proc (processor)
 {
     auto& apvts = proc.getAPVTS();
@@ -1200,12 +1200,12 @@ MegaDelayEditor::BucketBDrawer::BucketBDrawer (MegaDelayEditor& ownerEditor, Meg
     addAndMakeVisible (snapBBtn);
 }
 
-MegaDelayEditor::BucketBDrawer::~BucketBDrawer()
+MegaDelayEditor::ZoneBDrawer::~ZoneBDrawer()
 {
     releaseMomentarySwitches();
 }
 
-void MegaDelayEditor::BucketBDrawer::releaseMomentarySwitches()
+void MegaDelayEditor::ZoneBDrawer::releaseMomentarySwitches()
 {
     rubberBtn.setHeld (false);
     brakeBtn.setHeld (false);
@@ -1215,7 +1215,7 @@ void MegaDelayEditor::BucketBDrawer::releaseMomentarySwitches()
     proc.setMomentaryWarp (false);
 }
 
-void MegaDelayEditor::BucketBDrawer::refreshMacroMapState()
+void MegaDelayEditor::ZoneBDrawer::refreshMacroMapState()
 {
     auto syncLed = [] (juce::TextButton& btn, bool on)
     {
@@ -1246,7 +1246,7 @@ void MegaDelayEditor::BucketBDrawer::refreshMacroMapState()
     syncLed (snapBBtn, proc.hasMorphSnapshot (1));
 }
 
-void MegaDelayEditor::BucketBDrawer::paint (juce::Graphics& g)
+void MegaDelayEditor::ZoneBDrawer::paint (juce::Graphics& g)
 {
     const auto bounds = getLocalBounds().toFloat();
     if (bounds.isEmpty())
@@ -1291,7 +1291,7 @@ void MegaDelayEditor::BucketBDrawer::paint (juce::Graphics& g)
     }
 }
 
-void MegaDelayEditor::BucketBDrawer::resized()
+void MegaDelayEditor::ZoneBDrawer::resized()
 {
     auto r = getLocalBounds().reduced (10, 6);
     if (r.isEmpty())
@@ -1621,7 +1621,7 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
     configureActionButton (dspBtn);
     dspBtn.getProperties().set ("chickletHasLed", true);
     dspBtn.getProperties().set ("chickletLedColour", static_cast<int> (kAccentGreen));
-    dspBtn.getProperties().set ("chickletLedOn", proc.hasActiveTapBucketBEffects (index));
+    dspBtn.getProperties().set ("chickletLedOn", proc.hasActiveTapZoneBEffects (index));
     dspBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (kTextSecond));
     dspBtn.setTooltip ("Tap playhead voicing");
     dspBtn.onClick = [this]
@@ -1682,7 +1682,7 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
     configureDbGainSliderFormatting (gainSlider);
     gainSlider.updateText();
 
-    // Expandable Bucket B per-tap controls
+    // Expandable Zone B per-tap controls
     configureToggleTextButton (revBtn, juce::Colour (kSoloAmber), juce::Colour (kAccentInk));
     revBtn.setTooltip ("Reverse tap playhead");
     addChildComponent (revBtn);
@@ -2157,7 +2157,7 @@ void MegaDelayEditor::TapStrip::setFxExpanded (bool expanded)
     atkLabel.setVisible (fxExpanded);
     atkSlider.setVisible (fxExpanded);
 
-    dspBtn.getProperties().set ("chickletLedOn", fxExpanded || proc.hasActiveTapBucketBEffects (index));
+    dspBtn.getProperties().set ("chickletLedOn", fxExpanded || proc.hasActiveTapZoneBEffects (index));
     dspBtn.repaint();
     resized();
     repaint();
@@ -2604,7 +2604,7 @@ void MegaDelayEditor::TapStrip::refreshDynamicState (bool guiWindowOpen)
     guiBtn.setToggleState (guiWindowOpen, juce::dontSendNotification);
     bypassBtn.setEnabled (hasPlugin);
 
-    const bool dspLit = fxExpanded || proc.hasActiveTapBucketBEffects (index);
+    const bool dspLit = fxExpanded || proc.hasActiveTapZoneBEffects (index);
     if (static_cast<bool> (dspBtn.getProperties()["chickletLedOn"]) != dspLit)
     {
         dspBtn.getProperties().set ("chickletLedOn", dspLit);
@@ -3621,7 +3621,7 @@ private:
 };
 } // namespace
 
-void MegaDelayEditor::BucketBDrawer::showTapShapeCallout()
+void MegaDelayEditor::ZoneBDrawer::showTapShapeCallout()
 {
     juce::Component::SafePointer<MegaDelayEditor> safeEd (&editor);
     auto shaper = std::make_unique<TapShapeCallout> (proc, [safeEd]
@@ -3642,7 +3642,7 @@ void MegaDelayEditor::BucketBDrawer::showTapShapeCallout()
     box.setDismissalMouseClicksAreAlwaysConsumed (true);
 }
 
-void MegaDelayEditor::BucketBDrawer::showLooperCallout()
+void MegaDelayEditor::ZoneBDrawer::showLooperCallout()
 {
     juce::Component::SafePointer<MegaDelayEditor> safeEd (&editor);
     auto looper = std::make_unique<LooperCallout> (proc, [safeEd]
@@ -3659,7 +3659,7 @@ void MegaDelayEditor::BucketBDrawer::showLooperCallout()
     box.setDismissalMouseClicksAreAlwaysConsumed (true);
 }
 
-void MegaDelayEditor::BucketBDrawer::showGlobalMacroMap()
+void MegaDelayEditor::ZoneBDrawer::showGlobalMacroMap()
 {
     juce::Component::SafePointer<MegaDelayEditor> safeEd (&editor);
     auto mapper = std::make_unique<GlobalMacroMapCallout> (proc, [safeEd]
