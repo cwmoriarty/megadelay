@@ -13,3 +13,11 @@ Stay tuned, nerds.
 
 > [!NOTE]
 > 75% clunker engineered, 25% @cwmoriarty.
+
+<Hr>
+
+## Latest Release
+
+<!-- RELEASE-START -->
+_No releases published yet._
+<!-- RELEASE-END -->
