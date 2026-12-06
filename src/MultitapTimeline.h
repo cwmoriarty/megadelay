@@ -3,6 +3,7 @@
 #include "PluginProcessor.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <functional>
+#include <memory>
 
 class MultitapTimeline : public juce::Component,
                          public juce::TooltipClient
@@ -18,7 +19,13 @@ public:
     juce::Point<float> getTapHandlePosition (int tapIndex) const noexcept;
     juce::String getTooltip() override;
 
+    bool isEditingTapName() const noexcept { return nameEditor != nullptr && editingTap >= 0; }
+    juce::TextEditor* getActiveNameEditor() noexcept { return nameEditor.get(); }
+    void commitNameEdit();
+    void cancelNameEdit();
+
     void paint (juce::Graphics& g) override;
+    void resized() override;
     void mouseMove (const juce::MouseEvent& e) override;
     void mouseExit (const juce::MouseEvent& e) override;
     void mouseDown (const juce::MouseEvent& e) override;
@@ -32,9 +39,13 @@ private:
     float getTapGain (int tapIndex) const noexcept;
     float getTapPan (int tapIndex) const noexcept;
     bool isTapAudible (int tapIndex, bool anySolo) const noexcept;
+    void beginNameEdit (int tapIndex);
+    void updateNameEditorBounds();
     void endActiveGestures() noexcept;
 
     MegaDelayProcessor& proc;
+    std::unique_ptr<juce::TextEditor> nameEditor;
+    int editingTap = -1;
     int hoveredTap = -1;
     int draggedTap = -1;
     bool dragThresholdMet = false;

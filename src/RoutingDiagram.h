@@ -18,6 +18,12 @@ public:
     void advancePlayhead (float deltaSeconds) noexcept;
     void refresh();
 
+    bool isEditingTapName() const noexcept { return nameEditor != nullptr && editingTap >= 0; }
+    int getEditingTapIndex() const noexcept { return editingTap; }
+    juce::TextEditor* getActiveNameEditor() noexcept { return nameEditor.get(); }
+    void commitNameEdit();
+    void cancelNameEdit();
+
     juce::Rectangle<float> getTapNodeBounds (int tapIndex) const noexcept;
     juce::String getTooltip() override;
 
@@ -94,12 +100,17 @@ private:
                         const TapeLoopMetrics& loop) const;
 
     int hitTestTapNode (juce::Point<float> pt) const noexcept;
+    void beginNameEdit (int tapIndex);
+    void updateNameEditorBounds();
     void endActiveGesture() noexcept;
 
     MegaDelayProcessor& proc;
     bool circularMode = false;
     float playheadPhase = 0.08f;
     std::array<float, kNumTaps> tapPulseEnv {};
+
+    std::unique_ptr<juce::TextEditor> nameEditor;
+    int editingTap = -1;
 
     int hoveredTap = -1;
     int activeTap = -1;

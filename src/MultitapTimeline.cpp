@@ -28,7 +28,114 @@ MultitapTimeline::MultitapTimeline (MegaDelayProcessor& processor)
 
 MultitapTimeline::~MultitapTimeline()
 {
+    cancelNameEdit();
     endActiveGestures();
+}
+
+void MultitapTimeline::updateNameEditorBounds()
+{
+    if (nameEditor == nullptr || editingTap < 0 || editingTap >= proc.getActiveTapCount())
+        return;
+
+    const auto pos = getTapHandlePosition (editingTap);
+    const auto safeArea = getLocalBounds().reduced (6);
+    const juce::Rectangle<int> raw (juce::roundToInt (pos.x - 52.0f),
+                                    juce::roundToInt (pos.y - 26.0f),
+                                    104,
+                                    18);
+    nameEditor->setBounds (raw.constrainedWithin (safeArea));
+}
+
+void MultitapTimeline::beginNameEdit (int tapIndex)
+{
+    if (tapIndex < 0 || tapIndex >= proc.getActiveTapCount())
+        return;
+
+    commitNameEdit();
+    editingTap = tapIndex;
+
+    auto ed = std::make_unique<juce::TextEditor> ("TimelineTapNameEditor");
+    ed->setMultiLine (false);
+    ed->setReturnKeyStartsNewLine (false);
+    ed->setScrollbarsShown (false);
+    ed->setPopupMenuEnabled (true);
+    ed->setInputRestrictions (32);
+    ed->setFont (juce::FontOptions ("Google Sans", 10.0f, juce::Font::bold));
+    ed->setIndents (4, 1);
+    ed->setBorder (juce::BorderSize<int> (1));
+    ed->setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff0a0e0c));
+    ed->setColour (juce::TextEditor::textColourId, juce::Colour (kTlAccentGreen));
+    ed->setColour (juce::TextEditor::highlightColourId, juce::Colour (0x4474c69d));
+    ed->setColour (juce::TextEditor::highlightedTextColourId, juce::Colour (0xffffffff));
+    ed->setColour (juce::TextEditor::outlineColourId, juce::Colour (kTlAccentGreen));
+    ed->setColour (juce::TextEditor::focusedOutlineColourId, juce::Colour (0xff8fd4b2));
+    ed->setTextToShowWhenEmpty ("Tap " + juce::String (tapIndex + 1).paddedLeft ('0', 2),
+                                juce::Colour (kTlTextMuted));
+    ed->setText (proc.getTapCustomName (tapIndex), false);
+    ed->selectAll();
+
+    juce::Component::SafePointer<MultitapTimeline> safeThis (this);
+    ed->onReturnKey = [safeThis]
+    {
+        if (safeThis != nullptr)
+            safeThis->commitNameEdit();
+    };
+    ed->onEscapeKey = [safeThis]
+    {
+        if (safeThis != nullptr)
+            safeThis->cancelNameEdit();
+    };
+    ed->onFocusLost = [safeThis]
+    {
+        if (safeThis != nullptr)
+            safeThis->commitNameEdit();
+    };
+
+    nameEditor = std::move (ed);
+    updateNameEditorBounds();
+    addAndMakeVisible (*nameEditor);
+    nameEditor->grabKeyboardFocus();
+    repaint();
+}
+
+void MultitapTimeline::commitNameEdit()
+{
+    if (nameEditor == nullptr)
+        return;
+
+    const int targetTap = editingTap;
+    editingTap = -1;
+
+    auto ed = std::move (nameEditor);
+    ed->onReturnKey = nullptr;
+    ed->onEscapeKey = nullptr;
+    ed->onFocusLost = nullptr;
+
+    if (targetTap >= 0 && targetTap < kNumTaps)
+        proc.setTapCustomName (targetTap, ed->getText());
+
+    removeChildComponent (ed.get());
+    repaint();
+}
+
+void MultitapTimeline::cancelNameEdit()
+{
+    if (nameEditor == nullptr)
+        return;
+
+    editingTap = -1;
+    auto ed = std::move (nameEditor);
+    ed->onReturnKey = nullptr;
+    ed->onEscapeKey = nullptr;
+    ed->onFocusLost = nullptr;
+    removeChildComponent (ed.get());
+    repaint();
+}
+
+void MultitapTimeline::resized()
+{
+    updateNameEditorBounds();
+    repaint();
 }
 
 void MultitapTimeline::endActiveGestures() noexcept
@@ -66,10 +173,10 @@ juce::String MultitapTimeline::getTooltip()
 
         const auto sep = juce::String::fromUTF8 (" \xc2\xb7 ");
         return tapHeader + ": " + msStr + " (" + subdivStr + ")" + sep + dbStr
-             + sep + routeStr + sep + slotStr + " (double-click for plugin GUI)";
+             + sep + routeStr + sep + slotStr + " (click to rename, double-click for plugin GUI)";
     }
 
-    return "Timeline: drag tap handles vertically for DB and horizontally for Subdivision; double-click to open hosted plugin GUI";
+    return "Timeline: click tap handle to rename, drag vertically for DB and horizontally for Subdivision, double-click for plugin GUI";
 }
 
 void MultitapTimeline::refresh()
@@ -313,6 +420,7 @@ void MultitapTimeline::mouseExit (const juce::MouseEvent&)
 
 void MultitapTimeline::mouseDown (const juce::MouseEvent& e)
 {
+    commitNameEdit();
     endActiveGestures();
     draggedTap = hitTestTapHandle (e.position);
     hoveredTap = draggedTap;
@@ -384,17 +492,31 @@ void MultitapTimeline::mouseDrag (const juce::MouseEvent& e)
     repaint();
 }
 
-void MultitapTimeline::mouseUp (const juce::MouseEvent&)
+void MultitapTimeline::mouseUp (const juce::MouseEvent& e)
 {
+    const bool wasDragged = dragThresholdMet;
+    const int releasedTap = draggedTap;
+
     endActiveGestures();
     draggedTap = -1;
     dragThresholdMet = false;
     dragLockedAxisMaxMs = 0.0f;
+
+    if (! wasDragged && e.getNumberOfClicks() == 1 && releasedTap >= 0 && releasedTap < proc.getActiveTapCount())
+    {
+        if (hitTestTapHandle (e.position) == releasedTap)
+        {
+            beginNameEdit (releasedTap);
+            return;
+        }
+    }
+
     repaint();
 }
 
 void MultitapTimeline::mouseDoubleClick (const juce::MouseEvent& e)
 {
+    cancelNameEdit();
     const int hit = hitTestTapHandle (e.position);
     if (hit >= 0 && onOpenTapGui != nullptr)
         onOpenTapGui (hit);

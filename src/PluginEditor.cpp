@@ -652,7 +652,7 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
 
     titleLabel.setText ("Empty", juce::dontSendNotification);
     configureSmallLabel (titleLabel, juce::Justification::centredLeft, 11.5f, juce::Colour (kTextSecond));
-    titleLabel.setEditable (false, true, false);
+    titleLabel.setEditable (true, true, false);
     titleLabel.setColour (juce::Label::backgroundWhenEditingColourId, juce::Colour (kBgVfdScreen));
     titleLabel.setColour (juce::Label::textWhenEditingColourId, juce::Colour (kAccentGreen));
     titleLabel.setColour (juce::Label::outlineWhenEditingColourId, juce::Colour (kAccentGreen));

@@ -386,6 +386,7 @@ RoutingDiagram::RoutingDiagram (MegaDelayProcessor& processor)
 
 RoutingDiagram::~RoutingDiagram()
 {
+    cancelNameEdit();
     endActiveGesture();
 }
 
@@ -398,10 +399,116 @@ void RoutingDiagram::endActiveGesture() noexcept
     }
 }
 
+void RoutingDiagram::updateNameEditorBounds()
+{
+    if (nameEditor == nullptr || editingTap < 0 || editingTap >= proc.getActiveTapCount())
+        return;
+
+    const auto box = getTapNodeBounds (editingTap);
+    if (box.isEmpty())
+        return;
+
+    const bool twoLine = box.getHeight() >= 25.0f;
+    const int x = juce::roundToInt (box.getX() + 24.0f);
+    const int y = juce::roundToInt (twoLine ? (box.getY() + 2.0f) : (box.getCentreY() - 8.5f));
+    const int w = juce::jmax (72, juce::roundToInt (box.getWidth() - 44.0f));
+    const int h = twoLine ? 16 : 17;
+
+    const auto safeArea = getLocalBounds().reduced (6);
+    nameEditor->setBounds (juce::Rectangle<int> (x, y, w, h).constrainedWithin (safeArea));
+}
+
+void RoutingDiagram::beginNameEdit (int tapIndex)
+{
+    if (tapIndex < 0 || tapIndex >= proc.getActiveTapCount())
+        return;
+
+    commitNameEdit();
+    editingTap = tapIndex;
+
+    auto ed = std::make_unique<juce::TextEditor> ("TapNameEditor");
+    ed->setMultiLine (false);
+    ed->setReturnKeyStartsNewLine (false);
+    ed->setScrollbarsShown (false);
+    ed->setPopupMenuEnabled (true);
+    ed->setInputRestrictions (32);
+    ed->setFont (juce::FontOptions ("Google Sans", 10.0f, juce::Font::bold));
+    ed->setIndents (4, 1);
+    ed->setBorder (juce::BorderSize<int> (1));
+    ed->setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff0a0e0c));
+    ed->setColour (juce::TextEditor::textColourId, juce::Colour (kRdAccentGreen));
+    ed->setColour (juce::TextEditor::highlightColourId, juce::Colour (0x4474c69d));
+    ed->setColour (juce::TextEditor::highlightedTextColourId, juce::Colour (kRdTextWhite));
+    ed->setColour (juce::TextEditor::outlineColourId, juce::Colour (kRdAccentGreen));
+    ed->setColour (juce::TextEditor::focusedOutlineColourId, juce::Colour (0xff8fd4b2));
+    ed->setTextToShowWhenEmpty ("Tap " + juce::String (tapIndex + 1).paddedLeft ('0', 2),
+                                juce::Colour (kRdTextMuted));
+    ed->setText (proc.getTapCustomName (tapIndex), false);
+    ed->selectAll();
+
+    juce::Component::SafePointer<RoutingDiagram> safeThis (this);
+    ed->onReturnKey = [safeThis]
+    {
+        if (safeThis != nullptr)
+            safeThis->commitNameEdit();
+    };
+    ed->onEscapeKey = [safeThis]
+    {
+        if (safeThis != nullptr)
+            safeThis->cancelNameEdit();
+    };
+    ed->onFocusLost = [safeThis]
+    {
+        if (safeThis != nullptr)
+            safeThis->commitNameEdit();
+    };
+
+    nameEditor = std::move (ed);
+    updateNameEditorBounds();
+    addAndMakeVisible (*nameEditor);
+    nameEditor->grabKeyboardFocus();
+    repaint();
+}
+
+void RoutingDiagram::commitNameEdit()
+{
+    if (nameEditor == nullptr)
+        return;
+
+    const int targetTap = editingTap;
+    editingTap = -1;
+
+    auto ed = std::move (nameEditor);
+    ed->onReturnKey = nullptr;
+    ed->onEscapeKey = nullptr;
+    ed->onFocusLost = nullptr;
+
+    if (targetTap >= 0 && targetTap < kNumTaps)
+        proc.setTapCustomName (targetTap, ed->getText());
+
+    removeChildComponent (ed.get());
+    repaint();
+}
+
+void RoutingDiagram::cancelNameEdit()
+{
+    if (nameEditor == nullptr)
+        return;
+
+    editingTap = -1;
+    auto ed = std::move (nameEditor);
+    ed->onReturnKey = nullptr;
+    ed->onEscapeKey = nullptr;
+    ed->onFocusLost = nullptr;
+    removeChildComponent (ed.get());
+    repaint();
+}
+
 void RoutingDiagram::setCircularMode (bool circular) noexcept
 {
     if (circularMode != circular)
     {
+        commitNameEdit();
         circularMode = circular;
         hoveredTap = -1;
         repaint();
@@ -492,12 +599,12 @@ juce::String RoutingDiagram::getTooltip()
 
         return "Tap " + juce::String (idx + 1).paddedLeft ('0', 2) + " (" + title + ") / "
              + msStr + " / " + formatDbShort (gLin) + " / CPU " + cpuStr + " / RAM " + ramStr + " / " + route
-             + " - click: P/S, drag: DB, double-click: GUI";
+             + " - click playhead: rename, click P/S: routing, drag: DB, double-click: GUI";
     }
 
     return circularMode
-        ? "Tape Loop Routing: click head for P/S, drag vertically for DB, double-click for plugin GUI"
-        : "Schematic Routing: click playhead for P/S, drag vertically for DB, double-click for plugin GUI";
+        ? "Tape Loop Routing: click playhead to rename, click P/S badge for routing, drag vertically for DB, double-click for plugin GUI"
+        : "Schematic Routing: click playhead to rename, click P/S badge for routing, drag vertically for DB, double-click for plugin GUI";
 }
 
 void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayout,
@@ -1160,6 +1267,7 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
 
 void RoutingDiagram::resized()
 {
+    updateNameEditorBounds();
     repaint();
 }
 
@@ -1184,6 +1292,7 @@ void RoutingDiagram::mouseExit (const juce::MouseEvent&)
 
 void RoutingDiagram::mouseDown (const juce::MouseEvent& e)
 {
+    commitNameEdit();
     endActiveGesture();
     activeTap = hitTestTapNode (e.position);
     hoveredTap = activeTap;
@@ -1231,12 +1340,26 @@ void RoutingDiagram::mouseUp (const juce::MouseEvent& e)
     activeTap = -1;
     dragThresholdMet = false;
 
-    if (! wasDragged && e.getNumberOfClicks() == 1 && releasedTap > 0 && releasedTap < proc.getActiveTapCount())
+    if (! wasDragged && e.getNumberOfClicks() == 1 && releasedTap >= 0 && releasedTap < proc.getActiveTapCount())
     {
         if (hitTestTapNode (e.position) == releasedTap)
         {
-            const bool currentlySerial = proc.getTapSerialBlend (releasedTap) >= 0.5f;
-            proc.setTapSerialBlendParam (releasedTap, currentlySerial ? 0.0f : 1.0f);
+            const auto box = getTapNodeBounds (releasedTap);
+            const bool clickedRouteBadge = (releasedTap > 0)
+                                        && box.contains (e.position)
+                                        && (e.position.x >= box.getRight() - 22.0f)
+                                        && (box.getHeight() < 25.0f || e.position.y <= box.getY() + 18.0f);
+
+            if (clickedRouteBadge)
+            {
+                const bool currentlySerial = proc.getTapSerialBlend (releasedTap) >= 0.5f;
+                proc.setTapSerialBlendParam (releasedTap, currentlySerial ? 0.0f : 1.0f);
+            }
+            else
+            {
+                beginNameEdit (releasedTap);
+                return;
+            }
         }
     }
 
@@ -1245,6 +1368,7 @@ void RoutingDiagram::mouseUp (const juce::MouseEvent& e)
 
 void RoutingDiagram::mouseDoubleClick (const juce::MouseEvent& e)
 {
+    cancelNameEdit();
     const int hit = hitTestTapNode (e.position);
     if (hit >= 0 && onOpenTapGui != nullptr)
         onOpenTapGui (hit);

@@ -740,16 +740,42 @@ void testRoutingViewToggleSchematicCircularAndInteraction()
         }
     }
 
-    // 4. Verify interactive click (toggles P/S), vertical drag (adjusts DB gain with gesture), and double-click (GUI callback)
+    // 4. Verify tapping playhead opens inline name editing, clicking P/S badge toggles P/S, vertical drag adjusts DB, and double-click opens GUI
     proc.setActiveTapCount (6);
     routingComp->setCircularMode (false);
     int openedTapGui = -1;
     routingComp->onOpenTapGui = [&] (int idx) { openedTapGui = idx; };
 
-    const float prevSerial = proc.getTapSerialBlend (1);
-    const auto tap1Pt = routingComp->getTapNodeBounds (1).getCentre();
+    // 4a. Tapping center of Playhead 1 in Schematic mode opens inline name editor and commits custom name
+    const auto tap1Box = routingComp->getTapNodeBounds (1);
+    const auto tap1Pt = tap1Box.getCentre();
     routingComp->mouseDown (juce::MouseEvent (src, tap1Pt, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, routingComp, routingComp, now, tap1Pt, now, 1, false));
     routingComp->mouseUp   (juce::MouseEvent (src, tap1Pt, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, routingComp, routingComp, now, tap1Pt, now, 1, false));
+    EXPECT_TRUE (routingComp->isEditingTapName());
+    EXPECT_TRUE (routingComp->getEditingTapIndex() == 1);
+    if (auto* nameEd = routingComp->getActiveNameEditor())
+        nameEd->setText ("Warm Tape", false);
+    routingComp->commitNameEdit();
+    EXPECT_TRUE (! routingComp->isEditingTapName());
+    EXPECT_TRUE (proc.getTapCustomName (1) == "Warm Tape");
+
+    // 4b. Tapping Playhead 0 in Circular Tape-Loop mode also opens inline name editor and commits custom name
+    routingComp->setCircularMode (true);
+    const auto tap0CircPt = routingComp->getTapNodeBounds (0).getCentre();
+    routingComp->mouseDown (juce::MouseEvent (src, tap0CircPt, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, routingComp, routingComp, now, tap0CircPt, now, 1, false));
+    routingComp->mouseUp   (juce::MouseEvent (src, tap0CircPt, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, routingComp, routingComp, now, tap0CircPt, now, 1, false));
+    EXPECT_TRUE (routingComp->isEditingTapName());
+    if (auto* nameEd0 = routingComp->getActiveNameEditor())
+        nameEd0->setText ("Slap Head", false);
+    routingComp->commitNameEdit();
+    EXPECT_TRUE (proc.getTapCustomName (0) == "Slap Head");
+
+    // 4c. Clicking the P/S badge in the top-right corner of Playhead 1 toggles P <-> S
+    routingComp->setCircularMode (false);
+    const float prevSerial = proc.getTapSerialBlend (1);
+    const auto tap1RouteBadgePt = juce::Point<float> (tap1Box.getRight() - 10.0f, tap1Box.getY() + 8.0f);
+    routingComp->mouseDown (juce::MouseEvent (src, tap1RouteBadgePt, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, routingComp, routingComp, now, tap1RouteBadgePt, now, 1, false));
+    routingComp->mouseUp   (juce::MouseEvent (src, tap1RouteBadgePt, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, routingComp, routingComp, now, tap1RouteBadgePt, now, 1, false));
     EXPECT_TRUE (std::abs (proc.getTapSerialBlend (1) - prevSerial) > 0.5f);
 
     auto* gain1 = proc.getAPVTS().getParameter ("tap1gain");
@@ -769,12 +795,24 @@ void testRoutingViewToggleSchematicCircularAndInteraction()
     routingComp->mouseDoubleClick (juce::MouseEvent (src, tap1DragPt, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, routingComp, routingComp, now, tap1DragPt, now, 2, false));
     EXPECT_TRUE (openedTapGui == 1);
 
-    // 5. Clicking MD-1 again returns to normal editor and shrinks back for 2 taps
+    // 5. Clicking brand lockup again returns to normal editor, shrinks back for 2 taps, and timeline handle tap also edits name
     proc.setActiveTapCount (2);
     brandComp->mouseDown (juce::MouseEvent (src, badgePt, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, brandComp, brandComp, now, badgePt, now, 1, false));
     brandComp->mouseUp   (juce::MouseEvent (src, badgePt, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, brandComp, brandComp, now, badgePt, now, 1, false));
     EXPECT_TRUE (! ed.isRoutingViewVisible());
     EXPECT_TRUE (ed.getHeight() <= 380);
+
+    if (auto* tl = findTimelineChild (ed))
+    {
+        const auto h0 = tl->getTapHandlePosition (0);
+        tl->mouseDown (juce::MouseEvent (src, h0, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, tl, tl, now, h0, now, 1, false));
+        tl->mouseUp   (juce::MouseEvent (src, h0, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, tl, tl, now, h0, now, 1, false));
+        EXPECT_TRUE (tl->isEditingTapName());
+        if (auto* tlEd = tl->getActiveNameEditor())
+            tlEd->setText ("Lead Tap", false);
+        tl->commitNameEdit();
+        EXPECT_TRUE (proc.getTapCustomName (0) == "Lead Tap");
+    }
 }
 } // namespace
 
