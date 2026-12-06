@@ -2685,7 +2685,12 @@ public:
     }
 };
 
-class PluginQuickLoader : public juce::Component,
+struct EditorOwnedCallout : public juce::Component
+{
+    virtual void detachFromProcessor() = 0;
+};
+
+class PluginQuickLoader : public EditorOwnedCallout,
                           private juce::ListBoxModel
 {
 public:
@@ -2693,7 +2698,7 @@ public:
                        std::function<void (const juce::PluginDescription&)> onPickPlugin,
                        std::function<void()> onOpenManager,
                        std::function<void()> onLoadFile)
-        : proc (processor),
+        : proc (&processor),
           pickCallback (std::move (onPickPlugin)),
           managerCallback (std::move (onOpenManager)),
           fileCallback (std::move (onLoadFile))
@@ -2790,7 +2795,21 @@ public:
 
     ~PluginQuickLoader() override
     {
+        detachFromProcessor();
+    }
+
+    void detachFromProcessor() override
+    {
+        searchBox.onTextChange = nullptr;
+        searchBox.onNavigationKey = nullptr;
+        manageBtn.onClick = nullptr;
+        fileBtn.onClick = nullptr;
         listBox.setModel (nullptr);
+        pickCallback = nullptr;
+        managerCallback = nullptr;
+        fileCallback = nullptr;
+        proc = nullptr;
+        setLookAndFeel (nullptr);
     }
 
     void paint (juce::Graphics& g) override
@@ -2870,12 +2889,15 @@ public:
 private:
     void rebuildList()
     {
-        filtered = proc.getFilteredKnownPlugins (searchBox.getText(), true);
+        if (proc == nullptr)
+            return;
+
+        filtered = proc->getFilteredKnownPlugins (searchBox.getText(), true);
         listBox.updateContent();
         if (! filtered.isEmpty())
             listBox.selectRow (0);
 
-        const bool noneScanned = proc.getKnownPlugins().getNumTypes() == 0;
+        const bool noneScanned = proc->getKnownPlugins().getNumTypes() == 0;
         emptyLabel.setText (noneScanned ? "No scanned plugins yet — click Plugins..."
                                         : "No matching enabled plugins",
                             juce::dontSendNotification);
@@ -2901,7 +2923,7 @@ private:
             callOut->dismiss();
     }
 
-    MegaDelayProcessor& proc;
+    juce::WeakReference<MegaDelayProcessor> proc;
     std::function<void (const juce::PluginDescription&)> pickCallback;
     std::function<void()> managerCallback;
     std::function<void()> fileCallback;
@@ -2916,15 +2938,15 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PluginQuickLoader)
 };
 
-class TapMacroPickerCallout : public juce::Component,
+class TapMacroPickerCallout : public EditorOwnedCallout,
                               private juce::ListBoxModel
 {
 public:
     TapMacroPickerCallout (MegaDelayProcessor& processor, int tapIndex, std::function<void()> onChanged)
-        : proc (processor), tapIdx (tapIndex), changedCallback (std::move (onChanged))
+        : proc (&processor), tapIdx (tapIndex), changedCallback (std::move (onChanged))
     {
-        auto& apvts = proc.getAPVTS();
-        const auto& slot = proc.getSlot (tapIdx);
+        auto& apvts = processor.getAPVTS();
+        const auto& slot = processor.getSlot (tapIdx);
         const auto headerText = "Tap " + juce::String (tapIdx + 1).paddedLeft ('0', 2) + " \xc2\xb7 "
                               + (slot.hasInstance() ? slot.getPluginName() : juce::String ("No plugin loaded"));
         headerLabel.setText (headerText, juce::dontSendNotification);
@@ -3020,7 +3042,20 @@ public:
 
     ~TapMacroPickerCallout() override
     {
+        detachFromProcessor();
+    }
+
+    void detachFromProcessor() override
+    {
+        searchBox.onTextChange = nullptr;
+        searchBox.onNavigationKey = nullptr;
+        minSlider.onValueChange = nullptr;
+        maxSlider.onValueChange = nullptr;
+        minAtt.reset();
+        maxAtt.reset();
         listBox.setModel (nullptr);
+        changedCallback = nullptr;
+        proc = nullptr;
         setLookAndFeel (nullptr);
     }
 
@@ -3054,11 +3089,11 @@ public:
 
     void paintListBoxItem (int rowNumber, juce::Graphics& g, int width, int height, bool rowIsSelected) override
     {
-        if (! juce::isPositiveAndBelow (rowNumber, entries.size()))
+        if (proc == nullptr || ! juce::isPositiveAndBelow (rowNumber, entries.size()))
             return;
 
         const auto& item = entries.getReference (rowNumber);
-        const bool isActiveTarget = (item.index == proc.getTapMacroParamIndex (tapIdx));
+        const bool isActiveTarget = (item.index == proc->getTapMacroParamIndex (tapIdx));
         const auto rowRect = juce::Rectangle<float> (0.0f, 0.0f, static_cast<float> (width), static_cast<float> (height));
 
         if (isActiveTarget)
@@ -3092,12 +3127,15 @@ public:
 private:
     void rebuildList()
     {
+        if (proc == nullptr)
+            return;
+
         entries.clear();
         const auto q = searchBox.getText().trim();
         if (q.isEmpty() || juce::String ("Auto (First Parameter)").containsIgnoreCase (q))
             entries.add ({ -1, "Auto (First Parameter)" });
 
-        const auto allParams = proc.getSlot (tapIdx).getAutomatableParameters();
+        const auto allParams = proc->getSlot (tapIdx).getAutomatableParameters();
         for (const auto& p : allParams)
         {
             if (q.isEmpty() || p.name.containsIgnoreCase (q))
@@ -3105,7 +3143,7 @@ private:
         }
 
         listBox.updateContent();
-        const int activeIdx = proc.getTapMacroParamIndex (tapIdx);
+        const int activeIdx = proc->getTapMacroParamIndex (tapIdx);
         int rowToSelect = 0;
         for (int i = 0; i < entries.size(); ++i)
         {
@@ -3122,23 +3160,25 @@ private:
 
     void chooseRow (int row)
     {
-        if (! juce::isPositiveAndBelow (row, entries.size()))
+        if (proc == nullptr || ! juce::isPositiveAndBelow (row, entries.size()))
             return;
 
-        proc.setTapMacroParamIndex (tapIdx, entries[row].index);
+        proc->setTapMacroParamIndex (tapIdx, entries[row].index);
         reapplyMacroNow();
         listBox.repaint();
     }
 
     void reapplyMacroNow()
     {
-        if (const auto* macroPtr = proc.getAPVTS().getRawParameterValue ("vstMacro"))
-            proc.applyVstMacroEscalation (macroPtr->load (std::memory_order_relaxed));
+        if (proc == nullptr)
+            return;
+        if (const auto* macroPtr = proc->getAPVTS().getRawParameterValue ("vstMacro"))
+            proc->applyVstMacroEscalation (macroPtr->load (std::memory_order_relaxed));
         if (changedCallback != nullptr)
             changedCallback();
     }
 
-    MegaDelayProcessor& proc;
+    juce::WeakReference<MegaDelayProcessor> proc;
     int tapIdx = 0;
     std::function<void()> changedCallback;
 
@@ -3156,11 +3196,11 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TapMacroPickerCallout)
 };
 
-class GlobalMacroMapCallout : public juce::Component
+class GlobalMacroMapCallout : public EditorOwnedCallout
 {
 public:
     GlobalMacroMapCallout (MegaDelayProcessor& processor, std::function<void()> onChanged)
-        : proc (processor), changedCallback (std::move (onChanged))
+        : proc (&processor), changedCallback (std::move (onChanged))
     {
         headerLabel.setText ("MACRO PARAMETER MAPPING", juce::dontSendNotification);
         configureSmallLabel (headerLabel, juce::Justification::centredLeft, 11.0f, juce::Colour (kTextSecond));
@@ -3170,12 +3210,12 @@ public:
         viewport.setScrollBarsShown (true, false);
         addAndMakeVisible (viewport);
 
-        auto& apvts = proc.getAPVTS();
-        const int activeTaps = proc.getActiveTapCount();
+        auto& apvts = processor.getAPVTS();
+        const int activeTaps = processor.getActiveTapCount();
         for (int i = 0; i < activeTaps; ++i)
         {
             auto row = std::make_unique<TapMapRow>();
-            const auto& slot = proc.getSlot (i);
+            const auto& slot = processor.getSlot (i);
             const auto plugStr = slot.hasInstance() ? slot.getPluginName() : juce::String ("Empty");
             row->tapLabel.setText (juce::String (i + 1).paddedLeft ('0', 2) + " \xc2\xb7 " + plugStr, juce::dontSendNotification);
             configureSmallLabel (row->tapLabel, juce::Justification::centredLeft, 11.0f,
@@ -3183,7 +3223,7 @@ public:
             container.addAndMakeVisible (row->tapLabel);
 
             configureActionButton (row->targetBtn);
-            row->targetBtn.setButtonText (slot.getMacroTargetLabel (proc.getTapMacroParamIndex (i)));
+            row->targetBtn.setButtonText (slot.getMacroTargetLabel (processor.getTapMacroParamIndex (i)));
             row->targetBtn.setTooltip ("Choose macro parameter");
             const int capturedTap = i;
             auto* rawBtn = &row->targetBtn;
@@ -3223,6 +3263,24 @@ public:
 
     ~GlobalMacroMapCallout() override
     {
+        detachFromProcessor();
+    }
+
+    void detachFromProcessor() override
+    {
+        for (auto& r : rows)
+        {
+            if (r != nullptr)
+            {
+                r->targetBtn.onClick = nullptr;
+                r->minSlider.onValueChange = nullptr;
+                r->maxSlider.onValueChange = nullptr;
+                r->minAtt.reset();
+                r->maxAtt.reset();
+            }
+        }
+        changedCallback = nullptr;
+        proc = nullptr;
         setLookAndFeel (nullptr);
     }
 
@@ -3279,11 +3337,14 @@ private:
 
     void showParamMenuForTap (int tapIdx, juce::TextButton& btn)
     {
+        if (proc == nullptr)
+            return;
+
         juce::PopupMenu menu;
-        const int cur = proc.getTapMacroParamIndex (tapIdx);
+        const int cur = proc->getTapMacroParamIndex (tapIdx);
         menu.addItem (1, "Auto (First Parameter)", true, cur < 0);
 
-        const auto params = proc.getSlot (tapIdx).getAutomatableParameters();
+        const auto params = proc->getSlot (tapIdx).getAutomatableParameters();
         if (! params.empty())
         {
             menu.addSeparator();
@@ -3296,26 +3357,28 @@ private:
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&btn),
                             [safeThis, safeBtn, tapIdx] (int chosenId)
                             {
-                                if (safeThis == nullptr || chosenId <= 0)
+                                if (safeThis == nullptr || safeThis->proc == nullptr || chosenId <= 0)
                                     return;
 
                                 const int newIdx = (chosenId == 1) ? -1 : (chosenId - 100);
-                                safeThis->proc.setTapMacroParamIndex (tapIdx, newIdx);
+                                safeThis->proc->setTapMacroParamIndex (tapIdx, newIdx);
                                 if (safeBtn != nullptr)
-                                    safeBtn->setButtonText (safeThis->proc.getSlot (tapIdx).getMacroTargetLabel (newIdx));
+                                    safeBtn->setButtonText (safeThis->proc->getSlot (tapIdx).getMacroTargetLabel (newIdx));
                                 safeThis->notifyChanged();
                             });
     }
 
     void notifyChanged()
     {
-        if (const auto* macroPtr = proc.getAPVTS().getRawParameterValue ("vstMacro"))
-            proc.applyVstMacroEscalation (macroPtr->load (std::memory_order_relaxed));
+        if (proc == nullptr)
+            return;
+        if (const auto* macroPtr = proc->getAPVTS().getRawParameterValue ("vstMacro"))
+            proc->applyVstMacroEscalation (macroPtr->load (std::memory_order_relaxed));
         if (changedCallback != nullptr)
             changedCallback();
     }
 
-    MegaDelayProcessor& proc;
+    juce::WeakReference<MegaDelayProcessor> proc;
     std::function<void()> changedCallback;
     juce::Label headerLabel;
     juce::Viewport viewport;
@@ -3325,11 +3388,11 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GlobalMacroMapCallout)
 };
 
-class PresetSaveCallout : public juce::Component
+class PresetSaveCallout : public EditorOwnedCallout
 {
 public:
     PresetSaveCallout (MegaDelayProcessor& processor, std::function<void()> onSaved)
-        : proc (processor), savedCallback (std::move (onSaved))
+        : proc (&processor), savedCallback (std::move (onSaved))
     {
         headerLabel.setText ("Save User Preset", juce::dontSendNotification);
         configureSmallLabel (headerLabel, juce::Justification::centredLeft, 11.5f, juce::Colour (kTextSecond));
@@ -3350,7 +3413,7 @@ public:
         nameBox.setColour (juce::TextEditor::outlineColourId, juce::Colour (kVfdBezel));
         nameBox.setColour (juce::TextEditor::focusedOutlineColourId, juce::Colour (kAccentGreen));
         nameBox.setTooltip ("Enter preset name");
-        const auto initial = proc.isUserPresetActive() ? proc.getActivePresetDisplayName() : juce::String ("Custom Preset");
+        const auto initial = processor.isUserPresetActive() ? processor.getActivePresetDisplayName() : juce::String ("Custom Preset");
         nameBox.setText (initial, false);
         nameBox.selectAll();
         nameBox.onNavigationKey = [this] (const juce::KeyPress& key) -> bool
@@ -3390,6 +3453,15 @@ public:
 
     ~PresetSaveCallout() override
     {
+        detachFromProcessor();
+    }
+
+    void detachFromProcessor() override
+    {
+        nameBox.onNavigationKey = nullptr;
+        saveBtn.onClick = nullptr;
+        savedCallback = nullptr;
+        proc = nullptr;
         setLookAndFeel (nullptr);
     }
 
@@ -3411,11 +3483,14 @@ public:
 private:
     void commitSave()
     {
+        if (proc == nullptr)
+            return;
+
         const auto trimmed = nameBox.getText().trim();
         if (trimmed.isEmpty())
             return;
 
-        if (proc.saveUserPreset (trimmed))
+        if (proc->saveUserPreset (trimmed))
         {
             auto cb = savedCallback;
             if (auto* callOut = findParentComponentOfClass<juce::CallOutBox>())
@@ -3425,7 +3500,7 @@ private:
         }
     }
 
-    MegaDelayProcessor& proc;
+    juce::WeakReference<MegaDelayProcessor> proc;
     std::function<void()> savedCallback;
     juce::Label headerLabel;
     QuickFilterSearchBox nameBox { "PresetSaveName" };
@@ -3434,13 +3509,13 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PresetSaveCallout)
 };
 
-class TapShapeCallout : public juce::Component
+class TapShapeCallout : public EditorOwnedCallout
 {
 public:
     TapShapeCallout (MegaDelayProcessor& processor, std::function<void()> onChanged)
-        : proc (processor), changedCallback (std::move (onChanged))
+        : proc (&processor), changedCallback (std::move (onChanged))
     {
-        auto& apvts = proc.getAPVTS();
+        auto& apvts = processor.getAPVTS();
 
         headerLabel.setText ("GROOVE & TAP SHAPING", juce::dontSendNotification);
         configureSmallLabel (headerLabel, juce::Justification::centredLeft, 11.0f, juce::Colour (kTextSecond));
@@ -3450,9 +3525,11 @@ public:
         resetBtn.setTooltip ("Reset tap shaping");
         resetBtn.onClick = [this]
         {
+            if (proc == nullptr)
+                return;
             auto resetParam = [this] (const char* id, float plainVal)
             {
-                if (auto* p = proc.getAPVTS().getParameter (id))
+                if (auto* p = proc->getAPVTS().getParameter (id))
                     p->setValueNotifyingHost (p->convertTo0to1 (plainVal));
             };
             resetParam ("grooveSwing", 0.0f);
@@ -3498,6 +3575,24 @@ public:
 
     ~TapShapeCallout() override
     {
+        detachFromProcessor();
+    }
+
+    void detachFromProcessor() override
+    {
+        resetBtn.onClick = nullptr;
+        swingSlider.onValueChange = nullptr;
+        feelSlider.onValueChange = nullptr;
+        spreadSlider.onValueChange = nullptr;
+        skewSlider.onValueChange = nullptr;
+        randomSlider.onValueChange = nullptr;
+        swingAtt.reset();
+        feelAtt.reset();
+        spreadAtt.reset();
+        skewAtt.reset();
+        randomAtt.reset();
+        changedCallback = nullptr;
+        proc = nullptr;
         setLookAndFeel (nullptr);
     }
 
@@ -3530,7 +3625,7 @@ public:
     }
 
 private:
-    MegaDelayProcessor& proc;
+    juce::WeakReference<MegaDelayProcessor> proc;
     std::function<void()> changedCallback;
     juce::Label headerLabel;
     juce::TextButton resetBtn { "Reset" };
@@ -3553,13 +3648,13 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TapShapeCallout)
 };
 
-class LooperCallout : public juce::Component
+class LooperCallout : public EditorOwnedCallout
 {
 public:
     LooperCallout (MegaDelayProcessor& processor, std::function<void()> onChanged)
-        : proc (processor), changedCallback (std::move (onChanged))
+        : proc (&processor), changedCallback (std::move (onChanged))
     {
-        auto& apvts = proc.getAPVTS();
+        auto& apvts = processor.getAPVTS();
 
         headerLabel.setText ("FREEZE LOOPER CONTROLS", juce::dontSendNotification);
         configureSmallLabel (headerLabel, juce::Justification::centredLeft, 11.0f, juce::Colour (kTextSecond));
@@ -3601,6 +3696,19 @@ public:
 
     ~LooperCallout() override
     {
+        detachFromProcessor();
+    }
+
+    void detachFromProcessor() override
+    {
+        modeBox.onChange = nullptr;
+        halfBtn.onClick = nullptr;
+        revBtn.onClick = nullptr;
+        modeAtt.reset();
+        halfAtt.reset();
+        revAtt.reset();
+        changedCallback = nullptr;
+        proc = nullptr;
         setLookAndFeel (nullptr);
     }
 
@@ -3628,7 +3736,7 @@ public:
     }
 
 private:
-    MegaDelayProcessor& proc;
+    juce::WeakReference<MegaDelayProcessor> proc;
     std::function<void()> changedCallback;
     juce::Label headerLabel;
     juce::Label modeLabel { {}, "MODE" };
@@ -3655,7 +3763,6 @@ void MegaDelayEditor::ZoneBDrawer::showTapShapeCallout()
             safeEd->routingDiagram.refresh();
         }
     });
-    shaper->setLookAndFeel (&editor.lookAndFeel);
 
     const auto targetInEditor = shapeBtn.isShowing()
                                     ? editor.getLocalArea (&shapeBtn, shapeBtn.getLocalBounds())
@@ -3672,7 +3779,6 @@ void MegaDelayEditor::ZoneBDrawer::showLooperCallout()
         if (safeEd != nullptr)
             safeEd->voiceDrawer.refreshMacroMapState();
     });
-    looper->setLookAndFeel (&editor.lookAndFeel);
 
     const auto targetInEditor = loopBtn.isShowing()
                                     ? editor.getLocalArea (&loopBtn, loopBtn.getLocalBounds())
@@ -3689,7 +3795,6 @@ void MegaDelayEditor::ZoneBDrawer::showGlobalMacroMap()
         if (safeEd != nullptr)
             safeEd->voiceDrawer.refreshMacroMapState();
     });
-    mapper->setLookAndFeel (&editor.lookAndFeel);
 
     const auto targetInEditor = macroMapBtn.isShowing()
                                     ? editor.getLocalArea (&macroMapBtn, macroMapBtn.getLocalBounds())
@@ -3713,7 +3818,6 @@ void MegaDelayEditor::TapStrip::showMacroPicker()
                 safeStrip->refreshDynamicState (safeEd->hostWindows[static_cast<size_t> (tapIdx)] != nullptr);
         }
     });
-    picker->setLookAndFeel (&editor.lookAndFeel);
 
     const auto targetInEditor = macBtn.isShowing()
                                     ? editor.getLocalArea (&macBtn, macBtn.getLocalBounds())
@@ -3756,7 +3860,6 @@ void MegaDelayEditor::TapStrip::showLoadMenu()
             if (safeEd != nullptr)
                 safeEd->launchFileChooserForTap (tapIdx);
         });
-    loader->setLookAndFeel (&editor.lookAndFeel);
 
     juce::Rectangle<int> targetInEditor;
     if (pluginActionBtn.isShowing())
@@ -4004,6 +4107,22 @@ MegaDelayEditor::~MegaDelayEditor()
     activeFileChooser.reset();
     closeScannerDialog();
     closeAllHostWindows();
+
+    for (int i = getNumChildComponents() - 1; i >= 0; --i)
+    {
+        if (auto* callout = dynamic_cast<juce::CallOutBox*> (getChildComponent (i)))
+        {
+            for (int c = 0; c < callout->getNumChildComponents(); ++c)
+                if (auto* owned = dynamic_cast<EditorOwnedCallout*> (callout->getChildComponent (c)))
+                    owned->detachFromProcessor();
+
+            callout->setLookAndFeel (nullptr);
+            callout->exitModalState (0);
+            callout->setVisible (false);
+            removeChildComponent (callout);
+        }
+    }
+
     setLookAndFeel (nullptr);
 }
 
@@ -4588,7 +4707,6 @@ void MegaDelayEditor::showSavePresetCallout()
         if (safeEd != nullptr)
             safeEd->refreshAfterPresetLoaded();
     });
-    saver->setLookAndFeel (&lookAndFeel);
 
     const auto target = presetBtn.isShowing()
                             ? getLocalArea (&presetBtn, presetBtn.getLocalBounds())

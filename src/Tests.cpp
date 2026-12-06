@@ -15,7 +15,7 @@ void expect (bool cond, const char* expr, int line)
 {
     if (! cond)
     {
-        std::cerr << "FAIL [Tests.cpp:" << line << "]: " << expr << "\n";
+        std::cerr << "FAIL [Tests.cpp:" << line << "]: " << expr << std::endl;
         ++gFailures;
     }
 }
@@ -2721,10 +2721,10 @@ int main (int argc, char** argv)
 
     if (gFailures > 0)
     {
-        std::cerr << gFailures << " test assertion(s) failed.\n";
+        std::cerr << gFailures << " test assertion(s) failed." << std::endl;
         return 1;
     }
 
-    std::cout << "All MegaDelayTests passed.\n";
+    std::cout << "All MegaDelayTests passed." << std::endl;
     return 0;
 }
