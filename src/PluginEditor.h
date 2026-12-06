@@ -39,6 +39,9 @@ private:
         void drawLinearSlider (juce::Graphics& g, int x, int y, int width, int height,
                                float sliderPos, float minSliderPos, float maxSliderPos,
                                juce::Slider::SliderStyle style, juce::Slider& slider) override;
+        void drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height,
+                               float sliderPosProportional, float rotaryStartAngle,
+                               float rotaryEndAngle, juce::Slider& slider) override;
         int getSliderThumbRadius (juce::Slider& slider) override;
         void drawComboBox (juce::Graphics& g, int width, int height, bool isButtonDown,
                            int buttonX, int buttonY, int buttonW, int buttonH,
@@ -206,10 +209,13 @@ private:
         void mouseDoubleClick (const juce::MouseEvent& e) override;
 
         void setRowMode (bool isRowMode);
+        bool isFxBayActive() const noexcept { return fxBayActive; }
+        void setFxBayActive (bool active);
         bool isFxExpanded() const noexcept { return fxExpanded; }
         void setFxExpanded (bool expanded);
         void refreshDynamicState (bool guiWindowOpen);
         void showLoadMenu();
+        void triggerLoadOrClear();
         juce::Rectangle<float> getBadgeBounds() const noexcept { return badgeBounds; }
 
         bool isEditingTapName() const noexcept { return nameEditor != nullptr; }
@@ -220,6 +226,7 @@ private:
 
     private:
         void updateNameEditorBounds();
+        void updateBayVisibility();
 
         MegaDelayEditor& editor;
         MegaDelayProcessor& proc;
@@ -230,20 +237,22 @@ private:
         juce::String editingOriginalName;
         juce::uint32 editingStartMs = 0;
 
-        juce::TextButton sleepBtn { "AutoSleep" };
-        juce::TextButton sourceBtn { "P" };
+        juce::TextButton fxBtn { "FX" };
+        juce::TextButton sleepBtn { "" };
+        juce::TextButton sourceBtn { "" };
         juce::ComboBox subdivBox;
         juce::Label delayReadoutLabel;
         juce::Label pluginNameLabel;
 
+        juce::TextButton pluginActionBtn { "Load" };
         juce::TextButton guiBtn { "GUI" };
         juce::TextButton bypassBtn { "BYP" };
+        juce::TextButton dspBtn { "Voicing" };
         TapResourceMeter resourceMeter;
 
         juce::TextButton phaseBtn { juce::CharPointer_UTF8 ("\xc3\x98") };
         juce::TextButton muteBtn { "M" };
         juce::TextButton soloBtn { "S" };
-        juce::TextButton fxBtn { "FX" };
 
         juce::Label lpLabel { {}, "LPF" };
         juce::Slider lpSlider;
@@ -285,7 +294,9 @@ private:
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> dispAtt;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> atkAtt;
 
+        bool constructing = true;
         bool rowMode = true;
+        bool fxBayActive = false;
         bool fxExpanded = false;
         bool badgeHovered = false;
         bool sleepingState = false;
@@ -335,7 +346,7 @@ private:
     juce::Label tapCountLabel { {}, "8 Taps" };
     juce::TextButton addTapBtn { "+" };
     LayoutModeButton layoutToggleBtn;
-    juce::TextButton scanBtn { "Scan" };
+    juce::TextButton scanBtn { "Plugins" };
     LimiterLed limiterLed;
     juce::TextButton panicBtn { "Panic" };
 

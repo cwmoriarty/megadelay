@@ -314,12 +314,75 @@ void MegaDelayEditor::MegaDelayLookAndFeel::drawButtonText (juce::Graphics& g, j
 
     const int topOffset = hasLed ? 4 : 0;
     const int availH = juce::jmax (8, button.getHeight() - topOffset);
-    const float fontSize = juce::jmin (11.5f, static_cast<float> (availH) * 0.58f);
-    g.setFont (juce::FontOptions ("Google Sans", fontSize, juce::Font::plain));
 
     const auto textCol = button.findColour (ledOn ? juce::TextButton::textColourOnId
                                                   : juce::TextButton::textColourOffId)
-                             .withMultipliedAlpha (button.isEnabled() ? 1.0f : 0.45f);
+                             .withMultipliedAlpha (button.isEnabled() ? 1.0f : 0.50f);
+
+    if (props.contains ("chickletIcon"))
+    {
+        const auto iconType = props["chickletIcon"].toString();
+        const auto area = juce::Rectangle<float> (2.0f, static_cast<float> (topOffset),
+                                                  static_cast<float> (juce::jmax (6, button.getWidth() - 4)),
+                                                  static_cast<float> (availH));
+        const float cx = area.getCentreX();
+        const float cy = area.getCentreY();
+        g.setColour (textCol);
+
+        if (iconType == "zzz")
+        {
+            auto drawZ = [&] (float zx, float zy, float zw, float zh, float strokeW)
+            {
+                juce::Path z;
+                z.startNewSubPath (zx - zw * 0.5f, zy - zh * 0.5f);
+                z.lineTo (zx + zw * 0.5f, zy - zh * 0.5f);
+                z.lineTo (zx - zw * 0.5f, zy + zh * 0.5f);
+                z.lineTo (zx + zw * 0.5f, zy + zh * 0.5f);
+                g.strokePath (z, juce::PathStrokeType (strokeW, juce::PathStrokeType::mitered, juce::PathStrokeType::rounded));
+            };
+            drawZ (cx - 5.2f, cy + 1.6f, 3.6f, 4.0f, 1.1f);
+            drawZ (cx,        cy - 0.8f, 4.8f, 5.6f, 1.3f);
+            drawZ (cx + 5.4f, cy + 1.4f, 3.6f, 4.0f, 1.1f);
+            return;
+        }
+
+        if (iconType == "route_in")
+        {
+            g.drawLine (cx - 5.5f, cy, cx + 2.5f, cy, 1.5f);
+            juce::Path arr;
+            arr.addTriangle ({ cx + 3.5f, cy }, { cx - 0.5f, cy - 2.6f }, { cx - 0.5f, cy + 2.6f });
+            g.fillPath (arr);
+            g.drawLine (cx + 5.0f, cy - 3.6f, cx + 5.0f, cy + 3.6f, 1.5f);
+            return;
+        }
+
+        if (iconType == "route_parallel")
+        {
+            for (float dy : { -2.6f, 2.6f })
+            {
+                g.drawLine (cx - 6.0f, cy + dy, cx + 3.0f, cy + dy, 1.35f);
+                juce::Path arr;
+                arr.addTriangle ({ cx + 6.0f, cy + dy }, { cx + 2.3f, cy + dy - 2.0f }, { cx + 2.3f, cy + dy + 2.0f });
+                g.fillPath (arr);
+            }
+            return;
+        }
+
+        if (iconType == "route_serial")
+        {
+            g.setColour (ledOn ? juce::Colour (kAccentGreen) : textCol);
+            g.drawRect (juce::Rectangle<float> (cx - 7.0f, cy - 3.0f, 4.6f, 6.0f), 1.25f);
+            g.drawLine (cx - 2.4f, cy, cx + 1.8f, cy, 1.3f);
+            juce::Path arr;
+            arr.addTriangle ({ cx + 2.6f, cy }, { cx - 0.2f, cy - 2.0f }, { cx - 0.2f, cy + 2.0f });
+            g.fillPath (arr);
+            g.drawRect (juce::Rectangle<float> (cx + 2.6f, cy - 3.0f, 4.6f, 6.0f), 1.25f);
+            return;
+        }
+    }
+
+    const float fontSize = juce::jmin (11.5f, static_cast<float> (availH) * 0.58f);
+    g.setFont (juce::FontOptions ("Google Sans", fontSize, juce::Font::plain));
     g.setColour (textCol);
 
     const int leftIndent = 3;
@@ -418,6 +481,62 @@ void MegaDelayEditor::MegaDelayLookAndFeel::drawLinearSlider (juce::Graphics& g,
 
     g.setColour (juce::Colour (kAccentGreen));
     g.fillRect (cx - 1.0f, cap.getY() + 1.0f, 2.0f, cap.getHeight() - 2.0f);
+}
+
+void MegaDelayEditor::MegaDelayLookAndFeel::drawRotarySlider (juce::Graphics& g,
+                                                              int x, int y, int width, int height,
+                                                              float sliderPos, float rotaryStartAngle,
+                                                              float rotaryEndAngle, juce::Slider& slider)
+{
+    const float cx = static_cast<float> (x) + static_cast<float> (width) * 0.5f;
+    const float cy = static_cast<float> (y) + static_cast<float> (height) * 0.5f;
+    const float radius = juce::jmax (8.0f, juce::jmin (static_cast<float> (width), static_cast<float> (height)) * 0.5f - 3.5f);
+    const float angle = rotaryStartAngle + sliderPos * (rotaryEndAngle - rotaryStartAngle);
+    const bool bipolar = (slider.getMinimum() < 0.0 && slider.getMaximum() > 0.0);
+
+    // Outer silkscreen scale ticks (5 positions)
+    for (int i = 0; i < 5; ++i)
+    {
+        const float frac = static_cast<float> (i) * 0.25f;
+        const float ta = rotaryStartAngle + frac * (rotaryEndAngle - rotaryStartAngle) - juce::MathConstants<float>::halfPi;
+        const float r0 = radius + 1.5f;
+        const float r1 = radius + ((i == 2) ? 3.8f : 2.8f);
+        g.setColour ((i == 2) ? juce::Colour (kAccentGreen).withAlpha (0.75f)
+                              : juce::Colour (kSilkPinstripe).withAlpha (0.6f));
+        g.drawLine (cx + std::cos (ta) * r0, cy + std::sin (ta) * r0,
+                    cx + std::cos (ta) * r1, cy + std::sin (ta) * r1, 1.1f);
+    }
+
+    // Active phosphor arc
+    juce::Path trackArc;
+    trackArc.addCentredArc (cx, cy, radius + 0.5f, radius + 0.5f, 0.0f, rotaryStartAngle, rotaryEndAngle, true);
+    g.setColour (juce::Colour (0xff07090a));
+    g.strokePath (trackArc, juce::PathStrokeType (2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+    const float originAng = bipolar ? (0.5f * (rotaryStartAngle + rotaryEndAngle)) : rotaryStartAngle;
+    if (std::abs (angle - originAng) > 0.02f)
+    {
+        juce::Path valArc;
+        valArc.addCentredArc (cx, cy, radius + 0.5f, radius + 0.5f, 0.0f,
+                              juce::jmin (originAng, angle), juce::jmax (originAng, angle), true);
+        g.setColour (juce::Colour (kAccentGreen));
+        g.strokePath (valArc, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+
+    // Recessed mounting collar + fluted matte hardware knob cap
+    const float capR = juce::jmax (6.0f, radius - 2.2f);
+    g.setColour (juce::Colour (kChassisSeam));
+    g.fillEllipse (cx - capR - 1.2f, cy - capR - 1.2f, (capR + 1.2f) * 2.0f, (capR + 1.2f) * 2.0f);
+    g.setColour (juce::Colour (0xff2b3037));
+    g.fillEllipse (cx - capR, cy - capR, capR * 2.0f, capR * 2.0f);
+    g.setColour (juce::Colour (0xff414852));
+    g.drawEllipse (cx - capR + 0.6f, cy - capR + 0.6f, (capR - 0.6f) * 2.0f, (capR - 0.6f) * 2.0f, 1.0f);
+
+    // Crisp phosphor pointer line
+    const float pa = angle - juce::MathConstants<float>::halfPi;
+    g.setColour (juce::Colour (kAccentGreen));
+    g.drawLine (cx + std::cos (pa) * (capR * 0.25f), cy + std::sin (pa) * (capR * 0.25f),
+                cx + std::cos (pa) * (capR - 1.5f),  cy + std::sin (pa) * (capR - 1.5f), 2.0f);
 }
 
 void MegaDelayEditor::MegaDelayLookAndFeel::drawComboBox (juce::Graphics& g, int width, int height, bool,
@@ -720,7 +839,7 @@ public:
 };
 } // namespace
 
-void MegaDelayEditor::TapResourceMeter::updateMetrics (int tapIndex, float newCpuPct, size_t newRamBytes)
+void MegaDelayEditor::TapResourceMeter::updateMetrics (int /*tapIndex*/, float newCpuPct, size_t newRamBytes)
 {
     const float clampedCpu = juce::jlimit (0.0f, 999.0f, newCpuPct);
     const int prevCpuWhole = juce::roundToInt (cpuPct);
@@ -732,8 +851,7 @@ void MegaDelayEditor::TapResourceMeter::updateMetrics (int tapIndex, float newCp
     cpuPct = clampedCpu;
     ramUsed = newRamBytes;
 
-    setTooltip ("Tap " + juce::String (tapIndex + 1).paddedLeft ('0', 2)
-                + " - CPU: " + juce::String (nextCpuWhole) + "%, RAM: " + formatWholeRamMb (ramUsed));
+    setTooltip ("CPU " + juce::String (nextCpuWhole) + "% RAM " + formatWholeRamMb (ramUsed));
 
     if (changed)
         repaint();
@@ -830,15 +948,14 @@ MegaDelayEditor::BucketBDrawer::BucketBDrawer (MegaDelayProcessor& processor)
 
     configureSmallLabel (spacingLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
     addAndMakeVisible (spacingLabel);
-    configureVfdComboBox (spacingBox, { "Subdiv", "Golden", "Bounce", "Euclid" },
-                          "Tap timing distribution: Subdiv, Golden Ratio, Bouncing Ball, or Euclidean");
+    configureVfdComboBox (spacingBox, { "Subdiv", "Golden", "Bounce", "Euclid" }, "Tap spacing curve");
     addAndMakeVisible (spacingBox);
     spacingAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, "spacingMode", spacingBox);
 
     configureSmallLabel (taperLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
     addAndMakeVisible (taperLabel);
     configureLinearSlider (taperSlider, juce::Slider::LinearHorizontal, 48, 18);
-    taperSlider.setTooltip ("Tap amplitude taper (-100% natural decay to +100% reverse swell)");
+    taperSlider.setTooltip ("Tap level taper");
     addAndMakeVisible (taperSlider);
     taperAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "taper", taperSlider);
     configureSignedPercentSliderFormatting (taperSlider);
@@ -847,7 +964,7 @@ MegaDelayEditor::BucketBDrawer::BucketBDrawer (MegaDelayProcessor& processor)
     configureSmallLabel (dragLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
     addAndMakeVisible (dragLabel);
     configureLinearSlider (dragSlider, juce::Slider::LinearHorizontal, 44, 18);
-    dragSlider.setTooltip ("Drag cluster: compresses active taps toward a 5-40 ms resonator cluster");
+    dragSlider.setTooltip ("Resonator tap cluster");
     addAndMakeVisible (dragSlider);
     dragAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "drag", dragSlider);
     configurePercentSliderFormatting (dragSlider);
@@ -855,15 +972,14 @@ MegaDelayEditor::BucketBDrawer::BucketBDrawer (MegaDelayProcessor& processor)
 
     configureSmallLabel (preampLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
     addAndMakeVisible (preampLabel);
-    configureVfdComboBox (preampBox, { "Clean", "EP-3", "DMM", "Tube", "Tape" },
-                          "Input preamp saturation voicing: Clean, EP-3 JFET, DMM, Tube, or Tape");
+    configureVfdComboBox (preampBox, { "Clean", "EP-3", "DMM", "Tube", "Tape" }, "Input preamp model");
     addAndMakeVisible (preampBox);
     preampAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, "preampModel", preampBox);
 
     configureSmallLabel (driveLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
     addAndMakeVisible (driveLabel);
     configureLinearSlider (driveSlider, juce::Slider::LinearHorizontal, 44, 18);
-    driveSlider.setTooltip ("Preamp input drive (0% to 100%, auto-compensated)");
+    driveSlider.setTooltip ("Preamp input drive");
     addAndMakeVisible (driveSlider);
     driveAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "preampDrive", driveSlider);
     configurePercentSliderFormatting (driveSlider);
@@ -872,7 +988,7 @@ MegaDelayEditor::BucketBDrawer::BucketBDrawer (MegaDelayProcessor& processor)
     configureSmallLabel (swellLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
     addAndMakeVisible (swellLabel);
     configureLinearSlider (swellSlider, juce::Slider::LinearHorizontal, 44, 18);
-    swellSlider.setTooltip ("Input auto-swell: softens pick attack into delay buffer");
+    swellSlider.setTooltip ("Input auto swell");
     addAndMakeVisible (swellSlider);
     swellAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "inputSwell", swellSlider);
     configurePercentSliderFormatting (swellSlider);
@@ -880,61 +996,59 @@ MegaDelayEditor::BucketBDrawer::BucketBDrawer (MegaDelayProcessor& processor)
 
     configureSmallLabel (dacLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
     addAndMakeVisible (dacLabel);
-    configureVfdComboBox (dacBox, { "Clean", "Tape", "BBD", "12-Bit", "16-Bit", "ADM" },
-                          "Delay line character: Clean, Tape, Analog BBD, 12-Bit PCM, 16-Bit Rack, or 1-Bit ADM");
+    configureVfdComboBox (dacBox, { "Clean", "Tape", "BBD", "12-Bit", "16-Bit", "ADM" }, "Delay clock voicing");
     addAndMakeVisible (dacBox);
     dacAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, "dacModel", dacBox);
 
     configureSmallLabel (clockLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
     addAndMakeVisible (clockLabel);
-    configureVfdComboBox (clockBox, { "1X", "2X", "4X", "8X" },
-                          "Sample clock divider: halves delay sample rate at 2X/4X/8X for vintage rack grit");
+    configureVfdComboBox (clockBox, { "1X", "2X", "4X", "8X" }, "Sample clock divider");
     addAndMakeVisible (clockBox);
     clockAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, "clockMult", clockBox);
 
     configureSmallLabel (duckLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
     addAndMakeVisible (duckLabel);
     configureLinearSlider (duckSlider, juce::Slider::LinearHorizontal, 44, 18);
-    duckSlider.setTooltip ("Dynamic ducking: lowers wet repeats while playing and blooms in pauses");
+    duckSlider.setTooltip ("Dynamic wet ducking");
     addAndMakeVisible (duckSlider);
     duckAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "duck", duckSlider);
     configurePercentSliderFormatting (duckSlider);
     duckSlider.updateText();
 
     configureToggleTextButton (fbCompBtn);
-    fbCompBtn.setTooltip ("Feedback loop compressor: tames runaway peaks during high-feedback swells");
+    fbCompBtn.setTooltip ("Feedback loop compressor");
     addAndMakeVisible (fbCompBtn);
     fbCompAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, "fbComp", fbCompBtn);
 
     configureToggleTextButton (freezeBtn, juce::Colour (kSoloAmber), juce::Colour (kAccentInk));
-    freezeBtn.setTooltip ("Infinite Freeze: locks the delay buffer into an endless pad while dry passes over top");
+    freezeBtn.setTooltip ("Freeze delay buffer");
     addAndMakeVisible (freezeBtn);
     freezeAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, "freeze", freezeBtn);
 
     configureToggleTextButton (delayOffBtn);
-    delayOffBtn.setTooltip ("Delay Off: sets tap delays to 0 ms to use MegaDelay as a multi-plugin parallel/serial rack");
+    delayOffBtn.setTooltip ("Zero delay mode");
     addAndMakeVisible (delayOffBtn);
     delayOffAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, "delayOff", delayOffBtn);
 
     configureSmallLabel (holdLabel, juce::Justification::centredLeft, 10.0f, juce::Colour (kTextMuted));
     addAndMakeVisible (holdLabel);
 
-    rubberBtn.setTooltip ("Hold for Rubberneck octave-up time glide");
+    rubberBtn.setTooltip ("Hold octave glide");
     rubberBtn.onHoldChanged = [this] (bool down) { proc.setMomentaryRubber (down); };
     addAndMakeVisible (rubberBtn);
 
-    brakeBtn.setTooltip ("Hold for Tape Reel Brake slowdown");
+    brakeBtn.setTooltip ("Hold tape brake");
     brakeBtn.onHoldChanged = [this] (bool down) { proc.setMomentaryBrake (down); };
     addAndMakeVisible (brakeBtn);
 
-    warpBtn.setTooltip ("Hold for Twist/Warp feedback oscillation swell");
+    warpBtn.setTooltip ("Hold feedback swell");
     warpBtn.onHoldChanged = [this] (bool down) { proc.setMomentaryWarp (down); };
     addAndMakeVisible (warpBtn);
 
     configureSmallLabel (macroLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
     addAndMakeVisible (macroLabel);
     configureLinearSlider (vstMacroSlider, juce::Slider::LinearHorizontal, 44, 18);
-    vstMacroSlider.setTooltip ("VST Macro: escalates primary parameter across hosted tap plugins from Tap 1 to Tap N");
+    vstMacroSlider.setTooltip ("Hosted plugin macro");
     addAndMakeVisible (vstMacroSlider);
     vstMacroAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "vstMacro", vstMacroSlider);
     configurePercentSliderFormatting (vstMacroSlider);
@@ -1150,30 +1264,45 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
     titleLabel.setInterceptsMouseClicks (false, false);
     addAndMakeVisible (titleLabel);
 
+    configureActionButton (fxBtn);
+    fxBtn.getProperties().set ("chickletHasLed", true);
+    fxBtn.getProperties().set ("chickletLedColour", static_cast<int> (kAccentGreen));
+    fxBtn.getProperties().set ("chickletLedOn", false);
+    fxBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (kTextSecond));
+    fxBtn.setTooltip ("Toggle plugin controls");
+    fxBtn.onClick = [this]
+    {
+        setFxBayActive (! fxBayActive);
+    };
+    addAndMakeVisible (fxBtn);
+
     resourceMeter.updateMetrics (index, 0.0f, proc.getTapMemoryBytes (index));
-    addAndMakeVisible (resourceMeter);
+    addChildComponent (resourceMeter);
 
     configureToggleTextButton (sleepBtn);
-    sleepBtn.setTooltip ("AutoSleep: suspends hosted plugin processing after 500 ms below -80 dB");
+    sleepBtn.getProperties().set ("chickletIcon", "zzz");
+    sleepBtn.setTooltip ("Auto sleep tap");
     addAndMakeVisible (sleepBtn);
     sleepAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, paramId ("autoSleep"), sleepBtn);
 
     if (index == 0)
     {
         configureActionButton (sourceBtn);
-        sourceBtn.setButtonText ("IN");
+        sourceBtn.getProperties().set ("chickletIcon", "route_in");
         sourceBtn.setEnabled (false);
-        sourceBtn.setTooltip ("Tap 1 reads directly from the input delay buffer");
+        sourceBtn.setTooltip ("Direct input feed");
     }
     else
     {
         configureToggleTextButton (sourceBtn);
-        sourceBtn.setTooltip ("Tap routing: Parallel (P) from dry clock or Serial (S) from Tap " + juce::String (index));
+        sourceBtn.getProperties().set ("chickletIcon", "route_parallel");
+        sourceBtn.setTooltip ("Parallel or serial");
         sourceBtn.onClick = [this]
         {
             const bool makeSerial = sourceBtn.getToggleState();
             proc.setTapSerialBlendParam (index, makeSerial ? 1.0f : 0.0f);
-            sourceBtn.setButtonText (makeSerial ? "S" : "P");
+            sourceBtn.getProperties().set ("chickletIcon", makeSerial ? "route_serial" : "route_parallel");
+            sourceBtn.repaint();
         };
     }
     addAndMakeVisible (sourceBtn);
@@ -1183,9 +1312,14 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
     subdivBox.setColour (juce::ComboBox::backgroundColourId, juce::Colour (kBgVfdScreen));
     subdivBox.setColour (juce::ComboBox::textColourId, juce::Colour (kAccentGreen));
     subdivBox.setColour (juce::ComboBox::outlineColourId, juce::Colour (kVfdBezel));
-    subdivBox.setTooltip ("Tap delay multiplier relative to Base Delay Time");
+    subdivBox.setTooltip ("Tap delay subdivision");
     addAndMakeVisible (subdivBox);
     subdivAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, paramId ("subdiv"), subdivBox);
+    subdivBox.onChange = [this]
+    {
+        if (! constructing && proc.isTapUsingFreeTime (index))
+            proc.clearTapFreeTime (index);
+    };
 
     configureVfdLabel (delayReadoutLabel, juce::Justification::centredRight, 11.0f);
     addAndMakeVisible (delayReadoutLabel);
@@ -1193,9 +1327,14 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
     configureSmallLabel (pluginNameLabel, juce::Justification::centred, 11.0f, juce::Colour (kTextMuted));
     pluginNameLabel.setVisible (false);
 
+    configureActionButton (pluginActionBtn);
+    pluginActionBtn.setTooltip ("Load tap plugin");
+    pluginActionBtn.onClick = [this] { triggerLoadOrClear(); };
+    addChildComponent (pluginActionBtn);
+
     configureToggleTextButton (guiBtn);
     guiBtn.setClickingTogglesState (false);
-    guiBtn.setTooltip ("Show or hide the hosted plugin editor window");
+    guiBtn.setTooltip ("Plugin editor window");
     guiBtn.onClick = [this]
     {
         if (editor.hostWindows[static_cast<size_t> (index)] != nullptr)
@@ -1203,45 +1342,45 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
         else
             editor.openHostWindow (index);
     };
-    addAndMakeVisible (guiBtn);
+    addChildComponent (guiBtn);
 
     configureToggleTextButton (bypassBtn, juce::Colour (kSoloAmber), juce::Colour (kAccentInk));
-    bypassBtn.setTooltip ("Click-free bypass of the hosted plugin on Tap " + juce::String (index + 1));
-    addAndMakeVisible (bypassBtn);
+    bypassBtn.setTooltip ("Bypass hosted plugin");
+    addChildComponent (bypassBtn);
     bypassAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, paramId ("bypass"), bypassBtn);
 
-    configureToggleTextButton (phaseBtn);
-    phaseBtn.setTooltip ("Invert polarity (180 degrees) on Tap " + juce::String (index + 1));
-    addAndMakeVisible (phaseBtn);
-    phaseAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, paramId ("phase"), phaseBtn);
-
-    configureToggleTextButton (muteBtn, juce::Colour (kDangerRed), juce::Colour (kTextPrimary));
-    muteBtn.setTooltip ("Mute Tap " + juce::String (index + 1));
-    addAndMakeVisible (muteBtn);
-    muteAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, paramId ("mute"), muteBtn);
-
-    configureToggleTextButton (soloBtn, juce::Colour (kSoloAmber), juce::Colour (kAccentInk));
-    soloBtn.setTooltip ("Solo Tap " + juce::String (index + 1));
-    addAndMakeVisible (soloBtn);
-    soloAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, paramId ("solo"), soloBtn);
-
-    configureActionButton (fxBtn);
-    fxBtn.getProperties().set ("chickletHasLed", true);
-    fxBtn.getProperties().set ("chickletLedColour", static_cast<int> (kAccentGreen));
-    fxBtn.getProperties().set ("chickletLedOn", proc.hasActiveTapBucketBEffects (index));
-    fxBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (kTextSecond));
-    fxBtn.setTooltip ("Expand Tap " + juce::String (index + 1) + " playhead FX (Reverse, Pitch, 24dB Filter, Dispersion, Attack)");
-    fxBtn.onClick = [this]
+    configureActionButton (dspBtn);
+    dspBtn.getProperties().set ("chickletHasLed", true);
+    dspBtn.getProperties().set ("chickletLedColour", static_cast<int> (kAccentGreen));
+    dspBtn.getProperties().set ("chickletLedOn", proc.hasActiveTapBucketBEffects (index));
+    dspBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (kTextSecond));
+    dspBtn.setTooltip ("Tap playhead voicing");
+    dspBtn.onClick = [this]
     {
         setFxExpanded (! fxExpanded);
         editor.onTapFxExpansionChanged();
     };
-    addAndMakeVisible (fxBtn);
+    addChildComponent (dspBtn);
+
+    configureToggleTextButton (phaseBtn);
+    phaseBtn.setTooltip ("Invert tap polarity");
+    addAndMakeVisible (phaseBtn);
+    phaseAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, paramId ("phase"), phaseBtn);
+
+    configureToggleTextButton (muteBtn, juce::Colour (kDangerRed), juce::Colour (kTextPrimary));
+    muteBtn.setTooltip ("Mute this tap");
+    addAndMakeVisible (muteBtn);
+    muteAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, paramId ("mute"), muteBtn);
+
+    configureToggleTextButton (soloBtn, juce::Colour (kSoloAmber), juce::Colour (kAccentInk));
+    soloBtn.setTooltip ("Solo this tap");
+    addAndMakeVisible (soloBtn);
+    soloAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, paramId ("solo"), soloBtn);
 
     configureSmallLabel (lpLabel, juce::Justification::centredLeft, 11.0f, juce::Colour (kTextSecond));
     addAndMakeVisible (lpLabel);
     configureLinearSlider (lpSlider, juce::Slider::LinearHorizontal, 44, 18);
-    lpSlider.setTooltip ("Low-pass filter cutoff (20 Hz to 20 kHz)");
+    lpSlider.setTooltip ("Low-pass filter cutoff");
     addAndMakeVisible (lpSlider);
     lpAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramId ("hiCut"), lpSlider);
     configureFreqSliderFormatting (lpSlider);
@@ -1250,7 +1389,7 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
     configureSmallLabel (hpLabel, juce::Justification::centredLeft, 11.0f, juce::Colour (kTextSecond));
     addAndMakeVisible (hpLabel);
     configureLinearSlider (hpSlider, juce::Slider::LinearHorizontal, 44, 18);
-    hpSlider.setTooltip ("High-pass filter cutoff (20 Hz to 20 kHz)");
+    hpSlider.setTooltip ("High-pass filter cutoff");
     addAndMakeVisible (hpSlider);
     hpAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramId ("loCut"), hpSlider);
     configureFreqSliderFormatting (hpSlider);
@@ -1259,7 +1398,7 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
     configureSmallLabel (pnLabel, juce::Justification::centredLeft, 11.0f, juce::Colour (kTextSecond));
     addAndMakeVisible (pnLabel);
     configureLinearSlider (pnSlider, juce::Slider::LinearHorizontal, 44, 18);
-    pnSlider.setTooltip ("Stereo pan (-1.0 Left to +1.0 Right)");
+    pnSlider.setTooltip ("Stereo pan position");
     addAndMakeVisible (pnSlider);
     pnAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramId ("pan"), pnSlider);
     configurePanSliderFormatting (pnSlider);
@@ -1268,7 +1407,7 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
     configureSmallLabel (gainLabel, juce::Justification::centredLeft, 11.0f, juce::Colour (kTextSecond));
     addAndMakeVisible (gainLabel);
     configureLinearSlider (gainSlider, juce::Slider::LinearHorizontal, 46, 18);
-    gainSlider.setTooltip ("Tap output level in DB (-INF to +6.0 DB)");
+    gainSlider.setTooltip ("Tap output level");
     addAndMakeVisible (gainSlider);
     gainAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramId ("gain"), gainSlider);
     configureDbGainSliderFormatting (gainSlider);
@@ -1276,28 +1415,26 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
 
     // Expandable Bucket B per-tap controls
     configureToggleTextButton (revBtn, juce::Colour (kSoloAmber), juce::Colour (kAccentInk));
-    revBtn.setTooltip ("Reverse granular playhead on Tap " + juce::String (index + 1));
+    revBtn.setTooltip ("Reverse tap playhead");
     addChildComponent (revBtn);
     revAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, paramId ("reverse"), revBtn);
 
     configureSmallLabel (pitchLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
     addChildComponent (pitchLabel);
-    configureVfdComboBox (pitchBox, { "-12", "-7", "-5", "0", "+5", "+7", "+12" },
-                          "Semitone pitch transpose on Tap " + juce::String (index + 1));
+    configureVfdComboBox (pitchBox, { "-12", "-7", "-5", "0", "+5", "+7", "+12" }, "Tap pitch shift");
     addChildComponent (pitchBox);
     pitchAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, paramId ("pitch"), pitchBox);
 
     configureSmallLabel (fltLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
     addChildComponent (fltLabel);
-    configureVfdComboBox (fltModeBox, { "12DB", "24LP", "24BP", "24HP" },
-                          "Filter topology on Tap " + juce::String (index + 1) + " (12 dB dual cut or 24 dB resonant synth filter)");
+    configureVfdComboBox (fltModeBox, { "12DB", "24LP", "24BP", "24HP" }, "Tap filter slope");
     addChildComponent (fltModeBox);
     fltModeAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, paramId ("fltMode"), fltModeBox);
 
     configureSmallLabel (resLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
     addChildComponent (resLabel);
     configureLinearSlider (resSlider, juce::Slider::LinearHorizontal, 42, 18);
-    resSlider.setTooltip ("Filter resonance on Tap " + juce::String (index + 1));
+    resSlider.setTooltip ("Tap filter resonance");
     addChildComponent (resSlider);
     resAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramId ("res"), resSlider);
     configurePercentSliderFormatting (resSlider);
@@ -1306,7 +1443,7 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
     configureSmallLabel (dispLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
     addChildComponent (dispLabel);
     configureLinearSlider (dispSlider, juce::Slider::LinearHorizontal, 42, 18);
-    dispSlider.setTooltip ("All-pass dispersion chirp/smear on Tap " + juce::String (index + 1));
+    dispSlider.setTooltip ("All-pass tap dispersion");
     addChildComponent (dispSlider);
     dispAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramId ("disp"), dispSlider);
     configurePercentSliderFormatting (dispSlider);
@@ -1315,13 +1452,14 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
     configureSmallLabel (atkLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
     addChildComponent (atkLabel);
     configureLinearSlider (atkSlider, juce::Slider::LinearHorizontal, 42, 18);
-    atkSlider.setTooltip ("Per-tap transient attack softener on Tap " + juce::String (index + 1));
+    atkSlider.setTooltip ("Soften tap attack");
     addChildComponent (atkSlider);
     atkAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramId ("attack"), atkSlider);
     configurePercentSliderFormatting (atkSlider);
     atkSlider.updateText();
 
     setRowMode (true);
+    constructing = false;
 }
 
 MegaDelayEditor::TapStrip::~TapStrip()
@@ -1459,19 +1597,10 @@ void MegaDelayEditor::TapStrip::cancelNameEdit()
 
 juce::String MegaDelayEditor::TapStrip::getTooltip()
 {
-    const auto numStr = juce::String (index + 1).paddedLeft ('0', 2);
-    const auto& slot = proc.getSlot (index);
-    const bool hasPlugin = slot.hasInstance();
-    const auto plugName = slot.getPluginName();
-
     if (badgeHovered)
-    {
-        return hasPlugin
-                   ? ("Tap " + numStr + ": click to Load or Clear " + (plugName.isNotEmpty() ? plugName : juce::String ("plugin")))
-                   : ("Tap " + numStr + ": click to Load plugin");
-    }
+        return proc.getSlot (index).hasInstance() ? "Clear tap plugin" : "Load tap plugin";
 
-    return titleLabel.getTooltip();
+    return "Click to rename";
 }
 
 void MegaDelayEditor::TapStrip::mouseMove (const juce::MouseEvent& e)
@@ -1510,7 +1639,7 @@ void MegaDelayEditor::TapStrip::mouseUp (const juce::MouseEvent& e)
     {
         if (badgeBounds.expanded (2.0f).contains (e.position))
         {
-            showLoadMenu();
+            triggerLoadOrClear();
             return;
         }
 
@@ -1524,6 +1653,43 @@ void MegaDelayEditor::TapStrip::mouseDoubleClick (const juce::MouseEvent&)
 {
     cancelNameEdit();
     editor.openTapGuiOrLoadMenu (index);
+}
+
+void MegaDelayEditor::TapStrip::updateBayVisibility()
+{
+    // Delay Time + Ø/M/S section (when fxBayActive == false)
+    sourceBtn.setVisible (! fxBayActive);
+    subdivBox.setVisible (! fxBayActive);
+    delayReadoutLabel.setVisible (! fxBayActive);
+    phaseBtn.setVisible (! fxBayActive);
+    muteBtn.setVisible (! fxBayActive);
+    soloBtn.setVisible (! fxBayActive);
+
+    // Load(or Clear)/GUI/BYP/CPU/RAM section (when fxBayActive == true)
+    pluginActionBtn.setVisible (fxBayActive);
+    resourceMeter.setVisible (fxBayActive);
+    bypassBtn.setVisible (fxBayActive);
+    guiBtn.setVisible (fxBayActive);
+    dspBtn.setVisible (fxBayActive);
+
+    // AutoSleep (zZz) stays grouped alongside the active toggle cluster in both sections
+    sleepBtn.setVisible (true);
+}
+
+void MegaDelayEditor::TapStrip::setFxBayActive (bool active)
+{
+    fxBayActive = active;
+    if (! fxBayActive && fxExpanded)
+    {
+        setFxExpanded (false);
+        editor.onTapFxExpansionChanged();
+    }
+
+    fxBtn.getProperties().set ("chickletLedOn", fxBayActive);
+    fxBtn.repaint();
+    updateBayVisibility();
+    resized();
+    repaint();
 }
 
 void MegaDelayEditor::TapStrip::setFxExpanded (bool expanded)
@@ -1541,8 +1707,8 @@ void MegaDelayEditor::TapStrip::setFxExpanded (bool expanded)
     atkLabel.setVisible (fxExpanded);
     atkSlider.setVisible (fxExpanded);
 
-    fxBtn.getProperties().set ("chickletLedOn", fxExpanded || proc.hasActiveTapBucketBEffects (index));
-    fxBtn.repaint();
+    dspBtn.getProperties().set ("chickletLedOn", fxExpanded || proc.hasActiveTapBucketBEffects (index));
+    dspBtn.repaint();
     resized();
     repaint();
 }
@@ -1552,6 +1718,7 @@ void MegaDelayEditor::TapStrip::setRowMode (bool isRowMode)
     rowMode = isRowMode;
     pluginNameLabel.setVisible (false);
     pitchLabel.setVisible (fxExpanded && rowMode);
+    dspBtn.setButtonText (rowMode ? "DSP" : "Voicing");
 
     if (rowMode)
     {
@@ -1582,12 +1749,13 @@ void MegaDelayEditor::TapStrip::setRowMode (bool isRowMode)
         pnLabel.setJustificationType (juce::Justification::centred);
         gainLabel.setJustificationType (juce::Justification::centred);
 
-        lpSlider.setSliderStyle (juce::Slider::LinearVertical);
-        lpSlider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 48, 15);
-        hpSlider.setSliderStyle (juce::Slider::LinearVertical);
-        hpSlider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 48, 15);
-        pnSlider.setSliderStyle (juce::Slider::LinearVertical);
-        pnSlider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 48, 15);
+        // Column mode: LPF, HPF, and PAN are rotary knobs above primary vertical DB fader
+        lpSlider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+        lpSlider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 48, 14);
+        hpSlider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+        hpSlider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 48, 14);
+        pnSlider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+        pnSlider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 48, 14);
         gainSlider.setSliderStyle (juce::Slider::LinearVertical);
         gainSlider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 48, 15);
         resSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 38, 16);
@@ -1596,6 +1764,7 @@ void MegaDelayEditor::TapStrip::setRowMode (bool isRowMode)
         delayReadoutLabel.setJustificationType (juce::Justification::centred);
     }
 
+    updateBayVisibility();
     refreshDynamicState (editor.hostWindows[static_cast<size_t> (index)] != nullptr);
     resized();
     repaint();
@@ -1667,6 +1836,7 @@ void MegaDelayEditor::TapStrip::paint (juce::Graphics& g)
 void MegaDelayEditor::TapStrip::resized()
 {
     fxDividerY = 0.0f;
+    stageArrowPos = { 0.0f, 0.0f, 0.0f, 0.0f };
 
     if (rowMode)
     {
@@ -1687,41 +1857,54 @@ void MegaDelayEditor::TapStrip::resized()
         const int btnH = juce::jmin (24, r.getHeight());
         auto placeV = [btnH] (juce::Rectangle<int> slot) { return slot.withSizeKeepingCentre (slot.getWidth(), btnH); };
 
-        const int titleW = 96 + juce::jmin (48, extraFlex / 4);
+        const int titleW = 98 + juce::jmin (48, extraFlex / 4);
         titleLabel.setBounds (r.removeFromLeft (titleW));
-        r.removeFromLeft (3);
-        sleepBtn.setBounds (placeV (r.removeFromLeft (62)));
-        r.removeFromLeft (3);
-        sourceBtn.setBounds (placeV (r.removeFromLeft (22)));
+        r.removeFromLeft (4);
 
-        stageArrowPos[0] = static_cast<float> (r.removeFromLeft (6).getCentreX());
+        // FX button sits right where AutoSleep used to sit
+        fxBtn.setBounds (placeV (r.removeFromLeft (28)));
 
-        subdivBox.setBounds (placeV (r.removeFromLeft (52)));
-        r.removeFromLeft (3);
-        delayReadoutLabel.setBounds (placeV (r.removeFromLeft (58)).withSizeKeepingCentre (58, 18));
+        stageArrowPos[0] = static_cast<float> (r.removeFromLeft (8).getCentreX());
 
-        stageArrowPos[1] = static_cast<float> (r.removeFromLeft (6).getCentreX());
+        // Fixed-width 252 px center bay so faders on right never jump when FX toggles
+        auto bay = r.removeFromLeft (252);
+        if (! fxBayActive)
+        {
+            sourceBtn.setBounds (placeV (bay.removeFromLeft (26)));
+            bay.removeFromLeft (3);
+            subdivBox.setBounds (placeV (bay.removeFromLeft (52)));
+            bay.removeFromLeft (3);
+            delayReadoutLabel.setBounds (placeV (bay.removeFromLeft (58)).withSizeKeepingCentre (58, 18));
 
-        guiBtn.setBounds (placeV (r.removeFromLeft (30)));
-        r.removeFromLeft (3);
-        bypassBtn.setBounds (placeV (r.removeFromLeft (30)));
-        r.removeFromLeft (3);
+            stageArrowPos[1] = static_cast<float> (bay.removeFromLeft (8).getCentreX());
 
-        const int meterW = 40;
-        const int meterH = juce::jmin (26, r.getHeight());
-        resourceMeter.setBounds (r.removeFromLeft (meterW).withSizeKeepingCentre (meterW, meterH));
+            sleepBtn.setBounds (placeV (bay.removeFromLeft (26)));
+            bay.removeFromLeft (2);
+            phaseBtn.setBounds (placeV (bay.removeFromLeft (23)));
+            bay.removeFromLeft (2);
+            muteBtn.setBounds (placeV (bay.removeFromLeft (23)));
+            bay.removeFromLeft (2);
+            soloBtn.setBounds (placeV (bay));
+        }
+        else
+        {
+            pluginActionBtn.setBounds (placeV (bay.removeFromLeft (48)));
+            bay.removeFromLeft (4);
+            const int meterH = juce::jmin (26, r.getHeight());
+            resourceMeter.setBounds (bay.removeFromLeft (44).withSizeKeepingCentre (44, meterH));
 
-        stageArrowPos[2] = static_cast<float> (r.removeFromLeft (6).getCentreX());
+            stageArrowPos[1] = static_cast<float> (bay.removeFromLeft (8).getCentreX());
 
-        phaseBtn.setBounds (placeV (r.removeFromLeft (22)));
-        r.removeFromLeft (2);
-        muteBtn.setBounds (placeV (r.removeFromLeft (21)));
-        r.removeFromLeft (2);
-        soloBtn.setBounds (placeV (r.removeFromLeft (21)));
-        r.removeFromLeft (2);
-        fxBtn.setBounds (placeV (r.removeFromLeft (25)));
+            sleepBtn.setBounds (placeV (bay.removeFromLeft (26)));
+            bay.removeFromLeft (3);
+            bypassBtn.setBounds (placeV (bay.removeFromLeft (34)));
+            bay.removeFromLeft (3);
+            guiBtn.setBounds (placeV (bay.removeFromLeft (34)));
+            bay.removeFromLeft (3);
+            dspBtn.setBounds (placeV (bay));
+        }
 
-        stageArrowPos[3] = static_cast<float> (r.removeFromLeft (6).getCentreX());
+        stageArrowPos[2] = static_cast<float> (r.removeFromLeft (8).getCentreX());
 
         // Split remaining horizontal width evenly across LPF, HPF, PAN, and DB linear faders
         constexpr int kLabelsAndGaps = 26 + 26 + 28 + 22 + 15;
@@ -1748,7 +1931,7 @@ void MegaDelayEditor::TapStrip::resized()
             fxDividerY = static_cast<float> (fullR.getY() + 2);
             fullR.removeFromTop (4);
             auto fxRow = fullR;
-            fxRow.removeFromLeft (37);
+            fxRow.removeFromLeft (39);
 
             const int fxBtnH = juce::jmin (22, fxRow.getHeight());
             auto placeFx = [fxBtnH] (juce::Rectangle<int> slot) { return slot.withSizeKeepingCentre (slot.getWidth(), fxBtnH); };
@@ -1782,52 +1965,71 @@ void MegaDelayEditor::TapStrip::resized()
         return;
     }
 
+    // Column mode:
+    // - Header: [01 badge] ... [FX button] (where AutoSleep was)
+    // - Name row: [LED] [Tap Name]
+    // - Center Bay (66 px): toggles between Delay Time + zZz/Ø/M/S and Load(or Clear)/0%-0MB + zZz/BYP/GUI/Voicing
+    // - Rotary pots: LPF & HPF side-by-side, PAN centered below them
+    // - Primary tall vertical fader: DB
     auto r = getLocalBounds().reduced (8);
+    const int halfW = (r.getWidth() - 4) / 2;
 
     auto header = r.removeFromTop (20);
-    sleepBtn.setBounds (header.removeFromRight (60));
+    fxBtn.setBounds (header.removeFromRight (32));
     const auto badgeSlot = header.removeFromLeft (22);
     badgeBounds = badgeSlot.toFloat().withSizeKeepingCentre (22.0f, 16.0f);
-    header.removeFromLeft (4);
-    const auto ledSlot = header.removeFromLeft (12);
-    ledCentre = { static_cast<float> (ledSlot.getCentreX()), static_cast<float> (ledSlot.getCentreY()) };
 
     r.removeFromTop (3);
-    titleLabel.setBounds (r.removeFromTop (16));
+    auto nameRow = r.removeFromTop (18);
+    const auto ledSlot = nameRow.removeFromLeft (11);
+    ledCentre = { static_cast<float> (ledSlot.getCentreX()), static_cast<float> (ledSlot.getCentreY()) };
+    nameRow.removeFromLeft (3);
+    titleLabel.setBounds (nameRow);
 
     stageArrowPos[0] = static_cast<float> (r.removeFromTop (7).getCentreY());
 
-    auto subdivRow = r.removeFromTop (21);
-    sourceBtn.setBounds (subdivRow.removeFromLeft (24));
-    subdivRow.removeFromLeft (3);
-    fxBtn.setBounds (subdivRow.removeFromRight (28));
-    subdivRow.removeFromRight (3);
-    subdivBox.setBounds (subdivRow);
+    auto bayArea = r.removeFromTop (66);
+    if (! fxBayActive)
+    {
+        auto subdivRow = bayArea.removeFromTop (21);
+        sourceBtn.setBounds (subdivRow.removeFromLeft (26));
+        subdivRow.removeFromLeft (4);
+        subdivBox.setBounds (subdivRow);
 
-    r.removeFromTop (2);
-    delayReadoutLabel.setBounds (r.removeFromTop (17));
+        bayArea.removeFromTop (3);
+        delayReadoutLabel.setBounds (bayArea.removeFromTop (18));
 
-    stageArrowPos[1] = static_cast<float> (r.removeFromTop (7).getCentreY());
+        bayArea.removeFromTop (3);
+        auto togRow = bayArea;
+        const int fourthW = (togRow.getWidth() - 6) / 4;
+        sleepBtn.setBounds (togRow.removeFromLeft (fourthW));
+        togRow.removeFromLeft (2);
+        phaseBtn.setBounds (togRow.removeFromLeft (fourthW));
+        togRow.removeFromLeft (2);
+        muteBtn.setBounds (togRow.removeFromLeft (fourthW));
+        togRow.removeFromLeft (2);
+        soloBtn.setBounds (togRow);
+    }
+    else
+    {
+        auto slotRow = bayArea.removeFromTop (22);
+        const int meterColW = juce::jlimit (42, 48, slotRow.getWidth() * 2 / 5);
+        resourceMeter.setBounds (slotRow.removeFromRight (meterColW));
+        slotRow.removeFromRight (4);
+        pluginActionBtn.setBounds (slotRow);
 
-    const int halfW = (r.getWidth() - 4) / 2;
-    auto vstRow = r.removeFromTop (24);
-    const int meterColW = juce::jlimit (40, 48, vstRow.getWidth() / 3);
-    resourceMeter.setBounds (vstRow.removeFromRight (meterColW));
-    vstRow.removeFromRight (3);
-    const int vstBtnW = (vstRow.getWidth() - 3) / 2;
-    guiBtn.setBounds (vstRow.removeFromLeft (vstBtnW).withSizeKeepingCentre (vstBtnW, 22));
-    vstRow.removeFromLeft (3);
-    bypassBtn.setBounds (vstRow.withSizeKeepingCentre (vstRow.getWidth(), 22));
+        bayArea.removeFromTop (2);
+        auto vstTogRow = bayArea.removeFromTop (21);
+        const int thirdW = (vstTogRow.getWidth() - 6) / 3;
+        sleepBtn.setBounds (vstTogRow.removeFromLeft (thirdW));
+        vstTogRow.removeFromLeft (3);
+        bypassBtn.setBounds (vstTogRow.removeFromLeft (thirdW));
+        vstTogRow.removeFromLeft (3);
+        guiBtn.setBounds (vstTogRow);
 
-    stageArrowPos[2] = static_cast<float> (r.removeFromTop (7).getCentreY());
-
-    auto pmsRow = r.removeFromTop (21);
-    const int thirdW = (pmsRow.getWidth() - 6) / 3;
-    phaseBtn.setBounds (pmsRow.removeFromLeft (thirdW));
-    pmsRow.removeFromLeft (3);
-    muteBtn.setBounds (pmsRow.removeFromLeft (thirdW));
-    pmsRow.removeFromLeft (3);
-    soloBtn.setBounds (pmsRow);
+        bayArea.removeFromTop (2);
+        dspBtn.setBounds (bayArea);
+    }
 
     if (fxExpanded)
     {
@@ -1859,28 +2061,28 @@ void MegaDelayEditor::TapStrip::resized()
         atkSlider.setBounds (atkRow);
     }
 
-    stageArrowPos[3] = static_cast<float> (r.removeFromTop (6).getCentreY());
+    stageArrowPos[1] = static_cast<float> (r.removeFromTop (7).getCentreY());
 
-    const int faderBankH = juce::jmax (104, r.getHeight());
-    const int topBankH = (faderBankH - 6) / 2;
+    // Rotary pots: LPF and HPF side-by-side, PAN centered below them
+    auto rot1 = r.removeFromTop (60);
+    auto rot1Labels = rot1.removeFromTop (12);
+    lpLabel.setBounds (rot1Labels.removeFromLeft (halfW));
+    rot1Labels.removeFromLeft (4);
+    hpLabel.setBounds (rot1Labels);
+    lpSlider.setBounds (rot1.removeFromLeft (halfW));
+    rot1.removeFromLeft (4);
+    hpSlider.setBounds (rot1);
 
-    auto bank1 = r.removeFromTop (topBankH);
-    auto bank1Labels = bank1.removeFromTop (14);
-    lpLabel.setBounds (bank1Labels.removeFromLeft (halfW));
-    bank1Labels.removeFromLeft (4);
-    hpLabel.setBounds (bank1Labels);
-    lpSlider.setBounds (bank1.removeFromLeft (halfW));
-    bank1.removeFromLeft (4);
-    hpSlider.setBounds (bank1);
+    r.removeFromTop (3);
+    auto rot2 = r.removeFromTop (60);
+    pnLabel.setBounds (rot2.removeFromTop (12));
+    pnSlider.setBounds (rot2.withSizeKeepingCentre (juce::jmin (rot2.getWidth(), 64), rot2.getHeight()));
 
-    r.removeFromTop (6);
-    auto bank2Labels = r.removeFromTop (14);
-    pnLabel.setBounds (bank2Labels.removeFromLeft (halfW));
-    bank2Labels.removeFromLeft (4);
-    gainLabel.setBounds (bank2Labels);
-    pnSlider.setBounds (r.removeFromLeft (halfW));
-    r.removeFromLeft (4);
-    gainSlider.setBounds (r);
+    stageArrowPos[2] = static_cast<float> (r.removeFromTop (6).getCentreY());
+
+    // Primary tall vertical DB fader
+    gainLabel.setBounds (r.removeFromTop (14));
+    gainSlider.setBounds (r.withSizeKeepingCentre (juce::jmin (r.getWidth(), 64), juce::jmax (54, r.getHeight())));
 
     updateNameEditorBounds();
 }
@@ -1918,26 +2120,48 @@ void MegaDelayEditor::TapStrip::refreshDynamicState (bool guiWindowOpen)
                               (hasPlugin && name.isNotEmpty()) ? juce::Colour (kAccentGreen)
                                                                : (custom.isNotEmpty() ? juce::Colour (kTextPrimary)
                                                                                       : juce::Colour (kTextSecond)));
-        titleLabel.setTooltip ("Tap " + juce::String (index + 1).paddedLeft ('0', 2) + ": " + display + " (click to rename, double-click empty to Load)");
+        titleLabel.setTooltip ("Click to rename");
     }
+
+    // Load only appears on a blank tap; on a loaded tap it becomes Clear
+    pluginActionBtn.setButtonText (hasPlugin ? "Clear" : "Load");
+    pluginActionBtn.setTooltip (hasPlugin ? "Clear tap plugin" : "Load tap plugin");
 
     guiBtn.setEnabled (hasPlugin);
     guiBtn.setToggleState (guiWindowOpen, juce::dontSendNotification);
     bypassBtn.setEnabled (hasPlugin);
 
-    const bool fxLit = fxExpanded || proc.hasActiveTapBucketBEffects (index);
-    if (static_cast<bool> (fxBtn.getProperties()["chickletLedOn"]) != fxLit)
+    const bool dspLit = fxExpanded || proc.hasActiveTapBucketBEffects (index);
+    if (static_cast<bool> (dspBtn.getProperties()["chickletLedOn"]) != dspLit)
     {
-        fxBtn.getProperties().set ("chickletLedOn", fxLit);
-        fxBtn.repaint();
+        dspBtn.getProperties().set ("chickletLedOn", dspLit);
+        dspBtn.repaint();
     }
 
     if (index > 0)
     {
         const bool isSerial = proc.getTapSerialBlend (index) >= 0.5f;
+        const auto wantedIcon = juce::String (isSerial ? "route_serial" : "route_parallel");
         sourceBtn.setToggleState (isSerial, juce::dontSendNotification);
-        sourceBtn.setButtonText (isSerial ? "S" : "P");
+        if (sourceBtn.getProperties()["chickletIcon"].toString() != wantedIcon)
+        {
+            sourceBtn.getProperties().set ("chickletIcon", wantedIcon);
+            sourceBtn.repaint();
+        }
     }
+}
+
+void MegaDelayEditor::TapStrip::triggerLoadOrClear()
+{
+    if (proc.getSlot (index).hasInstance())
+    {
+        editor.closeHostWindow (index);
+        proc.clearPluginOnTap (index);
+        refreshDynamicState (false);
+        return;
+    }
+
+    showLoadMenu();
 }
 
 void MegaDelayEditor::TapStrip::showLoadMenu()
@@ -1948,13 +2172,10 @@ void MegaDelayEditor::TapStrip::showLoadMenu()
         return;
     }
 
-    juce::PopupMenu menu;
     if (proc.getSlot (index).hasInstance())
-    {
-        const auto loadedName = proc.getSlot (index).getPluginName();
-        menu.addItem (3, "Clear " + (loadedName.isNotEmpty() ? loadedName : juce::String ("Plugin")));
-        menu.addSeparator();
-    }
+        return;
+
+    juce::PopupMenu menu;
     menu.addItem (1, "Scan Plugins...");
     menu.addItem (2, "Load VST3 / AU File...");
     menu.addSeparator();
@@ -1966,18 +2187,18 @@ void MegaDelayEditor::TapStrip::showLoadMenu()
     }
     else
     {
-        juce::String currentId;
-        if (auto currentDesc = proc.getSlot (index).getDescription())
-            currentId = currentDesc->createIdentifierString();
-
-        juce::KnownPluginList::addToMenu (menu, types, juce::KnownPluginList::sortByManufacturer, currentId);
+        juce::KnownPluginList::addToMenu (menu, types, juce::KnownPluginList::sortByManufacturer, {});
     }
 
     const int tapIdx = index;
     juce::Component::SafePointer<MegaDelayEditor> safeEd (&editor);
 
     juce::PopupMenu::Options menuOpts;
-    if (isShowing() && ! badgeBounds.isEmpty())
+    if (pluginActionBtn.isShowing())
+    {
+        menuOpts = menuOpts.withTargetComponent (&pluginActionBtn);
+    }
+    else if (isShowing() && ! badgeBounds.isEmpty())
     {
         menuOpts = menuOpts.withTargetScreenArea (localAreaToGlobal (badgeBounds.toNearestInt().expanded (1)));
     }
@@ -1992,15 +2213,6 @@ void MegaDelayEditor::TapStrip::showLoadMenu()
     {
         if (safeEd == nullptr || result == 0)
             return;
-
-        if (result == 3)
-        {
-            safeEd->closeHostWindow (tapIdx);
-            safeEd->proc.clearPluginOnTap (tapIdx);
-            if (auto* strip = safeEd->tapStrips[static_cast<size_t> (tapIdx)].get())
-                strip->refreshDynamicState (false);
-            return;
-        }
 
         if (result == 1)
         {
@@ -2069,7 +2281,7 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
     serialModeBtn.getProperties().set ("chickletLedColour", static_cast<int> (kAccentGreen));
     serialModeBtn.getProperties().set ("chickletLedOn", proc.areAllActiveTapsSerial());
     serialModeBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (kTextSecond));
-    serialModeBtn.setTooltip ("Toggle all active taps between Parallel (dry feed) and Serial cascade (Tap N-1 -> Tap N)");
+    serialModeBtn.setTooltip ("Parallel or serial");
     serialModeBtn.onClick = [this]
     {
         const bool nextSerial = ! proc.areAllActiveTapsSerial();
@@ -2103,12 +2315,12 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
     mixSlider.updateText();
 
     configureToggleTextButton (killDryBtn);
-    killDryBtn.setTooltip ("Mute dry signal for parallel aux send buses");
+    killDryBtn.setTooltip ("Mute dry output");
     addAndMakeVisible (killDryBtn);
     killDryAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, "killDry", killDryBtn);
 
     configureToggleTextButton (trailsBtn);
-    trailsBtn.setTooltip ("Allow delay tails to ring out naturally when bypassed");
+    trailsBtn.setTooltip ("Bypass delay trails");
     addAndMakeVisible (trailsBtn);
     trailsAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, "trails", trailsBtn);
 
@@ -2118,7 +2330,7 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
     fbSourceBtn.getProperties().set ("chickletLedOn", proc.isFeedbackAllTaps());
     fbSourceBtn.setButtonText (proc.isFeedbackAllTaps() ? "FB All" : "FB Last");
     fbSourceBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (kTextSecond));
-    fbSourceBtn.setTooltip ("Feedback tap source: FB Last feeds back only the final active tap; FB All sums all active taps");
+    fbSourceBtn.setTooltip ("Feedback tap source");
     fbSourceBtn.onClick = [this]
     {
         const bool nextAll = ! proc.isFeedbackAllTaps();
@@ -2135,12 +2347,12 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
     voiceDrawerBtn.getProperties().set ("chickletLedColour", static_cast<int> (kAccentGreen));
     voiceDrawerBtn.getProperties().set ("chickletLedOn", false);
     voiceDrawerBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (kTextSecond));
-    voiceDrawerBtn.setTooltip ("Open or close the Voicing, Spacing, Preamp, and Performance drawer");
+    voiceDrawerBtn.setTooltip ("Voicing and performance");
     voiceDrawerBtn.onClick = [this] { toggleVoiceDrawer(); };
     addAndMakeVisible (voiceDrawerBtn);
 
     configureActionButton (removeTapBtn);
-    removeTapBtn.setTooltip ("Remove a delay tap (minimum 2 taps)");
+    removeTapBtn.setTooltip ("Remove delay tap");
     removeTapBtn.onClick = [this]
     {
         proc.setActiveTapCount (proc.getActiveTapCount() - 1);
@@ -2155,7 +2367,7 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
     addAndMakeVisible (tapCountLabel);
 
     configureActionButton (addTapBtn);
-    addTapBtn.setTooltip ("Add a delay tap (maximum 16 taps)");
+    addTapBtn.setTooltip ("Add delay tap");
     addTapBtn.onClick = [this]
     {
         proc.setActiveTapCount (proc.getActiveTapCount() + 1);
@@ -2168,7 +2380,7 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
 
     stackVertical = proc.getStackVerticalPref();
     layoutToggleBtn.setShowingRows (stackVertical);
-    layoutToggleBtn.setTooltip ("Switch between stacked horizontal rows and side-by-side vertical columns");
+    layoutToggleBtn.setTooltip ("Row or column layout");
     layoutToggleBtn.onClick = [this]
     {
         if (routingViewOpen)
@@ -2191,16 +2403,16 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
     addAndMakeVisible (layoutToggleBtn);
 
     configureActionButton (scanBtn);
-    scanBtn.setTooltip ("Open VST3 / AudioUnit plugin scanner");
+    scanBtn.setTooltip ("Scan audio plugins");
     scanBtn.onClick = [this] { openScannerDialog(); };
     addAndMakeVisible (scanBtn);
 
-    limiterLed.setTooltip ("LIM: lights up when the -0.3 dBFS safety limiter engages");
+    limiterLed.setTooltip ("LIM: Safety limiter");
     addAndMakeVisible (limiterLed);
 
     configureActionButton (panicBtn);
     panicBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (kTextPrimary));
-    panicBtn.setTooltip ("Immediately clear all delay and feedback buffers");
+    panicBtn.setTooltip ("Clear delay buffers");
     panicBtn.onClick = [this] { proc.panic(); };
     addAndMakeVisible (panicBtn);
 
@@ -2254,9 +2466,7 @@ void MegaDelayEditor::toggleRoutingView()
     tapViewport.setVisible (! routingViewOpen);
 
     layoutToggleBtn.setRoutingMode (routingViewOpen, routingCircularMode);
-    layoutToggleBtn.setTooltip (routingViewOpen
-        ? "Switch routing graphic between Schematic and Circular Tape Loop"
-        : "Switch between stacked horizontal rows and side-by-side vertical columns");
+    layoutToggleBtn.setTooltip (routingViewOpen ? "Schematic or tape loop" : "Row or column layout");
 
     applyDynamicWindowLimits (true);
     resized();
@@ -2272,7 +2482,7 @@ void MegaDelayEditor::toggleVoiceDrawer()
         timeline.setVisible (true);
         tapViewport.setVisible (true);
         layoutToggleBtn.setRoutingMode (false, routingCircularMode);
-        layoutToggleBtn.setTooltip ("Switch between stacked horizontal rows and side-by-side vertical columns");
+        layoutToggleBtn.setTooltip ("Row or column layout");
         voiceDrawerOpen = true;
     }
     else
@@ -2468,10 +2678,10 @@ void MegaDelayEditor::resized()
         mixSlider.setBounds (mixCol.removeFromTop (24));
 
         panicBtn.setBounds (row2.removeFromRight (46).withSizeKeepingCentre (46, 28));
-        row2.removeFromRight (4);
-        limiterLed.setBounds (row2.removeFromRight (36).withSizeKeepingCentre (36, 28));
-        row2.removeFromRight (4);
-        scanBtn.setBounds (row2.removeFromRight (50).withSizeKeepingCentre (50, 28));
+        row2.removeFromRight (3);
+        limiterLed.setBounds (row2.removeFromRight (35).withSizeKeepingCentre (35, 28));
+        row2.removeFromRight (3);
+        scanBtn.setBounds (row2.removeFromRight (58).withSizeKeepingCentre (58, 28));
 
         serialModeBtn.setBounds (row2.removeFromLeft (56).withSizeKeepingCentre (56, 28));
         row2.removeFromLeft (3);
@@ -2495,19 +2705,19 @@ void MegaDelayEditor::resized()
         topBar.removeFromRight (5);
         limiterLed.setBounds (topBar.removeFromRight (38).withSizeKeepingCentre (38, 30));
         topBar.removeFromRight (5);
-        scanBtn.setBounds (topBar.removeFromRight (50).withSizeKeepingCentre (50, 30));
+        scanBtn.setBounds (topBar.removeFromRight (58).withSizeKeepingCentre (58, 30));
         topBar.removeFromRight (6);
 
         auto brandCol = topBar.removeFromLeft (140);
         brandBadge.setBounds (brandCol);
         topBar.removeFromLeft (8);
 
-        // Exact sum of fixed buttons & gaps after sliders = 426 px (leaves 290 px across 3 sliders at minW=1064)
+        // Exact sum of fixed buttons & gaps after sliders = 426 px (leaves 282 px across 3 sliders at minW=1064)
         constexpr int kFixedButtonsW = 6 + 6 + 8 + 60 + 4 + 54 + 4 + 45 + 4 + 54 + 4 + 44 + 6 + (22 + 46 + 22) + 5 + 30 + 2;
-        const int flexAvail = juce::jmax (276, topBar.getWidth() - kFixedButtonsW);
-        const int timeW = juce::jlimit (96, 184, (flexAvail * 36) / 100);
-        const int fbW   = juce::jlimit (90, 162, (flexAvail * 32) / 100);
-        const int mixW  = juce::jlimit (88, 154, flexAvail - timeW - fbW);
+        const int flexAvail = juce::jmax (270, topBar.getWidth() - kFixedButtonsW);
+        const int timeW = juce::jlimit (94, 184, (flexAvail * 36) / 100);
+        const int fbW   = juce::jlimit (88, 162, (flexAvail * 32) / 100);
+        const int mixW  = juce::jlimit (86, 154, flexAvail - timeW - fbW);
 
         auto timeCol = topBar.removeFromLeft (timeW);
         timeLabel.setBounds (timeCol.removeFromTop (16));
@@ -2680,7 +2890,7 @@ void MegaDelayEditor::timerCallback()
     tapCountLabel.setText (juce::String (activeTaps) + " Taps", juce::dontSendNotification);
     removeTapBtn.setEnabled (activeTaps > kMinTaps);
     addTapBtn.setEnabled (activeTaps < kMaxTaps);
-    scanBtn.setButtonText (proc.isAutoScanning() ? "Scan..." : "Scan");
+    scanBtn.setButtonText (proc.isAutoScanning() ? "Plugins..." : "Plugins");
 
     if (activeTaps != lastDisplayedTaps)
     {

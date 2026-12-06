@@ -224,33 +224,20 @@ void MultitapTimeline::endActiveGestures() noexcept
         activeTimeGestureParam->endChangeGesture();
         activeTimeGestureParam = nullptr;
     }
+    if (activeFreeGestureParam != nullptr)
+    {
+        activeFreeGestureParam->endChangeGesture();
+        activeFreeGestureParam = nullptr;
+    }
 }
 
 juce::String MultitapTimeline::getTooltip()
 {
     const int idx = draggedTap >= 0 ? draggedTap : hoveredTap;
     if (idx >= 0 && idx < proc.getActiveTapCount())
-    {
-        int subdivIdx = 0;
-        if (const auto* subdivRaw = proc.getAPVTS().getRawParameterValue (tapId (idx, "subdiv")))
-            subdivIdx = juce::jlimit (0, kNumSubdivs - 1, juce::roundToInt (subdivRaw->load (std::memory_order_relaxed)));
+        return "Hold Shift to quantize";
 
-        const auto subdivStr = juce::String (kSubdivTable[static_cast<size_t> (subdivIdx)].label);
-        const auto msStr = juce::String (proc.getTapEffectiveDelayMs (idx), 1) + " MS";
-        const float linG = getTapGain (idx);
-        const auto dbStr = linG <= 0.001f ? "-INF DB" : (juce::String (juce::Decibels::gainToDecibels (linG), 1) + " DB");
-        const auto routeStr = (idx == 0) ? "IN" : (proc.getTapSerialBlend (idx) >= 0.5f ? "Serial" : "Parallel");
-        const auto plugName = proc.getSlot (idx).getPluginName();
-        const auto slotStr = plugName.isNotEmpty() ? plugName : "Empty";
-        const auto custom = proc.getTapCustomName (idx);
-        const auto tapHeader = custom.isNotEmpty() ? (custom + " (T" + juce::String (idx + 1) + ")") : ("Tap " + juce::String (idx + 1));
-
-        const auto sep = juce::String::fromUTF8 (" \xc2\xb7 ");
-        return tapHeader + ": " + msStr + " (" + subdivStr + ")" + sep + dbStr
-             + sep + routeStr + sep + slotStr + " (click to rename, double-click for plugin GUI)";
-    }
-
-    return "Timeline: click tap handle to rename, drag vertically for DB and horizontally for Subdivision, double-click for plugin GUI";
+    return "Drag taps freely";
 }
 
 void MultitapTimeline::advanceMeters (float deltaSeconds) noexcept
@@ -571,6 +558,32 @@ void MultitapTimeline::paint (juce::Graphics& g)
             g.fillRect (pos.x - 3.5f, pos.y - 11.5f, 7.0f, 2.5f);
         }
     }
+
+    // Live tooltip pill during horizontal/vertical tap dragging ("Hold Shift to quantize")
+    if (draggedTap >= 0 && dragThresholdMet && draggedTap < active)
+    {
+        const auto pos = getTapHandlePosition (draggedTap);
+        juce::String tipText = "Hold Shift to quantize";
+        if (dragQuantizingShift)
+        {
+            int subdivIdx = 0;
+            if (const auto* subdivRaw = proc.getAPVTS().getRawParameterValue (tapId (draggedTap, "subdiv")))
+                subdivIdx = juce::jlimit (0, kNumSubdivs - 1, juce::roundToInt (subdivRaw->load (std::memory_order_relaxed)));
+            tipText = "Quantize: " + juce::String (kSubdivTable[static_cast<size_t> (subdivIdx)].label);
+        }
+
+        g.setFont (juce::FontOptions ("Google Sans", 9.5f, juce::Font::bold));
+        const float pillW = std::ceil (juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), tipText)) + 14.0f;
+        const float pillH = 16.0f;
+        const float rawY = (pos.y - 26.0f >= glass.getY() + 3.0f) ? (pos.y - 25.0f) : (pos.y + 11.0f);
+        const auto pillRect = juce::Rectangle<float> (pos.x - pillW * 0.5f, rawY, pillW, pillH)
+                                  .constrainedWithin (glass.reduced (4.0f));
+
+        g.setColour (juce::Colour (kTlAccentGreen));
+        g.fillRoundedRectangle (pillRect, 3.0f);
+        g.setColour (juce::Colour (kTlAccentInk));
+        g.drawText (tipText, pillRect, juce::Justification::centred, false);
+    }
 }
 
 void MultitapTimeline::mouseMove (const juce::MouseEvent& e)
@@ -590,6 +603,7 @@ void MultitapTimeline::mouseDown (const juce::MouseEvent& e)
     draggedTap = hitTestTapHandle (e.position);
     hoveredTap = draggedTap;
     dragThresholdMet = false;
+    dragQuantizingShift = e.mods.isShiftDown();
     dragOrigin = e.position;
     dragLockedAxisMaxMs = (draggedTap >= 0) ? getAxisMaxMs() : 0.0f;
 }
@@ -609,23 +623,27 @@ void MultitapTimeline::mouseDrag (const juce::MouseEvent& e)
         dragThresholdMet = true;
         activeGainGestureParam = apvts.getParameter (tapId (draggedTap, "gain"));
         activeTimeGestureParam = apvts.getParameter (tapId (draggedTap, "subdiv"));
+        activeFreeGestureParam = apvts.getParameter (tapId (draggedTap, "freeRatio"));
 
         if (activeGainGestureParam != nullptr)
             activeGainGestureParam->beginChangeGesture();
         if (activeTimeGestureParam != nullptr)
             activeTimeGestureParam->beginChangeGesture();
+        if (activeFreeGestureParam != nullptr)
+            activeFreeGestureParam->beginChangeGesture();
     }
 
     const auto plot = getPlotBounds();
+    dragQuantizingShift = e.mods.isShiftDown();
 
     // 1. Vertical -> Tap Gain (0.0 .. 2.0)
     const float normY = juce::jlimit (0.0f, 1.0f, (plot.getBottom() - e.position.y) / plot.getHeight());
     if (auto* gainParam = apvts.getParameter (tapId (draggedTap, "gain")))
         gainParam->setValueNotifyingHost (gainParam->convertTo0to1 (normY * 2.0f));
 
-    // 2. Horizontal -> Snap tap subdivision relative to master Time (ms)
+    // 2. Horizontal -> Fluid free delay by default; snap to subdivision when Shift is held
     const float normX = juce::jlimit (0.0f, 4.0f, (e.position.x - plot.getX()) / plot.getWidth());
-    const float targetMs = normX * getAxisMaxMs();
+    const float targetMs = juce::jlimit (0.5f, 4000.0f, normX * getAxisMaxMs());
 
     float baseMs = 500.0f;
     if (const auto* timeRaw = apvts.getRawParameterValue ("timeMs"))
@@ -644,14 +662,23 @@ void MultitapTimeline::mouseDrag (const juce::MouseEvent& e)
         }
     }
 
-    int currentIdx = -1;
-    if (const auto* subdivRaw = apvts.getRawParameterValue (tapId (draggedTap, "subdiv")))
-        currentIdx = juce::roundToInt (subdivRaw->load (std::memory_order_relaxed));
-
-    if (bestIdx != currentIdx)
+    if (dragQuantizingShift)
     {
-        if (auto* subdivParam = apvts.getParameter (tapId (draggedTap, "subdiv")))
-            subdivParam->setValueNotifyingHost (subdivParam->convertTo0to1 (static_cast<float> (bestIdx)));
+        proc.clearTapFreeTime (draggedTap);
+
+        int currentIdx = -1;
+        if (const auto* subdivRaw = apvts.getRawParameterValue (tapId (draggedTap, "subdiv")))
+            currentIdx = juce::roundToInt (subdivRaw->load (std::memory_order_relaxed));
+
+        if (bestIdx != currentIdx)
+        {
+            if (auto* subdivParam = apvts.getParameter (tapId (draggedTap, "subdiv")))
+                subdivParam->setValueNotifyingHost (subdivParam->convertTo0to1 (static_cast<float> (bestIdx)));
+        }
+    }
+    else
+    {
+        proc.setTapFreeDelayMs (draggedTap, targetMs);
     }
 
     repaint();
@@ -665,6 +692,7 @@ void MultitapTimeline::mouseUp (const juce::MouseEvent& e)
     endActiveGestures();
     draggedTap = -1;
     dragThresholdMet = false;
+    dragQuantizingShift = false;
     dragLockedAxisMaxMs = 0.0f;
 
     if (! wasDragged && e.getNumberOfClicks() == 1 && releasedTap >= 0 && releasedTap < proc.getActiveTapCount())

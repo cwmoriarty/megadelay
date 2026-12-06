@@ -235,11 +235,23 @@ MultitapTimeline* findTimelineChild (juce::Component& root)
     return nullptr;
 }
 
+int countWords (const juce::String& text)
+{
+    return juce::StringArray::fromTokens (text.trim(), " \t\r\n", "").size();
+}
+
 void collectLabelsAndCheckControlsRecursive (juce::Component& comp,
                                              bool expectHorizontalSliders,
                                              juce::StringArray& labelTexts,
                                              juce::StringArray& buttonTexts)
 {
+    if (auto* rootTip = dynamic_cast<juce::TooltipClient*> (&comp))
+    {
+        const auto rt = rootTip->getTooltip();
+        if (rt.isNotEmpty())
+            EXPECT_TRUE (countWords (rt) <= 4);
+    }
+
     for (int i = 0; i < comp.getNumChildComponents(); ++i)
     {
         auto* c = comp.getChildComponent (i);
@@ -248,11 +260,31 @@ void collectLabelsAndCheckControlsRecursive (juce::Component& comp,
 
         EXPECT_TRUE (c->getWidth() > 0 && c->getHeight() > 0);
 
+        if (auto* anyTip = dynamic_cast<juce::TooltipClient*> (c))
+        {
+            const auto tip = anyTip->getTooltip();
+            if (tip.isNotEmpty())
+                EXPECT_TRUE (countWords (tip) <= 4);
+        }
+
         if (auto* s = dynamic_cast<juce::Slider*> (c))
         {
-            EXPECT_TRUE (! s->isRotary());
-            if (comp.getHeight() < 80 && expectHorizontalSliders)
-                EXPECT_TRUE (s->getSliderStyle() == juce::Slider::LinearHorizontal && s->getWidth() >= 68);
+            if (expectHorizontalSliders)
+            {
+                EXPECT_TRUE (! s->isRotary());
+                if (comp.getHeight() < 80)
+                    EXPECT_TRUE (s->getSliderStyle() == juce::Slider::LinearHorizontal && s->getWidth() >= 68);
+            }
+            else if (s->getTooltip() == "Tap output level")
+            {
+                EXPECT_TRUE (s->getSliderStyle() == juce::Slider::LinearVertical);
+            }
+            else if (s->getTooltip() == "Low-pass filter cutoff"
+                     || s->getTooltip() == "High-pass filter cutoff"
+                     || s->getTooltip() == "Stereo pan position")
+            {
+                EXPECT_TRUE (s->isRotary());
+            }
             EXPECT_TRUE (s->getTooltip().isNotEmpty());
         }
         else if (auto* cb = dynamic_cast<juce::ComboBox*> (c))
@@ -340,12 +372,18 @@ void testEditorDynamicShrinkLinearSlidersAndLabels()
     EXPECT_TRUE (labels.contains ("Empty"));
     EXPECT_TRUE (! labels.contains (juce::String::fromUTF8 ("1 \xc2\xb7 Empty")));
     EXPECT_TRUE (buttons.contains ("Parallel"));
+    EXPECT_TRUE (buttons.contains ("Plugins"));
+    EXPECT_TRUE (! buttons.contains ("Scan"));
     EXPECT_TRUE (! buttons.contains ("Serial/Parallel"));
     EXPECT_TRUE (! buttons.contains ("Load"));
     EXPECT_TRUE (! buttons.contains ("CLR"));
-    EXPECT_TRUE (buttons.contains ("BYP"));
-    EXPECT_TRUE (buttons.contains ("IN"));
-    EXPECT_TRUE (buttons.contains ("GUI"));
+    EXPECT_TRUE (! buttons.contains ("AutoSleep"));
+    EXPECT_TRUE (buttons.contains ("FX"));
+    EXPECT_TRUE (! buttons.contains ("BYP"));
+    EXPECT_TRUE (! buttons.contains ("IN"));
+    EXPECT_TRUE (! buttons.contains ("P"));
+    EXPECT_TRUE (! buttons.contains ("S") || buttons.contains ("M"));
+    EXPECT_TRUE (! buttons.contains ("GUI"));
     EXPECT_TRUE (! buttons.contains ("Clr"));
     EXPECT_TRUE (! buttons.contains ("Byp"));
     EXPECT_TRUE (! buttons.contains ("In"));
@@ -439,6 +477,10 @@ void testEditorDynamicShrinkLinearSlidersAndLabels()
                 {
                     auto* strip0 = cont->getChildComponent (0);
                     juce::Label* titleLbl = nullptr;
+                    juce::TextButton* fxBtn = nullptr;
+                    bool foundZzzIcon = false;
+                    bool foundRouteIcon = false;
+
                     for (int c = 0; c < strip0->getNumChildComponents(); ++c)
                     {
                         auto* child = strip0->getChildComponent (c);
@@ -447,12 +489,38 @@ void testEditorDynamicShrinkLinearSlidersAndLabels()
                             if (l->getText().contains ("Empty"))
                                 titleLbl = l;
                         }
-                        else if (auto* tt = dynamic_cast<juce::TooltipClient*> (child))
+                        else if (auto* tb = dynamic_cast<juce::TextButton*> (child))
+                        {
+                            if (tb->getButtonText() == "FX")
+                                fxBtn = tb;
+                            if (tb->getProperties()["chickletIcon"].toString() == "zzz")
+                                foundZzzIcon = tb->isVisible();
+                            if (tb->getProperties()["chickletIcon"].toString().startsWith ("route_"))
+                                foundRouteIcon = tb->isVisible();
+                        }
+                    }
+                    EXPECT_TRUE (foundZzzIcon && foundRouteIcon && fxBtn != nullptr);
+
+                    // Toggle FX on Tap 0 -> reveals Load, BYP, GUI, DSP, and stacked CPU/RAM cell (while hiding delay time/Ø/M/S)
+                    if (fxBtn != nullptr && fxBtn->onClick)
+                        fxBtn->onClick();
+
+                    juce::StringArray fxLabels, fxButtons;
+                    collectLabelsAndCheckControlsRecursive (*strip0, true, fxLabels, fxButtons);
+                    EXPECT_TRUE (fxButtons.contains ("Load"));
+                    EXPECT_TRUE (fxButtons.contains ("BYP"));
+                    EXPECT_TRUE (fxButtons.contains ("GUI"));
+                    EXPECT_TRUE (! fxButtons.contains ("M"));
+
+                    for (int c = 0; c < strip0->getNumChildComponents(); ++c)
+                    {
+                        auto* child = strip0->getChildComponent (c);
+                        if (auto* tt = dynamic_cast<juce::TooltipClient*> (child))
                         {
                             const auto tip = tt->getTooltip();
-                            if (tip.contains ("CPU:") && tip.contains ("RAM:"))
+                            if (tip.startsWith ("CPU ") && tip.contains ("RAM "))
                             {
-                                EXPECT_TRUE (tip.contains ("CPU: 0%, RAM: 0MB") || tip.contains ("RAM: 1MB"));
+                                EXPECT_TRUE (countWords (tip) <= 4);
                                 EXPECT_TRUE (! tip.contains (".0%") && ! tip.contains ("KB"));
                                 foundResourceMeter = child->isVisible() && child->getWidth() >= 34 && child->getWidth() <= 56 && child->getHeight() >= 20;
                             }
@@ -1150,6 +1218,10 @@ void testVoiceDrawerAndPerTapFxUi()
                         if (auto* b = dynamic_cast<juce::TextButton*> (strip0->getChildComponent (c)))
                             if (b->getButtonText() == "FX" && b->onClick)
                                 b->onClick();
+                    for (int c = 0; c < strip0->getNumChildComponents(); ++c)
+                        if (auto* b = dynamic_cast<juce::TextButton*> (strip0->getChildComponent (c)))
+                            if (b->getButtonText() == "DSP" && b->onClick)
+                                b->onClick();
                 }
             }
         }
@@ -1207,10 +1279,17 @@ void testVoiceDrawerAndPerTapFxUi()
         if (auto* vp = dynamic_cast<juce::Viewport*> (edCol.getChildComponent (i)))
             if (auto* cont = vp->getViewedComponent())
                 if (cont->getNumChildComponents() > 0)
-                    for (int c = 0; c < cont->getChildComponent (0)->getNumChildComponents(); ++c)
-                        if (auto* b = dynamic_cast<juce::TextButton*> (cont->getChildComponent (0)->getChildComponent (c)))
+                {
+                    auto* strip0 = cont->getChildComponent (0);
+                    for (int c = 0; c < strip0->getNumChildComponents(); ++c)
+                        if (auto* b = dynamic_cast<juce::TextButton*> (strip0->getChildComponent (c)))
                             if (b->getButtonText() == "FX" && b->onClick)
                                 b->onClick();
+                    for (int c = 0; c < strip0->getNumChildComponents(); ++c)
+                        if (auto* b = dynamic_cast<juce::TextButton*> (strip0->getChildComponent (c)))
+                            if (b->getButtonText() == "Voicing" && b->onClick)
+                                b->onClick();
+                }
 
     edCol.setSize (580, edCol.getHeight());
     verifyTopBarNoOverlap (edCol, 120);
@@ -1242,6 +1321,54 @@ void testVoiceDrawerAndPerTapFxUi()
         tlVu.advanceMeters (1.0f / 30.0f);
         EXPECT_TRUE (tlVu.getTapVuLevel (0) > 0.25f);
         EXPECT_NEAR (tlVu.getTapVuLevel (1), 0.0f, 1e-4);
+    }
+
+    // Verify fluid horizontal tap dragging by default, "Hold Shift to quantize" tooltip, and Shift-quantize snapping
+    {
+        MegaDelayProcessor pFluid;
+        pFluid.prepareToPlay (48000.0, 128);
+        pFluid.setActiveTapCount (2);
+        setFloatParam (pFluid, "timeMs", 500.0f);
+        MultitapTimeline tl (pFluid);
+        tl.setBounds (0, 0, 1000, 104);
+
+        const auto h0 = tl.getTapHandlePosition (0);
+        tl.mouseMove (juce::MouseEvent (src, h0, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &tl, &tl, now, h0, now, 0, false));
+        EXPECT_TRUE (tl.getTooltip() == "Hold Shift to quantize");
+        EXPECT_TRUE (countWords (tl.getTooltip()) <= 4);
+
+        // Axis max for 2 default taps (125 ms & 166.7 ms) is ~175 ms; drag to x=600 (~105.6 ms, mid-way between 1/16T=83.3ms and 1/16=125ms)
+        const juce::Point<float> dragTarget (600.0f, h0.y);
+        tl.mouseDown (juce::MouseEvent (src, h0, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &tl, &tl, now, h0, now, 1, false));
+        tl.mouseDrag (juce::MouseEvent (src, dragTarget, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &tl, &tl, now, h0, now, 1, false));
+        tl.mouseUp   (juce::MouseEvent (src, dragTarget, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &tl, &tl, now, h0, now, 1, false));
+
+        const float fluidMs = pFluid.getTapEffectiveDelayMs (0);
+        EXPECT_TRUE (pFluid.isTapUsingFreeTime (0));
+        EXPECT_TRUE (fluidMs > 90.0f && fluidMs < 118.0f);
+
+        // Now drag with Shift held -> snaps cleanly to subdivision (83.3 ms or 125.0 ms) and clears freeTime!
+        const auto hFluid = tl.getTapHandlePosition (0);
+        const auto shiftMods = juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::shiftModifier);
+        tl.mouseDown (juce::MouseEvent (src, hFluid, shiftMods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &tl, &tl, now, hFluid, now, 1, false));
+        tl.mouseDrag (juce::MouseEvent (src, hFluid + juce::Point<float> (12.0f, 0.0f), shiftMods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &tl, &tl, now, hFluid, now, 1, false));
+        tl.mouseUp   (juce::MouseEvent (src, hFluid + juce::Point<float> (12.0f, 0.0f), juce::ModifierKeys::shiftModifier, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &tl, &tl, now, hFluid, now, 1, false));
+
+        EXPECT_TRUE (! pFluid.isTapUsingFreeTime (0));
+        const float snappedMs = pFluid.getTapEffectiveDelayMs (0);
+        EXPECT_TRUE (std::abs (snappedMs - 83.3f) < 1.0f || std::abs (snappedMs - 125.0f) < 1.0f);
+    }
+
+    // Verify 7-tap serial snake schematic has generous vertical breathing room between rows (>= 40 px)
+    {
+        MegaDelayProcessor pSnake;
+        pSnake.setActiveTapCount (7);
+        pSnake.setAllTapsSerialBlend (1.0f);
+        RoutingDiagram rdSnake (pSnake);
+        rdSnake.setBounds (0, 0, 1200, 480);
+        const auto row1Box = rdSnake.getTapNodeBounds (0);
+        const auto row2Box = rdSnake.getTapNodeBounds (4);
+        EXPECT_TRUE ((row2Box.getY() - row1Box.getBottom()) >= 40.0f);
     }
 }
 } // namespace
@@ -1289,6 +1416,15 @@ int main (int argc, char** argv)
             }
         }
         MegaDelayEditor edRow (pRow);
+        // Toggle FX ON for Tap 1 so screenshot shows both FX bay (Tap 1) and Delay/Ø/M/S bay (Taps 2..8)
+        for (int i = 0; i < edRow.getNumChildComponents(); ++i)
+            if (auto* vp = dynamic_cast<juce::Viewport*> (edRow.getChildComponent (i)))
+                if (auto* cont = vp->getViewedComponent())
+                    if (cont->getNumChildComponents() > 0)
+                        for (int c = 0; c < cont->getChildComponent (0)->getNumChildComponents(); ++c)
+                            if (auto* b = dynamic_cast<juce::TextButton*> (cont->getChildComponent (0)->getChildComponent (c)))
+                                if (b->getButtonText() == "FX" && b->onClick)
+                                    b->onClick();
         if (auto* tl = findTimelineChild (edRow))
             tl->advanceMeters (1.0f / 30.0f);
         auto imgRow = edRow.createComponentSnapshot (edRow.getLocalBounds(), true, 2.0f);
@@ -1301,6 +1437,15 @@ int main (int argc, char** argv)
         pRow.setStackVerticalPref (false);
         pRow.setActiveTapCount (4);
         MegaDelayEditor edCol (pRow);
+        // Toggle FX ON for Col 2 so screenshot shows both Delay bay (Col 1) and FX bay (Col 2), rotary knobs + primary DB fader
+        for (int i = 0; i < edCol.getNumChildComponents(); ++i)
+            if (auto* vp = dynamic_cast<juce::Viewport*> (edCol.getChildComponent (i)))
+                if (auto* cont = vp->getViewedComponent())
+                    if (cont->getNumChildComponents() > 1)
+                        for (int c = 0; c < cont->getChildComponent (1)->getNumChildComponents(); ++c)
+                            if (auto* b = dynamic_cast<juce::TextButton*> (cont->getChildComponent (1)->getChildComponent (c)))
+                                if (b->getButtonText() == "FX" && b->onClick)
+                                    b->onClick();
         auto imgCol = edCol.createComponentSnapshot (edCol.getLocalBounds(), true, 2.0f);
         const auto colFile = outDir.getChildFile ("editor_cols.png");
         colFile.deleteFile();
@@ -1379,7 +1524,21 @@ int main (int argc, char** argv)
         if (auto s = circFile.createOutputStream())
             png.writeImageToStream (imgCirc, *s);
 
-        // Snapshot with Voice drawer open + Tap 1 FX expanded + FB All lit
+        // 7-tap serial snake schematic snapshot (verifying generous vertical spacing between wrapped rows)
+        MegaDelayProcessor pSnake7;
+        pSnake7.setActiveTapCount (7);
+        pSnake7.setAllTapsSerialBlend (1.0f);
+        pSnake7.setTapCustomName (0, "Space Echo");
+        pSnake7.setTapCustomName (5, "Chorus");
+        MegaDelayEditor edSnake7 (pSnake7);
+        edSnake7.toggleRoutingView();
+        auto imgSnake7 = edSnake7.createComponentSnapshot (edSnake7.getLocalBounds(), true, 2.0f);
+        const auto snake7File = outDir.getChildFile ("routing_snake_7.png");
+        snake7File.deleteFile();
+        if (auto s = snake7File.createOutputStream())
+            png.writeImageToStream (imgSnake7, *s);
+
+        // Snapshot with Voice drawer open + Tap 1 FX & DSP expanded + FB All lit
         MegaDelayProcessor pVoice;
         pVoice.setActiveTapCount (6);
         pVoice.setTapCustomName (0, "Shimmer");
@@ -1420,10 +1579,17 @@ int main (int argc, char** argv)
             if (auto* vp = dynamic_cast<juce::Viewport*> (edVoice.getChildComponent (i)))
                 if (auto* cont = vp->getViewedComponent())
                     if (cont->getNumChildComponents() > 0)
-                        for (int c = 0; c < cont->getChildComponent (0)->getNumChildComponents(); ++c)
-                            if (auto* b = dynamic_cast<juce::TextButton*> (cont->getChildComponent (0)->getChildComponent (c)))
+                    {
+                        auto* s0 = cont->getChildComponent (0);
+                        for (int c = 0; c < s0->getNumChildComponents(); ++c)
+                            if (auto* b = dynamic_cast<juce::TextButton*> (s0->getChildComponent (c)))
                                 if (b->getButtonText() == "FX" && b->onClick)
                                     b->onClick();
+                        for (int c = 0; c < s0->getNumChildComponents(); ++c)
+                            if (auto* b = dynamic_cast<juce::TextButton*> (s0->getChildComponent (c)))
+                                if (b->getButtonText() == "DSP" && b->onClick)
+                                    b->onClick();
+                    }
         auto imgVoice = edVoice.createComponentSnapshot (edVoice.getLocalBounds(), true, 2.0f);
         const auto voiceFile = outDir.getChildFile ("editor_voice_fx.png");
         voiceFile.deleteFile();

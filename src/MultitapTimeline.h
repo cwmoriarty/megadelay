@@ -54,10 +54,12 @@ private:
     int hoveredTap = -1;
     int draggedTap = -1;
     bool dragThresholdMet = false;
+    bool dragQuantizingShift = false;
     juce::Point<float> dragOrigin {};
     float dragLockedAxisMaxMs = 0.0f;
     juce::RangedAudioParameter* activeGainGestureParam = nullptr;
     juce::RangedAudioParameter* activeTimeGestureParam = nullptr;
+    juce::RangedAudioParameter* activeFreeGestureParam = nullptr;
     std::array<float, kNumTaps> tapVuEnv {};
     std::array<float, kNumTaps> tapPeakHold {};
 

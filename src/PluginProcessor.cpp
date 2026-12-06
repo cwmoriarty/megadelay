@@ -194,6 +194,14 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
             subdivChoices, kDefaultTapSubdivIndices[static_cast<size_t> (i)]));
 
         layout.add (std::make_unique<juce::AudioParameterBool> (
+            juce::ParameterID { tapParamId (i, "freeTime"), 1 }, tapParamName (i, "Free Time"), false));
+
+        layout.add (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { tapParamId (i, "freeRatio"), 1 }, tapParamName (i, "Free Ratio"),
+            juce::NormalisableRange<float> (0.001f, 8.0f, 0.0001f),
+            kSubdivTable[static_cast<size_t> (kDefaultTapSubdivIndices[static_cast<size_t> (i)])].multiplier));
+
+        layout.add (std::make_unique<juce::AudioParameterBool> (
             juce::ParameterID { tapParamId (i, "bypass"), 1 }, tapParamName (i, "VST Bypass"), false));
 
         layout.add (std::make_unique<juce::AudioParameterFloat> (
@@ -287,6 +295,8 @@ MegaDelayProcessor::MegaDelayProcessor()
     {
         auto& rt = rawTaps[static_cast<size_t> (i)];
         rt.subdiv    = apvts.getRawParameterValue (tapParamId (i, "subdiv"));
+        rt.freeTime  = apvts.getRawParameterValue (tapParamId (i, "freeTime"));
+        rt.freeRatio = apvts.getRawParameterValue (tapParamId (i, "freeRatio"));
         rt.bypass    = apvts.getRawParameterValue (tapParamId (i, "bypass"));
         rt.loCut     = apvts.getRawParameterValue (tapParamId (i, "loCut"));
         rt.hiCut     = apvts.getRawParameterValue (tapParamId (i, "hiCut"));
@@ -550,7 +560,10 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
         {
             const auto& rp = rawTaps[static_cast<size_t> (i)];
             const int subdivIdx = juce::jlimit (0, kNumSubdivs - 1, juce::roundToInt (rp.subdiv->load (std::memory_order_relaxed)));
-            const float subdivMult = kSubdivTable[static_cast<size_t> (subdivIdx)].multiplier;
+            const bool useFree = rp.freeTime != nullptr && rp.freeTime->load (std::memory_order_relaxed) > 0.5f;
+            const float subdivMult = (useFree && rp.freeRatio != nullptr)
+                                         ? rp.freeRatio->load (std::memory_order_relaxed)
+                                         : kSubdivTable[static_cast<size_t> (subdivIdx)].multiplier;
             const float s = routing.computeTapDelaySamples (
                 sr, masterTimeMs, false, 120.0, subdivMult, 0, false,
                 clock.getMaxDelaySamples(), spacingMode, i, activeTaps, dragAmt, false, 1.0f);
@@ -626,7 +639,10 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
 
         const auto& rp = rawTaps[static_cast<size_t> (i)];
         const int subdivIdx = juce::jlimit (0, kNumSubdivs - 1, juce::roundToInt (rp.subdiv->load (std::memory_order_relaxed)));
-        const float subdivMult = kSubdivTable[static_cast<size_t> (subdivIdx)].multiplier;
+        const bool useFree = rp.freeTime != nullptr && rp.freeTime->load (std::memory_order_relaxed) > 0.5f;
+        const float subdivMult = (useFree && rp.freeRatio != nullptr)
+                                     ? rp.freeRatio->load (std::memory_order_relaxed)
+                                     : kSubdivTable[static_cast<size_t> (subdivIdx)].multiplier;
 
         const bool hostBypass = rp.bypass->load (std::memory_order_relaxed) > 0.5f;
         const float loCutHz   = rp.loCut->load (std::memory_order_relaxed);
@@ -874,6 +890,40 @@ void MegaDelayProcessor::setTapCustomName (int tapIndex, const juce::String& new
     customTapNames[static_cast<size_t> (tapIndex)] = trimmed;
 }
 
+bool MegaDelayProcessor::isTapUsingFreeTime (int index) const noexcept
+{
+    if (index < 0 || index >= kNumTaps)
+        return false;
+    const auto* ptr = rawTaps[static_cast<size_t> (index)].freeTime;
+    return ptr != nullptr && ptr->load (std::memory_order_relaxed) > 0.5f;
+}
+
+void MegaDelayProcessor::setTapFreeDelayMs (int index, float delayMs)
+{
+    if (index < 0 || index >= kNumTaps)
+        return;
+
+    const float masterMs = rawGlobal.timeMs != nullptr
+                               ? juce::jmax (1.0f, rawGlobal.timeMs->load (std::memory_order_relaxed))
+                               : 500.0f;
+    const float clampedMs = juce::jlimit (0.5f, 4000.0f, delayMs);
+    const float ratio = juce::jlimit (0.001f, 8.0f, clampedMs / masterMs);
+
+    if (auto* ft = apvts.getParameter (tapParamId (index, "freeTime")))
+        ft->setValueNotifyingHost (1.0f);
+    if (auto* fr = apvts.getParameter (tapParamId (index, "freeRatio")))
+        fr->setValueNotifyingHost (fr->convertTo0to1 (ratio));
+}
+
+void MegaDelayProcessor::clearTapFreeTime (int index)
+{
+    if (index < 0 || index >= kNumTaps)
+        return;
+
+    if (auto* ft = apvts.getParameter (tapParamId (index, "freeTime")))
+        ft->setValueNotifyingHost (0.0f);
+}
+
 float MegaDelayProcessor::getTapEffectiveDelayMs (int index) const noexcept
 {
     if (index < 0 || index >= kNumTaps)
@@ -885,7 +935,10 @@ float MegaDelayProcessor::getTapEffectiveDelayMs (int index) const noexcept
 
     const auto& rp = rawTaps[static_cast<size_t> (index)];
     const int subdivIdx = juce::jlimit (0, kNumSubdivs - 1, juce::roundToInt (rp.subdiv->load (std::memory_order_relaxed)));
-    const float subdivMult = kSubdivTable[static_cast<size_t> (subdivIdx)].multiplier;
+    const bool useFree = rp.freeTime != nullptr && rp.freeTime->load (std::memory_order_relaxed) > 0.5f;
+    const float subdivMult = (useFree && rp.freeRatio != nullptr)
+                                 ? rp.freeRatio->load (std::memory_order_relaxed)
+                                 : kSubdivTable[static_cast<size_t> (subdivIdx)].multiplier;
 
     const float masterTimeMs = rawGlobal.timeMs->load (std::memory_order_relaxed);
     const bool hostBypass = rp.bypass->load (std::memory_order_relaxed) > 0.5f;

@@ -651,26 +651,9 @@ juce::String RoutingDiagram::getTooltip()
 {
     const int idx = activeTap >= 0 ? activeTap : hoveredTap;
     if (idx >= 0 && idx < proc.getActiveTapCount())
-    {
-        const auto custom = proc.getTapCustomName (idx);
-        const auto plug = proc.getSlot (idx).getPluginName();
-        const auto title = custom.isNotEmpty() ? custom : (plug.isNotEmpty() ? plug : ("Tap " + juce::String (idx + 1).paddedLeft ('0', 2)));
-        const auto msStr = formatMsShort (proc.getTapEffectiveDelayMs (idx));
-        float gLin = 0.75f;
-        if (const auto* gRaw = proc.getAPVTS().getRawParameterValue (rdTapParamId (idx, "gain")))
-            gLin = gRaw->load (std::memory_order_relaxed);
-        const auto route = (idx == 0) ? "Input Delay Bus" : (proc.getTapSerialBlend (idx) >= 0.5f ? "Serial Cascade" : "Parallel Branch");
-        const auto cpuStr = juce::String (proc.getTapCpuPercent (idx), 1) + "%";
-        const auto ramStr = formatRamShort (proc.getTapMemoryBytes (idx), false);
+        return "Click to rename";
 
-        return "Tap " + juce::String (idx + 1).paddedLeft ('0', 2) + " (" + title + ") / "
-             + msStr + " / " + formatDbShort (gLin) + " / CPU " + cpuStr + " / RAM " + ramStr + " / " + route
-             + " - click playhead: rename, click P/S: routing, drag: DB, double-click: GUI";
-    }
-
-    return circularMode
-        ? "Tape Loop Routing: click playhead to rename, click P/S badge for routing, drag vertically for DB, double-click for plugin GUI"
-        : "Schematic Routing: click playhead to rename, click P/S badge for routing, drag vertically for DB, double-click for plugin GUI";
+    return circularMode ? "Drag heads for level" : "Drag taps for level";
 }
 
 void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayout,
@@ -759,14 +742,14 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
         for (const auto& sr : subRows)
             maxCols = juce::jmax (maxCols, static_cast<int> (sr.taps.size()));
 
-        // Compact, centered horizontal layout — no stretched empty wires
-        const float inTermW  = 84.0f;  // "INPUT ->" + short lead into busInX
-        const float outTermW = 116.0f; // busOutX -> (+) -> "-> OUTPUT"
-        const float maxCoreW = juce::jmax (220.0f, W - 32.0f - inTermW - outTermW);
+        // Balanced horizontal & vertical proportions with generous inter-row breathing space
+        const float inTermW  = 86.0f;  // "INPUT ->" + short lead into busInX
+        const float outTermW = 118.0f; // busOutX -> (+) -> "-> OUTPUT"
+        const float maxCoreW = juce::jmax (220.0f, W - 36.0f - inTermW - outTermW);
 
-        float connW = (maxCols == 1) ? 84.0f : 72.0f;
-        float nodeW = (maxCols == 1) ? 268.0f : ((maxCols == 2) ? 236.0f : ((maxCols == 3) ? 196.0f : 164.0f));
-        const float tailWireW = 28.0f;
+        float connW = (maxCols == 1) ? 92.0f : 78.0f;
+        float nodeW = (maxCols == 1) ? 276.0f : ((maxCols == 2) ? 244.0f : ((maxCols == 3) ? 208.0f : 184.0f));
+        const float tailWireW = 32.0f;
 
         if (static_cast<float> (maxCols) * (connW + nodeW) + tailWireW > maxCoreW)
         {
@@ -781,11 +764,35 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
         const float busInX = schemLeft + inTermW;
         const float busOutX = busInX + coreW;
 
-        // Vertically center the schematic rows as well
-        const float availH = juce::jmax (80.0f, H - 68.0f);
-        const float rowPitch = juce::jmin (50.0f, availH / static_cast<float> (totalRows));
-        const float boxH = juce::jlimit (17.0f, 40.0f, rowPitch - 6.0f);
-        const float rowsTotalH = static_cast<float> (totalRows) * rowPitch;
+        const float busRailGap = juce::jlimit (22.0f, 38.0f, H * 0.075f);
+        const float availH = juce::jmax (96.0f, H - (busRailGap * 2.0f + 44.0f));
+
+        float boxH = 44.0f;
+        float rowGap = 0.0f;
+        if (totalRows == 1)
+        {
+            boxH = juce::jlimit (36.0f, 52.0f, availH * 0.18f);
+        }
+        else
+        {
+            const float targetFill = (totalRows == 2) ? 0.58f
+                                   : ((totalRows <= 4) ? 0.74f
+                                   : ((totalRows <= 8) ? 0.90f : 0.98f));
+            const float spanBudget = availH * targetFill;
+            const float rawPitch = spanBudget / static_cast<float> (totalRows);
+            boxH = juce::jlimit (17.0f, 48.0f, rawPitch * (totalRows <= 4 ? 0.52f : 0.66f));
+            rowGap = juce::jlimit (6.0f, 88.0f, (spanBudget - static_cast<float> (totalRows) * boxH) / static_cast<float> (totalRows - 1));
+
+            const float checkTotal = static_cast<float> (totalRows) * boxH + static_cast<float> (totalRows - 1) * rowGap;
+            if (checkTotal > availH)
+            {
+                const float fitPitch = availH / static_cast<float> (totalRows);
+                boxH = juce::jmax (15.5f, fitPitch - juce::jmin (8.0f, fitPitch * 0.28f));
+                rowGap = juce::jmax (4.0f, (availH - static_cast<float> (totalRows) * boxH) / static_cast<float> (totalRows - 1));
+            }
+        }
+
+        const float rowsTotalH = static_cast<float> (totalRows) * boxH + static_cast<float> (juce::jmax (0, totalRows - 1)) * rowGap;
         const float midY = H * 0.5f;
         const float workTop = midY - rowsTotalH * 0.5f;
 
@@ -794,15 +801,15 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
             outSchem->busInX = busInX;
             outSchem->busOutX = busOutX;
             outSchem->midY = midY;
-            outSchem->dryY = juce::jmax (16.0f, workTop - 16.0f);
-            outSchem->fbY  = juce::jmin (H - 16.0f, workTop + rowsTotalH + 16.0f);
+            outSchem->dryY = juce::jmax (16.0f, workTop - busRailGap);
+            outSchem->fbY  = juce::jmin (H - 16.0f, workTop + rowsTotalH + busRailGap);
         }
 
         const float stageStride = connW + nodeW;
         for (size_t r = 0; r < subRows.size(); ++r)
         {
             const auto& sr = subRows[r];
-            const float cy = workTop + (static_cast<float> (r) + 0.5f) * rowPitch;
+            const float cy = workTop + static_cast<float> (r) * (boxH + rowGap) + boxH * 0.5f;
 
             for (size_t col = 0; col < sr.taps.size(); ++col)
             {
@@ -818,7 +825,7 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
                 else if (col > 0)
                     info.connStart = { outLayout[static_cast<size_t> (sr.taps[col - 1])].box.getRight(), cy };
                 else
-                    info.connStart = { busInX + 8.0f, cy };
+                    info.connStart = { busInX + 12.0f, cy };
 
                 info.connEnd = { info.box.getX(), cy };
             }
@@ -829,8 +836,8 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
     // Circular Tape-Loop layout with physical heads mounted around the tape perimeter
     const float cx = W * 0.475f;
     const float cy = H * 0.50f;
-    const float rx = juce::jlimit (122.0f, 250.0f, W * 0.215f);
-    const float ry = juce::jlimit (88.0f, 148.0f, H * 0.265f);
+    const float rx = juce::jlimit (132.0f, 280.0f, W * 0.235f);
+    const float ry = juce::jlimit (94.0f, 168.0f, H * 0.285f);
     const float recAngle = -2.38f; // ~10:30 top-left record head
 
     // Order chains by ascending root delay, keeping each chain's serial stages contiguous clockwise
@@ -1088,12 +1095,13 @@ void RoutingDiagram::paintSchematic (juce::Graphics& g,
         {
             const auto& prev = layout[static_cast<size_t> (i - 1)];
             const float midWrapY = (prev.box.getBottom() + info.box.getY()) * 0.5f;
-            const float wrapRightX = juce::jmin (busOutX - 6.0f, prev.box.getRight() + 12.0f);
+            const float wrapRightX = juce::jmin (busOutX - 8.0f, prev.box.getRight() + 16.0f);
             g.setColour (wireCol.withAlpha (0.75f));
             g.drawLine (prev.box.getRight(), prev.box.getCentreY(), wrapRightX, prev.box.getCentreY(), 1.6f);
             g.drawLine (wrapRightX, prev.box.getCentreY(), wrapRightX, midWrapY, 1.6f);
             g.drawLine (wrapRightX, midWrapY, info.connStart.x, midWrapY, 1.6f);
             g.drawLine (info.connStart.x, midWrapY, info.connStart.x, info.connStart.y, 1.6f);
+            drawArrowHead (g, { (wrapRightX + info.connStart.x) * 0.5f, midWrapY }, juce::MathConstants<float>::pi, 5.6f, 3.2f, wireCol.withAlpha (0.8f));
         }
 
         g.setColour (wireCol.withAlpha (info.audible ? 0.9f : 0.45f));

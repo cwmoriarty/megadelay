@@ -90,6 +90,9 @@ public:
 
     double getPreparedSampleRate() const noexcept { return preparedSampleRate.load (std::memory_order_acquire); }
     int getPreparedBlockSize() const noexcept { return preparedBlockSize.load (std::memory_order_acquire); }
+    bool isTapUsingFreeTime (int index) const noexcept;
+    void setTapFreeDelayMs (int index, float delayMs);
+    void clearTapFreeTime (int index);
     float getTapEffectiveDelayMs (int index) const noexcept;
     float getTapTaperedGain (int index) const noexcept;
     float getTapCpuPercent (int index) const noexcept;
@@ -125,6 +128,8 @@ private:
     struct RawTapParams
     {
         std::atomic<float>* subdiv = nullptr;
+        std::atomic<float>* freeTime = nullptr;
+        std::atomic<float>* freeRatio = nullptr;
         std::atomic<float>* bypass = nullptr;
         std::atomic<float>* loCut = nullptr;
         std::atomic<float>* hiCut = nullptr;
