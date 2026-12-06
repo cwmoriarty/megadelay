@@ -1610,6 +1610,40 @@ void testFactoryPresetsAndUiMenu()
     ed.toggleRoutingView();
     ed.setSize (980, 560);
     verifyTopBarNoOverlap (ed, 120);
+
+    // Verify faint Feedback Percent visualization renders behind taps on MultitapTimeline
+    {
+        MegaDelayProcessor pFbVis;
+        pFbVis.prepareToPlay (48000.0, 256);
+        MultitapTimeline tlFb (pFbVis);
+        tlFb.setBounds (0, 0, 1000, 104);
+
+        setFloatParam (pFbVis, "feedback", 0.0f);
+        EXPECT_NEAR (tlFb.getFeedbackVisualLevel(), 0.0f, 1e-4);
+        const auto snapZero = tlFb.createComponentSnapshot (tlFb.getLocalBounds());
+
+        setFloatParam (pFbVis, "feedback", 0.85f);
+        EXPECT_NEAR (tlFb.getFeedbackVisualLevel(), 0.85f, 0.02);
+        const auto snapHigh = tlFb.createComponentSnapshot (tlFb.getLocalBounds());
+
+        pFbVis.setFeedbackAllTaps (true);
+        const auto snapAll = tlFb.createComponentSnapshot (tlFb.getLocalBounds());
+
+        int diffPixelsHigh = 0;
+        int diffPixelsAll = 0;
+        for (int y = 20; y < 80; ++y)
+        {
+            for (int x = 32; x < 960; ++x)
+            {
+                if (snapZero.getPixelAt (x, y) != snapHigh.getPixelAt (x, y))
+                    ++diffPixelsHigh;
+                if (snapHigh.getPixelAt (x, y) != snapAll.getPixelAt (x, y))
+                    ++diffPixelsAll;
+            }
+        }
+        EXPECT_TRUE (diffPixelsHigh > 200);
+        EXPECT_TRUE (diffPixelsAll > 50);
+    }
 }
 } // namespace
 

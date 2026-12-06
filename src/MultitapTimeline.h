@@ -19,6 +19,7 @@ public:
     void refresh();
     float getAxisMaxMs() const noexcept;
     float getTapVuLevel (int tapIndex) const noexcept;
+    float getFeedbackVisualLevel() const noexcept;
     juce::Point<float> getTapHandlePosition (int tapIndex) const noexcept;
     juce::String getTooltip() override;
 

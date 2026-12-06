@@ -289,6 +289,19 @@ float MultitapTimeline::getTapVuLevel (int tapIndex) const noexcept
     return tapVuEnv[static_cast<size_t> (tapIndex)];
 }
 
+float MultitapTimeline::getFeedbackVisualLevel() const noexcept
+{
+    const auto& apvts = proc.getAPVTS();
+    if (const auto* freezeRaw = apvts.getRawParameterValue ("freeze"))
+        if (freezeRaw->load (std::memory_order_relaxed) > 0.5f)
+            return 1.0f;
+
+    if (const auto* fbRaw = apvts.getRawParameterValue ("feedback"))
+        return juce::jlimit (0.0f, 1.2f, fbRaw->load (std::memory_order_relaxed));
+
+    return 0.0f;
+}
+
 void MultitapTimeline::refresh()
 {
     repaint();
@@ -446,6 +459,134 @@ void MultitapTimeline::paint (juce::Graphics& g)
             {
                 anySolo = true;
                 break;
+            }
+        }
+    }
+
+    // Faint Feedback Percent visualization behind all taps (recirculation decay envelope + ghost repeat trails)
+    const float fbAmt = getFeedbackVisualLevel();
+    if (fbAmt > 0.005f)
+    {
+        const bool fbAll = proc.isFeedbackAllTaps();
+        int lastAudible = -1;
+        int audibleCount = 0;
+        float sumAudibleNormY = 0.0f;
+        for (int i = 0; i < active; ++i)
+        {
+            if (isTapAudible (i, anySolo))
+            {
+                lastAudible = i;
+                ++audibleCount;
+                sumAudibleNormY += juce::jlimit (0.0f, 1.0f, getTapGain (i) * 0.5f);
+            }
+        }
+
+        if (audibleCount > 0)
+        {
+            const float overUnity = juce::jlimit (0.0f, 1.0f, (fbAmt - 1.0f) * 5.0f);
+            const auto fbTint = juce::Colour (kTlAccentGreen).interpolatedWith (juce::Colour (0xffe5a93c), overUnity * 0.45f);
+
+            const float lastNormY = (lastAudible >= 0) ? juce::jlimit (0.0f, 1.0f, getTapGain (lastAudible) * 0.5f) : 0.375f;
+            const float avgNormY = sumAudibleNormY / static_cast<float> (audibleCount);
+            const float densityBoost = fbAll ? juce::jmin (1.35f, 1.0f + 0.08f * static_cast<float> (audibleCount - 1)) : 1.0f;
+            const float seedNormY = juce::jlimit (0.05f, 0.90f, (fbAll ? avgNormY : lastNormY) * juce::jmin (1.12f, fbAmt) * densityBoost);
+
+            // 1. Subtle background recirculation decay wash across plot
+            juce::Path fbWash;
+            juce::Path fbHorizon;
+            constexpr int kCurveSteps = 28;
+            const float baseBot = plot.getBottom() - 0.5f;
+            const float clampedFb = juce::jlimit (0.03f, 0.992f, fbAmt);
+            const float decayLambda = (fbAmt < 1.0f) ? (-std::log (clampedFb) * (fbAll ? 1.15f : 1.65f)) : 0.0f;
+
+            fbWash.startNewSubPath (plot.getX(), baseBot);
+            for (int st = 0; st <= kCurveSteps; ++st)
+            {
+                const float t = static_cast<float> (st) / static_cast<float> (kCurveSteps);
+                const float x = plot.getX() + t * plot.getWidth();
+                const float envFactor = (fbAmt < 1.0f)
+                                            ? std::exp (-decayLambda * t)
+                                            : juce::jmin (1.25f, 1.0f + (fbAmt - 1.0f) * 0.55f * t);
+                const float hNorm = juce::jlimit (0.0f, 0.88f, seedNormY * envFactor);
+                const float y = baseBot - hNorm * plot.getHeight();
+                fbWash.lineTo (x, y);
+                if (st == 0) fbHorizon.startNewSubPath (x, y);
+                else         fbHorizon.lineTo (x, y);
+            }
+            fbWash.lineTo (plot.getRight(), baseBot);
+            fbWash.closeSubPath();
+
+            const float fillAlpha = 0.030f + 0.060f * juce::jmin (1.0f, fbAmt) + 0.020f * overUnity;
+            g.setColour (fbTint.withAlpha (fillAlpha));
+            g.fillPath (fbWash);
+
+            const float lineAlpha = 0.10f + 0.14f * juce::jmin (1.0f, fbAmt) + 0.05f * overUnity;
+            g.setColour (fbTint.withAlpha (lineAlpha));
+            g.strokePath (fbHorizon, juce::PathStrokeType (1.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+            // 2. Faint multi-pass ghost repeat stems trailing behind each audible tap
+            const int maxPasses = fbAmt >= 0.75f ? 5 : (fbAmt >= 0.35f ? 4 : 3);
+            for (int i = 0; i < active; ++i)
+            {
+                if (! isTapAudible (i, anySolo))
+                    continue;
+
+                const auto pos = getTapHandlePosition (i);
+                const float tapNormY = juce::jlimit (0.0f, 1.0f, getTapGain (i) * 0.5f);
+                if (tapNormY <= 0.01f)
+                    continue;
+
+                for (int pass = 1; pass <= maxPasses; ++pass)
+                {
+                    const float gainPow = std::pow (juce::jmin (1.04f, fbAmt), static_cast<float> (pass));
+                    const float ghostNorm = juce::jlimit (0.0f, 0.92f, tapNormY * gainPow);
+                    if (ghostNorm < 0.025f)
+                        break;
+
+                    const float gx = pos.x + static_cast<float> (pass) * 4.2f;
+                    if (gx > plot.getRight() - 1.5f)
+                        break;
+
+                    const float gyTop = plot.getBottom() - ghostNorm * plot.getHeight();
+                    const float passFade = std::pow (0.68f, static_cast<float> (pass - 1));
+                    const float ghostAlpha = (0.09f + 0.14f * juce::jmin (1.0f, fbAmt)) * passFade;
+                    g.setColour (fbTint.withAlpha (ghostAlpha));
+                    for (float sy = plot.getBottom() - 2.5f; sy > gyTop + 2.0f; sy -= 3.5f)
+                        g.fillRect (gx - 0.8f, sy, 1.6f, 1.8f);
+                }
+            }
+
+            // 3. In FB All mode, faint secondary sum reflections (d_i + d_j) between taps
+            if (fbAll && active >= 2)
+            {
+                for (int i = 0; i < active; ++i)
+                {
+                    if (! isTapAudible (i, anySolo))
+                        continue;
+                    const float di = proc.getTapEffectiveDelayMs (i);
+                    const float gi = juce::jlimit (0.0f, 1.0f, getTapGain (i) * 0.5f);
+                    if (di <= 0.5f || gi <= 0.02f)
+                        continue;
+
+                    for (int j = i; j < active; ++j)
+                    {
+                        if (! isTapAudible (j, anySolo))
+                            continue;
+                        const float sumMs = di + proc.getTapEffectiveDelayMs (j);
+                        if (sumMs <= 0.5f || sumMs >= maxMs * 0.99f)
+                            continue;
+
+                        const float gj = juce::jlimit (0.0f, 1.0f, getTapGain (j) * 0.5f);
+                        const float echoNorm = juce::jlimit (0.0f, 0.85f, std::sqrt (gi * gj) * juce::jmin (1.0f, fbAmt) * 0.85f);
+                        if (echoNorm < 0.03f)
+                            continue;
+
+                        const float ex = plot.getX() + (sumMs / maxMs) * plot.getWidth();
+                        const float eyTop = plot.getBottom() - echoNorm * plot.getHeight();
+                        g.setColour (fbTint.withAlpha (0.06f + 0.09f * juce::jmin (1.0f, fbAmt)));
+                        g.drawVerticalLine (juce::roundToInt (ex), eyTop, plot.getBottom() - 1.5f);
+                    }
+                }
             }
         }
     }

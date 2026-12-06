@@ -2705,6 +2705,11 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
     feedbackAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "feedback", feedbackSlider);
     feedbackSlider.textFromValueFunction = [] (double val) { return juce::String (juce::roundToInt (val * 100.0)) + "%"; };
     feedbackSlider.valueFromTextFunction = [] (const juce::String& t) { return t.trimCharactersAtEnd ("%").getDoubleValue() * 0.01; };
+    feedbackSlider.onValueChange = [this]
+    {
+        timeline.refresh();
+        routingDiagram.refresh();
+    };
     feedbackSlider.updateText();
 
     configureSmallLabel (mixLabel, juce::Justification::centredLeft, 11.5f, juce::Colour (kTextSecond));
@@ -2744,6 +2749,7 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
         fbSourceBtn.setButtonText (nextAll ? "All" : "Last");
         fbSourceBtn.getProperties().set ("chickletLedOn", nextAll);
         fbSourceBtn.repaint();
+        timeline.refresh();
         routingDiagram.refresh();
     };
     addAndMakeVisible (fbSourceBtn);
