@@ -189,14 +189,18 @@ private:
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BucketBDrawer)
     };
 
-    class TapStrip : public juce::Component
+    class TapStrip : public juce::Component,
+                     public juce::TooltipClient
     {
     public:
         TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProcessor& processor, int tapIndex);
         ~TapStrip() override;
 
+        juce::String getTooltip() override;
         void paint (juce::Graphics& g) override;
         void resized() override;
+        void mouseMove (const juce::MouseEvent& e) override;
+        void mouseExit (const juce::MouseEvent& e) override;
         void mouseDown (const juce::MouseEvent& e) override;
         void mouseUp (const juce::MouseEvent& e) override;
         void mouseDoubleClick (const juce::MouseEvent& e) override;
@@ -206,6 +210,7 @@ private:
         void setFxExpanded (bool expanded);
         void refreshDynamicState (bool guiWindowOpen);
         void showLoadMenu();
+        juce::Rectangle<float> getBadgeBounds() const noexcept { return badgeBounds; }
 
         bool isEditingTapName() const noexcept { return nameEditor != nullptr; }
         juce::TextEditor* getActiveNameEditor() noexcept { return nameEditor.get(); }
@@ -231,8 +236,6 @@ private:
         juce::Label delayReadoutLabel;
         juce::Label pluginNameLabel;
 
-        juce::TextButton loadBtn { "Load" };
-        juce::TextButton clearBtn { "CLR" };
         juce::TextButton guiBtn { "GUI" };
         juce::TextButton bypassBtn { "BYP" };
         TapResourceMeter resourceMeter;
@@ -284,6 +287,7 @@ private:
 
         bool rowMode = true;
         bool fxExpanded = false;
+        bool badgeHovered = false;
         bool sleepingState = false;
         bool mutedState = false;
         float fxDividerY = 0.0f;

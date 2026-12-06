@@ -683,17 +683,10 @@ void MegaDelayEditor::LimiterLed::paint (juce::Graphics& g)
 //==============================================================================
 namespace
 {
-juce::String formatStripRam (size_t bytes, bool compact)
+juce::String formatWholeRamMb (size_t bytes)
 {
-    if (bytes < 102400u)
-    {
-        const int kb = juce::jmax (1, static_cast<int> ((bytes + 512u) / 1024u));
-        return juce::String (kb) + (compact ? "K" : " KB");
-    }
-
-    const double mb = static_cast<double> (bytes) / (1024.0 * 1024.0);
-    const int dec = (mb < 10.0 && ! compact) ? 2 : 1;
-    return juce::String (mb, dec) + (compact ? "M" : " MB");
+    const int mb = juce::jmax (0, juce::roundToInt (static_cast<double> (bytes) / (1024.0 * 1024.0)));
+    return juce::String (mb) + "MB";
 }
 
 class StripInlineEditor : public juce::TextEditor
@@ -730,12 +723,17 @@ public:
 void MegaDelayEditor::TapResourceMeter::updateMetrics (int tapIndex, float newCpuPct, size_t newRamBytes)
 {
     const float clampedCpu = juce::jlimit (0.0f, 999.0f, newCpuPct);
-    const bool changed = (std::abs (clampedCpu - cpuPct) >= 0.05f) || (newRamBytes != ramUsed);
+    const int prevCpuWhole = juce::roundToInt (cpuPct);
+    const int nextCpuWhole = juce::roundToInt (clampedCpu);
+    const int prevMb = juce::roundToInt (static_cast<double> (ramUsed) / (1024.0 * 1024.0));
+    const int nextMb = juce::roundToInt (static_cast<double> (newRamBytes) / (1024.0 * 1024.0));
+    const bool changed = (prevCpuWhole != nextCpuWhole) || (prevMb != nextMb);
+
     cpuPct = clampedCpu;
     ramUsed = newRamBytes;
 
     setTooltip ("Tap " + juce::String (tapIndex + 1).paddedLeft ('0', 2)
-                + " - CPU: " + juce::String (cpuPct, 1) + "%, RAM: " + formatStripRam (ramUsed, false));
+                + " - CPU: " + juce::String (nextCpuWhole) + "%, RAM: " + formatWholeRamMb (ramUsed));
 
     if (changed)
         repaint();
@@ -749,55 +747,29 @@ void MegaDelayEditor::TapResourceMeter::paint (juce::Graphics& g)
 
     g.setColour (juce::Colour (kBgVfdScreen));
     g.fillRoundedRectangle (b, 1.5f);
+    g.setColour (juce::Colour (0x50000000));
+    g.drawHorizontalLine (1, 1.0f, b.getWidth() - 1.0f);
     g.setColour (juce::Colour (kVfdBezel));
     g.drawRoundedRectangle (b.reduced (0.5f), 1.5f, 1.0f);
 
-    const bool showTags = b.getWidth() >= 70.0f;
-    const bool wide = b.getWidth() >= 96.0f;
-    auto inner = b.reduced (3.0f, 2.0f);
-    auto topRow = inner.removeFromTop (inner.getHeight() * 0.5f);
-    auto botRow = inner;
+    const int cpuWhole = juce::jlimit (0, 999, juce::roundToInt (cpuPct));
+    const juce::String cpuText = juce::String (cpuWhole) + "%";
+    const juce::String ramText = formatWholeRamMb (ramUsed);
 
-    auto drawMeterRow = [&] (juce::Rectangle<float> row, const char* tag, float normFill, const juce::String& valText, bool warnHigh)
-    {
-        if (showTags)
-        {
-            const auto tagRect = row.removeFromLeft (wide ? 22.0f : 18.0f);
-            g.setFont (juce::FontOptions ("Google Sans", wide ? 7.5f : 7.0f, juce::Font::bold));
-            g.setColour (juce::Colour (kTextMuted));
-            g.drawText (tag, tagRect, juce::Justification::centredLeft, false);
-        }
+    auto inner = b.reduced (2.0f, 1.5f);
+    auto topHalf = inner.removeFromTop (inner.getHeight() * 0.5f);
+    auto botHalf = inner;
 
-        const int segs = wide ? 5 : 3;
-        const float barAreaW = wide ? 24.0f : 12.0f;
-        auto barArea = row.removeFromLeft (barAreaW).reduced (0.0f, 1.8f);
-        const float gap = 1.2f;
-        const float segW = juce::jmax (2.0f, (barArea.getWidth() - gap * static_cast<float> (segs - 1)) / static_cast<float> (segs));
-        const int litCount = juce::roundToInt (juce::jlimit (0.0f, 1.0f, normFill) * static_cast<float> (segs));
+    g.setColour (juce::Colour (0x16ffffff));
+    g.drawHorizontalLine (juce::roundToInt (b.getCentreY()), b.getX() + 3.0f, b.getRight() - 3.0f);
 
-        for (int s = 0; s < segs; ++s)
-        {
-            const float sx = barArea.getX() + static_cast<float> (s) * (segW + gap);
-            const bool lit = s < litCount;
-            const auto col = (warnHigh && s == segs - 1) ? juce::Colour (kSoloAmber) : juce::Colour (kAccentGreen);
-            g.setColour (lit ? col : juce::Colour (0xff121916));
-            g.fillRect (sx, barArea.getY(), segW, juce::jmax (2.5f, barArea.getHeight()));
-        }
+    g.setFont (juce::FontOptions ("Google Sans", 8.5f, juce::Font::bold));
+    g.setColour (cpuWhole >= 25 ? juce::Colour (kSoloAmber) : juce::Colour (0xffffffff));
+    g.drawFittedText (cpuText, topHalf.toNearestInt(), juce::Justification::centred, 1, 1.0f);
 
-        row.removeFromLeft (2.0f);
-        g.setFont (juce::FontOptions ("Google Sans", 8.0f, juce::Font::bold));
-        g.setColour (juce::Colour (0xffffffff));
-        g.drawFittedText (valText, row.toNearestInt(), juce::Justification::centredRight, 1, 1.0f);
-    };
-
-    const float cpuNorm = juce::jlimit (0.0f, 1.0f, cpuPct / 10.0f);
-    const double ramMb = static_cast<double> (ramUsed) / (1024.0 * 1024.0);
-    const float ramNorm = (ramUsed > 0)
-                              ? juce::jlimit (0.08f, 1.0f, static_cast<float> (std::log10 (juce::jmax (0.02, ramMb * 16.0)) / 3.0))
-                              : 0.0f;
-
-    drawMeterRow (topRow, "CPU", cpuNorm, juce::String (cpuPct, 1) + "%", cpuPct >= 7.5f);
-    drawMeterRow (botRow, "RAM", ramNorm, formatStripRam (ramUsed, ! wide), false);
+    g.setFont (juce::FontOptions ("Google Sans", 8.0f, juce::Font::bold));
+    g.setColour (juce::Colour (kTextPrimary));
+    g.drawFittedText (ramText, botHalf.toNearestInt(), juce::Justification::centred, 1, 1.0f);
 }
 
 //==============================================================================
@@ -1221,21 +1193,6 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
     configureSmallLabel (pluginNameLabel, juce::Justification::centred, 11.0f, juce::Colour (kTextMuted));
     pluginNameLabel.setVisible (false);
 
-    configureActionButton (loadBtn);
-    loadBtn.setTooltip ("Load a VST3 or AudioUnit plugin on Tap " + juce::String (index + 1));
-    loadBtn.onClick = [this] { showLoadMenu(); };
-    addAndMakeVisible (loadBtn);
-
-    configureActionButton (clearBtn);
-    clearBtn.setTooltip ("Unload the hosted plugin from Tap " + juce::String (index + 1));
-    clearBtn.onClick = [this]
-    {
-        editor.closeHostWindow (index);
-        proc.clearPluginOnTap (index);
-        refreshDynamicState (false);
-    };
-    addAndMakeVisible (clearBtn);
-
     configureToggleTextButton (guiBtn);
     guiBtn.setClickingTogglesState (false);
     guiBtn.setTooltip ("Show or hide the hosted plugin editor window");
@@ -1500,6 +1457,47 @@ void MegaDelayEditor::TapStrip::cancelNameEdit()
     repaint();
 }
 
+juce::String MegaDelayEditor::TapStrip::getTooltip()
+{
+    const auto numStr = juce::String (index + 1).paddedLeft ('0', 2);
+    const auto& slot = proc.getSlot (index);
+    const bool hasPlugin = slot.hasInstance();
+    const auto plugName = slot.getPluginName();
+
+    if (badgeHovered)
+    {
+        return hasPlugin
+                   ? ("Tap " + numStr + ": click to Load or Clear " + (plugName.isNotEmpty() ? plugName : juce::String ("plugin")))
+                   : ("Tap " + numStr + ": click to Load plugin");
+    }
+
+    return titleLabel.getTooltip();
+}
+
+void MegaDelayEditor::TapStrip::mouseMove (const juce::MouseEvent& e)
+{
+    const bool overBadge = badgeBounds.expanded (2.0f).contains (e.position);
+    const bool overTitle = titleLabel.getBounds().expanded (2).toFloat().contains (e.position);
+    setMouseCursor ((overBadge || overTitle) ? juce::MouseCursor::PointingHandCursor
+                                             : juce::MouseCursor::NormalCursor);
+
+    if (overBadge != badgeHovered)
+    {
+        badgeHovered = overBadge;
+        repaint (badgeBounds.expanded (3.0f).toNearestInt());
+    }
+}
+
+void MegaDelayEditor::TapStrip::mouseExit (const juce::MouseEvent&)
+{
+    setMouseCursor (juce::MouseCursor::NormalCursor);
+    if (badgeHovered)
+    {
+        badgeHovered = false;
+        repaint (badgeBounds.expanded (3.0f).toNearestInt());
+    }
+}
+
 void MegaDelayEditor::TapStrip::mouseDown (const juce::MouseEvent&)
 {
     if (nameEditor != nullptr)
@@ -1510,8 +1508,14 @@ void MegaDelayEditor::TapStrip::mouseUp (const juce::MouseEvent& e)
 {
     if (! e.mouseWasDraggedSinceMouseDown() && e.getNumberOfClicks() == 1)
     {
+        if (badgeBounds.expanded (2.0f).contains (e.position))
+        {
+            showLoadMenu();
+            return;
+        }
+
         const auto titleHit = titleLabel.getBounds().expanded (2).toFloat();
-        if (titleHit.contains (e.position) || badgeBounds.expanded (2.0f).contains (e.position))
+        if (titleHit.contains (e.position))
             beginNameEdit();
     }
 }
@@ -1620,10 +1624,16 @@ void MegaDelayEditor::TapStrip::paint (juce::Graphics& g)
     const bool activeLed = ! sleepingState && ! mutedState;
     drawHardwareLed (g, ledCentre, 4.6f, activeLed, juce::Colour (kAccentGreen), juce::Colour (0xff19231f));
 
-    // Inverted silkscreen numbered block badge ("01" .. "16")
-    const auto badgeCol = activeLed ? juce::Colour (kAccentGreen) : juce::Colour (kTextMuted);
+    // Inverted silkscreen numbered block badge ("01" .. "16") - click to Load or Clear plugin
+    const auto badgeCol = badgeHovered ? juce::Colour (0xff8fd4b2)
+                                       : (activeLed ? juce::Colour (kAccentGreen) : juce::Colour (kTextMuted));
     g.setColour (badgeCol);
     g.fillRoundedRectangle (badgeBounds, 1.5f);
+    if (badgeHovered || proc.getSlot (index).hasInstance())
+    {
+        g.setColour (juce::Colour (0xffffffff).withAlpha (badgeHovered ? 0.85f : 0.45f));
+        g.drawRoundedRectangle (badgeBounds.reduced (0.4f), 1.5f, 1.0f);
+    }
     g.setFont (juce::FontOptions ("Google Sans", 10.5f, juce::Font::bold));
     g.setColour (juce::Colour (kAccentInk));
     g.drawText (juce::String (index + 1).paddedLeft ('0', 2), badgeBounds, juce::Justification::centred, false);
@@ -1670,38 +1680,34 @@ void MegaDelayEditor::TapStrip::resized()
         ledCentre = { static_cast<float> (ledSlot.getCentreX()), cy };
         r.removeFromLeft (3);
 
-        const auto badgeSlot = r.removeFromLeft (20);
-        badgeBounds = badgeSlot.toFloat().withSizeKeepingCentre (20.0f, 16.0f);
+        const auto badgeSlot = r.removeFromLeft (22);
+        badgeBounds = badgeSlot.toFloat().withSizeKeepingCentre (22.0f, 16.0f);
         r.removeFromLeft (4);
 
         const int btnH = juce::jmin (24, r.getHeight());
         auto placeV = [btnH] (juce::Rectangle<int> slot) { return slot.withSizeKeepingCentre (slot.getWidth(), btnH); };
 
-        const int titleW = 70 + juce::jmin (42, extraFlex / 4);
+        const int titleW = 96 + juce::jmin (48, extraFlex / 4);
         titleLabel.setBounds (r.removeFromLeft (titleW));
-        r.removeFromLeft (2);
+        r.removeFromLeft (3);
         sleepBtn.setBounds (placeV (r.removeFromLeft (62)));
         r.removeFromLeft (3);
         sourceBtn.setBounds (placeV (r.removeFromLeft (22)));
 
         stageArrowPos[0] = static_cast<float> (r.removeFromLeft (6).getCentreX());
 
-        subdivBox.setBounds (placeV (r.removeFromLeft (50)));
+        subdivBox.setBounds (placeV (r.removeFromLeft (52)));
         r.removeFromLeft (3);
         delayReadoutLabel.setBounds (placeV (r.removeFromLeft (58)).withSizeKeepingCentre (58, 18));
 
         stageArrowPos[1] = static_cast<float> (r.removeFromLeft (6).getCentreX());
 
-        loadBtn.setBounds (placeV (r.removeFromLeft (34)));
-        r.removeFromLeft (2);
-        clearBtn.setBounds (placeV (r.removeFromLeft (31)));
-        r.removeFromLeft (2);
-        guiBtn.setBounds (placeV (r.removeFromLeft (29)));
-        r.removeFromLeft (2);
+        guiBtn.setBounds (placeV (r.removeFromLeft (30)));
+        r.removeFromLeft (3);
         bypassBtn.setBounds (placeV (r.removeFromLeft (30)));
-        r.removeFromLeft (2);
+        r.removeFromLeft (3);
 
-        const int meterW = 68 + juce::jmin (14, extraFlex / 12);
+        const int meterW = 40;
         const int meterH = juce::jmin (26, r.getHeight());
         resourceMeter.setBounds (r.removeFromLeft (meterW).withSizeKeepingCentre (meterW, meterH));
 
@@ -1718,21 +1724,21 @@ void MegaDelayEditor::TapStrip::resized()
         stageArrowPos[3] = static_cast<float> (r.removeFromLeft (6).getCentreX());
 
         // Split remaining horizontal width evenly across LPF, HPF, PAN, and DB linear faders
-        constexpr int kLabelsAndGaps = 26 + 26 + 28 + 22 + 9;
+        constexpr int kLabelsAndGaps = 26 + 26 + 28 + 22 + 15;
         const int sliderTotal = juce::jmax (272, r.getWidth() - kLabelsAndGaps);
         const int sW = sliderTotal / 4;
 
         lpLabel.setBounds (r.removeFromLeft (26));
         lpSlider.setBounds (r.removeFromLeft (sW));
-        r.removeFromLeft (3);
+        r.removeFromLeft (5);
 
         hpLabel.setBounds (r.removeFromLeft (26));
         hpSlider.setBounds (r.removeFromLeft (sW));
-        r.removeFromLeft (3);
+        r.removeFromLeft (5);
 
         pnLabel.setBounds (r.removeFromLeft (28));
         pnSlider.setBounds (r.removeFromLeft (sW));
-        r.removeFromLeft (3);
+        r.removeFromLeft (5);
 
         gainLabel.setBounds (r.removeFromLeft (22));
         gainSlider.setBounds (r);
@@ -1804,19 +1810,14 @@ void MegaDelayEditor::TapStrip::resized()
     stageArrowPos[1] = static_cast<float> (r.removeFromTop (7).getCentreY());
 
     const int halfW = (r.getWidth() - 4) / 2;
-    auto vstRow1 = r.removeFromTop (21);
-    loadBtn.setBounds (vstRow1.removeFromLeft (halfW));
-    vstRow1.removeFromLeft (4);
-    clearBtn.setBounds (vstRow1);
-
-    r.removeFromTop (2);
-    auto vstRow2 = r.removeFromTop (21);
-    guiBtn.setBounds (vstRow2.removeFromLeft (halfW));
-    vstRow2.removeFromLeft (4);
-    bypassBtn.setBounds (vstRow2);
-
-    r.removeFromTop (3);
-    resourceMeter.setBounds (r.removeFromTop (22));
+    auto vstRow = r.removeFromTop (24);
+    const int meterColW = juce::jlimit (40, 48, vstRow.getWidth() / 3);
+    resourceMeter.setBounds (vstRow.removeFromRight (meterColW));
+    vstRow.removeFromRight (3);
+    const int vstBtnW = (vstRow.getWidth() - 3) / 2;
+    guiBtn.setBounds (vstRow.removeFromLeft (vstBtnW).withSizeKeepingCentre (vstBtnW, 22));
+    vstRow.removeFromLeft (3);
+    bypassBtn.setBounds (vstRow.withSizeKeepingCentre (vstRow.getWidth(), 22));
 
     stageArrowPos[2] = static_cast<float> (r.removeFromTop (7).getCentreY());
 
@@ -1922,7 +1923,6 @@ void MegaDelayEditor::TapStrip::refreshDynamicState (bool guiWindowOpen)
 
     guiBtn.setEnabled (hasPlugin);
     guiBtn.setToggleState (guiWindowOpen, juce::dontSendNotification);
-    clearBtn.setEnabled (hasPlugin);
     bypassBtn.setEnabled (hasPlugin);
 
     const bool fxLit = fxExpanded || proc.hasActiveTapBucketBEffects (index);
@@ -1949,6 +1949,12 @@ void MegaDelayEditor::TapStrip::showLoadMenu()
     }
 
     juce::PopupMenu menu;
+    if (proc.getSlot (index).hasInstance())
+    {
+        const auto loadedName = proc.getSlot (index).getPluginName();
+        menu.addItem (3, "Clear " + (loadedName.isNotEmpty() ? loadedName : juce::String ("Plugin")));
+        menu.addSeparator();
+    }
     menu.addItem (1, "Scan Plugins...");
     menu.addItem (2, "Load VST3 / AU File...");
     menu.addSeparator();
@@ -1971,9 +1977,9 @@ void MegaDelayEditor::TapStrip::showLoadMenu()
     juce::Component::SafePointer<MegaDelayEditor> safeEd (&editor);
 
     juce::PopupMenu::Options menuOpts;
-    if (loadBtn.isShowing())
+    if (isShowing() && ! badgeBounds.isEmpty())
     {
-        menuOpts = menuOpts.withTargetComponent (&loadBtn);
+        menuOpts = menuOpts.withTargetScreenArea (localAreaToGlobal (badgeBounds.toNearestInt().expanded (1)));
     }
     else
     {
@@ -1986,6 +1992,15 @@ void MegaDelayEditor::TapStrip::showLoadMenu()
     {
         if (safeEd == nullptr || result == 0)
             return;
+
+        if (result == 3)
+        {
+            safeEd->closeHostWindow (tapIdx);
+            safeEd->proc.clearPluginOnTap (tapIdx);
+            if (auto* strip = safeEd->tapStrips[static_cast<size_t> (tapIdx)].get())
+                strip->refreshDynamicState (false);
+            return;
+        }
 
         if (result == 1)
         {
@@ -2684,6 +2699,7 @@ void MegaDelayEditor::timerCallback()
     }
     else
     {
+        timeline.advanceMeters (1.0f / 30.0f);
         timeline.refresh();
     }
 

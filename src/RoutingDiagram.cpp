@@ -43,17 +43,10 @@ juce::String formatDbShort (float gainLinear)
     return (db > 0.05f ? "+" : "") + juce::String (db, 1) + " DB";
 }
 
-juce::String formatRamShort (size_t bytes, bool ultraCompact)
+juce::String formatRamShort (size_t bytes, bool)
 {
-    if (bytes < 102400u)
-    {
-        const int kb = juce::jmax (1, static_cast<int> ((bytes + 512u) / 1024u));
-        return juce::String (kb) + (ultraCompact ? "K" : " KB");
-    }
-
-    const double mb = static_cast<double> (bytes) / (1024.0 * 1024.0);
-    const int decimals = (mb < 10.0 && ! ultraCompact) ? 2 : 1;
-    return juce::String (mb, decimals) + (ultraCompact ? "M" : " MB");
+    const int mb = juce::jmax (0, juce::roundToInt (static_cast<double> (bytes) / (1024.0 * 1024.0)));
+    return juce::String (mb) + "MB";
 }
 
 void drawArrowHead (juce::Graphics& g, juce::Point<float> tip, float angleRadians, float length, float halfWidth, juce::Colour col)
@@ -279,7 +272,7 @@ void drawTapBlockCard (juce::Graphics& g,
         {
             const bool compactStats = botRow.getWidth() < 118.0f;
             const bool mediumStats  = botRow.getWidth() < 160.0f;
-            const juce::String cpuStr = juce::String (cpuPercent, 1) + "%";
+            const juce::String cpuStr = juce::String (juce::jlimit (0, 999, juce::roundToInt (cpuPercent))) + "%";
             const juce::String ramStr = formatRamShort (ramBytes, compactStats);
             const juce::String statsText = compactStats
                                                ? (cpuStr + " " + ramStr)
@@ -354,7 +347,7 @@ void drawTapBlockCard (juce::Graphics& g,
 
         if (showCpuRam)
         {
-            const juce::String statsText = juce::String (cpuPercent, 1) + "% " + formatRamShort (ramBytes, true);
+            const juce::String statsText = juce::String (juce::jlimit (0, 999, juce::roundToInt (cpuPercent))) + "% " + formatRamShort (ramBytes, true);
             const auto statsRect = inner.removeFromRight (66.0f);
             g.setFont (juce::FontOptions ("Google Sans", 8.0f, juce::Font::bold));
             g.setColour (juce::Colour (kRdTextWhite));

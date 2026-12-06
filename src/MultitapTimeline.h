@@ -2,6 +2,7 @@
 
 #include "PluginProcessor.h"
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <array>
 #include <functional>
 #include <memory>
 
@@ -14,8 +15,10 @@ public:
 
     std::function<void (int tapIndex)> onOpenTapGui;
 
+    void advanceMeters (float deltaSeconds) noexcept;
     void refresh();
     float getAxisMaxMs() const noexcept;
+    float getTapVuLevel (int tapIndex) const noexcept;
     juce::Point<float> getTapHandlePosition (int tapIndex) const noexcept;
     juce::String getTooltip() override;
 
@@ -55,6 +58,8 @@ private:
     float dragLockedAxisMaxMs = 0.0f;
     juce::RangedAudioParameter* activeGainGestureParam = nullptr;
     juce::RangedAudioParameter* activeTimeGestureParam = nullptr;
+    std::array<float, kNumTaps> tapVuEnv {};
+    std::array<float, kNumTaps> tapPeakHold {};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MultitapTimeline)
 };

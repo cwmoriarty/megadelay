@@ -341,7 +341,8 @@ void testEditorDynamicShrinkLinearSlidersAndLabels()
     EXPECT_TRUE (! labels.contains (juce::String::fromUTF8 ("1 \xc2\xb7 Empty")));
     EXPECT_TRUE (buttons.contains ("Parallel"));
     EXPECT_TRUE (! buttons.contains ("Serial/Parallel"));
-    EXPECT_TRUE (buttons.contains ("CLR"));
+    EXPECT_TRUE (! buttons.contains ("Load"));
+    EXPECT_TRUE (! buttons.contains ("CLR"));
     EXPECT_TRUE (buttons.contains ("BYP"));
     EXPECT_TRUE (buttons.contains ("IN"));
     EXPECT_TRUE (buttons.contains ("GUI"));
@@ -448,8 +449,13 @@ void testEditorDynamicShrinkLinearSlidersAndLabels()
                         }
                         else if (auto* tt = dynamic_cast<juce::TooltipClient*> (child))
                         {
-                            if (tt->getTooltip().contains ("CPU:") && tt->getTooltip().contains ("RAM:"))
-                                foundResourceMeter = child->isVisible() && child->getWidth() >= 58 && child->getHeight() >= 20;
+                            const auto tip = tt->getTooltip();
+                            if (tip.contains ("CPU:") && tip.contains ("RAM:"))
+                            {
+                                EXPECT_TRUE (tip.contains ("CPU: 0%, RAM: 0MB") || tip.contains ("RAM: 1MB"));
+                                EXPECT_TRUE (! tip.contains (".0%") && ! tip.contains ("KB"));
+                                foundResourceMeter = child->isVisible() && child->getWidth() >= 34 && child->getWidth() <= 56 && child->getHeight() >= 20;
+                            }
                         }
                     }
 
@@ -482,7 +488,15 @@ void testEditorDynamicShrinkLinearSlidersAndLabels()
                                 inlineEd->onReturnKey();
                         }
 
-                        // Double-clicking an empty tap strip opens "Load"
+                        // Single-clicking the Tap number badge ("01") opens Load or Clear menu
+                        loadMenuOpenedForTap = -1;
+                        const juce::Point<float> badgePt (32.0f, static_cast<float> (strip0->getHeight()) * 0.5f);
+                        strip0->mouseDown (juce::MouseEvent (src, badgePt, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, strip0, strip0, now, badgePt, now, 1, false));
+                        strip0->mouseUp   (juce::MouseEvent (src, badgePt, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, strip0, strip0, now, badgePt, now, 1, false));
+                        EXPECT_TRUE (loadMenuOpenedForTap == 0);
+
+                        // Double-clicking an empty tap strip also opens "Load"
+                        loadMenuOpenedForTap = -1;
                         strip0->mouseDoubleClick (juce::MouseEvent (src, pt, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, strip0, strip0, now, pt, now, 2, false));
                         EXPECT_TRUE (loadMenuOpenedForTap == 0);
                     }
@@ -1204,6 +1218,31 @@ void testVoiceDrawerAndPerTapFxUi()
     collectLabelsAndCheckControlsRecursive (edCol, false, colVoiceLabels, colVoiceBtns);
     EXPECT_TRUE (colVoiceBtns.contains ("FB Comp"));
     EXPECT_TRUE (colVoiceBtns.contains ("REV"));
+    // Verify MultitapTimeline per-tap output VU meters light up on active taps and stay 0 on muted taps
+    {
+        MegaDelayProcessor pVu;
+        pVu.prepareToPlay (48000.0, 128);
+        pVu.setActiveTapCount (2);
+        setFloatParam (pVu, "timeMs", 8.0f);
+        setBoolParam (pVu, "tap1mute", true);
+        juce::MidiBuffer m;
+        for (int b = 0; b < 6; ++b)
+        {
+            juce::AudioBuffer<float> sig (2, 128);
+            for (int s = 0; s < 128; ++s)
+            {
+                const float v = 0.7f * std::sin (0.18f * static_cast<float> (b * 128 + s));
+                sig.setSample (0, s, v);
+                sig.setSample (1, s, v);
+            }
+            pVu.processBlock (sig, m);
+        }
+        MultitapTimeline tlVu (pVu);
+        tlVu.setBounds (0, 0, 1000, 104);
+        tlVu.advanceMeters (1.0f / 30.0f);
+        EXPECT_TRUE (tlVu.getTapVuLevel (0) > 0.25f);
+        EXPECT_NEAR (tlVu.getTapVuLevel (1), 0.0f, 1e-4);
+    }
 }
 } // namespace
 
@@ -1229,13 +1268,29 @@ int main (int argc, char** argv)
         outDir.createDirectory();
 
         MegaDelayProcessor pRow;
+        pRow.prepareToPlay (48000.0, 256);
         pRow.setTapCustomName (0, "Space Echo");
         pRow.setTapSerialBlendParam (1, 1.0f);
         pRow.setTapSerialBlendParam (2, 1.0f);
         setBoolParam (pRow, "trails", true);
         setBoolParam (pRow, "tap3mute", true);
-        setBoolParam (pRow, "tap4solo", true);
+        {
+            juce::MidiBuffer m;
+            for (int b = 0; b < 80; ++b)
+            {
+                juce::AudioBuffer<float> sig (2, 256);
+                for (int s = 0; s < 256; ++s)
+                {
+                    const float v = (b < 24) ? (0.75f * std::sin (0.16f * static_cast<float> (b * 256 + s))) : 0.0f;
+                    sig.setSample (0, s, v);
+                    sig.setSample (1, s, v);
+                }
+                pRow.processBlock (sig, m);
+            }
+        }
         MegaDelayEditor edRow (pRow);
+        if (auto* tl = findTimelineChild (edRow))
+            tl->advanceMeters (1.0f / 30.0f);
         auto imgRow = edRow.createComponentSnapshot (edRow.getLocalBounds(), true, 2.0f);
         juce::PNGImageFormat png;
         const auto rowFile = outDir.getChildFile ("editor_rows.png");
@@ -1343,6 +1398,23 @@ int main (int argc, char** argv)
         setFloatParam (pVoice, "tap0res", 0.42f);
         setFloatParam (pVoice, "tap0disp", 0.55f);
         MegaDelayEditor edVoice (pVoice);
+        pVoice.prepareToPlay (48000.0, 256);
+        {
+            juce::MidiBuffer m;
+            for (int b = 0; b < 60; ++b)
+            {
+                juce::AudioBuffer<float> sig (2, 256);
+                for (int s = 0; s < 256; ++s)
+                {
+                    const float v = (b < 20) ? (0.8f * std::sin (0.14f * static_cast<float> (b * 256 + s))) : 0.0f;
+                    sig.setSample (0, s, v);
+                    sig.setSample (1, s, v);
+                }
+                pVoice.processBlock (sig, m);
+            }
+        }
+        if (auto* tl = findTimelineChild (edVoice))
+            tl->advanceMeters (1.0f / 30.0f);
         edVoice.toggleVoiceDrawer();
         for (int i = 0; i < edVoice.getNumChildComponents(); ++i)
             if (auto* vp = dynamic_cast<juce::Viewport*> (edVoice.getChildComponent (i)))

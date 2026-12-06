@@ -253,6 +253,55 @@ juce::String MultitapTimeline::getTooltip()
     return "Timeline: click tap handle to rename, drag vertically for DB and horizontally for Subdivision, double-click for plugin GUI";
 }
 
+void MultitapTimeline::advanceMeters (float deltaSeconds) noexcept
+{
+    const int active = proc.getActiveTapCount();
+    bool anySolo = false;
+    for (int i = 0; i < active; ++i)
+    {
+        if (const auto* s = proc.getAPVTS().getRawParameterValue (tapId (i, "solo")))
+        {
+            if (s->load (std::memory_order_relaxed) > 0.5f)
+            {
+                anySolo = true;
+                break;
+            }
+        }
+    }
+
+    const float dt = juce::jmax (0.001f, deltaSeconds);
+    const float vuDecay = std::exp (-dt * 8.5f);
+    const float holdDecay = std::exp (-dt * 2.4f);
+
+    for (int i = 0; i < kNumTaps; ++i)
+    {
+        const float peak = proc.getTap (i).consumeOutputPeak();
+        float targetVu = 0.0f;
+        if (i < active && isTapAudible (i, anySolo) && peak > 0.002f)
+        {
+            const float db = juce::Decibels::gainToDecibels (peak, -45.0f);
+            targetVu = juce::jlimit (0.0f, 1.0f, (db + 45.0f) / 45.0f);
+        }
+
+        auto& env = tapVuEnv[static_cast<size_t> (i)];
+        env = juce::jmax (targetVu, env * vuDecay);
+        if (env < 0.005f)
+            env = 0.0f;
+
+        auto& hold = tapPeakHold[static_cast<size_t> (i)];
+        hold = juce::jmax (env, hold * holdDecay);
+        if (hold < 0.01f)
+            hold = 0.0f;
+    }
+}
+
+float MultitapTimeline::getTapVuLevel (int tapIndex) const noexcept
+{
+    if (tapIndex < 0 || tapIndex >= kNumTaps)
+        return 0.0f;
+    return tapVuEnv[static_cast<size_t> (tapIndex)];
+}
+
 void MultitapTimeline::refresh()
 {
     repaint();
@@ -451,6 +500,50 @@ void MultitapTimeline::paint (juce::Graphics& g)
         const float pan = getTapPan (i);
         const float tickY = juce::jmin (plot.getBottom() - 2.0f, pos.y + 10.0f);
         g.drawLine (pos.x, tickY, pos.x + pan * 8.0f, tickY, 1.6f);
+
+        // Small segmented output VU meter beside each vertical tap bar
+        float minRightDist = 999.0f;
+        for (int j = 0; j < active; ++j)
+        {
+            if (j == i)
+                continue;
+            const float dx = getTapHandlePosition (j).x - pos.x;
+            if (dx > 0.0f && dx < minRightDist)
+                minRightDist = dx;
+        }
+
+        const float vuW = 4.6f;
+        const float vuH = juce::jmin (34.0f, plot.getHeight() * 0.56f);
+        const float vuX = (minRightDist >= 18.0f) ? (pos.x + 10.5f) : (pos.x + 2.5f);
+        const float vuBot = plot.getBottom() - 1.5f;
+        const juce::Rectangle<float> vuWell (vuX, vuBot - vuH, vuW, vuH);
+
+        g.setColour (juce::Colour (0xff050807));
+        g.fillRoundedRectangle (vuWell, 1.0f);
+        g.setColour (juce::Colour (kTlBorder).withMultipliedAlpha (audible ? 1.1f : 0.6f));
+        g.drawRoundedRectangle (vuWell, 1.0f, 0.8f);
+
+        constexpr int kVuSegs = 8;
+        const float innerTop = vuWell.getY() + 1.4f;
+        const float innerH = vuWell.getHeight() - 2.8f;
+        const float segGap = 1.1f;
+        const float segH = juce::jmax (1.6f, (innerH - segGap * static_cast<float> (kVuSegs - 1)) / static_cast<float> (kVuSegs));
+
+        const float vuVal = audible ? tapVuEnv[static_cast<size_t> (i)] : 0.0f;
+        const float holdVal = audible ? tapPeakHold[static_cast<size_t> (i)] : 0.0f;
+        const int litSegs = vuVal > 0.01f ? juce::jmax (1, juce::roundToInt (vuVal * static_cast<float> (kVuSegs))) : 0;
+        const int holdSeg = holdVal > 0.06f ? juce::jlimit (0, kVuSegs - 1, static_cast<int> ( std::ceil (holdVal * static_cast<float> (kVuSegs))) - 1) : -1;
+
+        for (int s = 0; s < kVuSegs; ++s)
+        {
+            const float sy = vuWell.getBottom() - 1.4f - segH - static_cast<float> (s) * (segH + segGap);
+            const bool isLit = (s < litSegs) || (s == holdSeg);
+            const auto segCol = (s == kVuSegs - 1) ? juce::Colour (0xffde4f4f)
+                              : ((s == kVuSegs - 2) ? juce::Colour (0xffe5a93c)
+                                                    : juce::Colour (kTlAccentGreen));
+            g.setColour (isLit ? segCol : juce::Colour (0xff101915));
+            g.fillRect (vuWell.getX() + 1.0f, juce::jmax (innerTop, sy), vuWell.getWidth() - 2.0f, segH);
+        }
 
         // Squared VFD block marker ("01".."16" / "1".."16")
         const juce::Rectangle<float> cap (pos.x - 9.0f, pos.y - 7.5f, 18.0f, 15.0f);
