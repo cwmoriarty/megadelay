@@ -75,11 +75,12 @@ u-he Satin Tape Physics Engine
 Universal Audio Starlight / Echoplex EP-III
 UREI Model 920 Cooper Time Cube
 Ursa Major Space Station SST-282
+Valhalla Delay / ÜberMod / Supermassive
 Watkins / WEM Copicat
 ```
 ### Disclaimer
 
-All product names, trademarks, registered trademarks, and brand names referenced in this repository and documentation (including but not limited to Lexicon, Eventide, Dynacord, Roland, Boss, Electro-Harmonix, Strymon, and others) are the property of their respective owners. All company, product, and service names used in this project are strictly for identification, educational, and comparative architectural purposes. 
+All product names, trademarks, registered trademarks, and brand names referenced in this repository and documentation (including but not limited to Lexicon, Eventide, Dynacord, Roland, Boss, Electro-Harmonix, Strymon, Valhalla DSP, and others) are the property of their respective owners. All company, product, and service names used in this project are strictly for identification, educational, and comparative architectural purposes. 
 
 > [!NOTE]
 > 75% clunker engineered, 25% @cwmoriarty.
