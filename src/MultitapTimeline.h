@@ -1,0 +1,47 @@
+#pragma once
+
+#include "PluginProcessor.h"
+#include <juce_gui_basics/juce_gui_basics.h>
+#include <functional>
+
+class MultitapTimeline : public juce::Component,
+                         public juce::TooltipClient
+{
+public:
+    explicit MultitapTimeline (MegaDelayProcessor& processor);
+    ~MultitapTimeline() override;
+
+    std::function<void (int tapIndex)> onOpenTapGui;
+
+    void refresh();
+    float getAxisMaxMs() const noexcept;
+    juce::Point<float> getTapHandlePosition (int tapIndex) const noexcept;
+    juce::String getTooltip() override;
+
+    void paint (juce::Graphics& g) override;
+    void mouseMove (const juce::MouseEvent& e) override;
+    void mouseExit (const juce::MouseEvent& e) override;
+    void mouseDown (const juce::MouseEvent& e) override;
+    void mouseDrag (const juce::MouseEvent& e) override;
+    void mouseUp (const juce::MouseEvent& e) override;
+    void mouseDoubleClick (const juce::MouseEvent& e) override;
+
+private:
+    juce::Rectangle<float> getPlotBounds() const noexcept;
+    int hitTestTapHandle (juce::Point<float> pt) const noexcept;
+    float getTapGain (int tapIndex) const noexcept;
+    float getTapPan (int tapIndex) const noexcept;
+    bool isTapAudible (int tapIndex, bool anySolo) const noexcept;
+    void endActiveGestures() noexcept;
+
+    MegaDelayProcessor& proc;
+    int hoveredTap = -1;
+    int draggedTap = -1;
+    bool dragThresholdMet = false;
+    juce::Point<float> dragOrigin {};
+    float dragLockedAxisMaxMs = 0.0f;
+    juce::RangedAudioParameter* activeGainGestureParam = nullptr;
+    juce::RangedAudioParameter* activeTimeGestureParam = nullptr;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MultitapTimeline)
+};

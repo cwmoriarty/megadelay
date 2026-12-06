@@ -109,12 +109,6 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
         juce::ParameterID { "timeMs", 1 }, "Time (ms)",
         juce::NormalisableRange<float> (1.0f, 4000.0f, 0.1f, 0.4f), 500.0f));
 
-    layout.add (std::make_unique<juce::AudioParameterBool> (
-        juce::ParameterID { "sync", 1 }, "Sync", false));
-
-    layout.add (std::make_unique<juce::AudioParameterBool> (
-        juce::ParameterID { "parallelSerial", 1 }, "Serial Mode", false));
-
     layout.add (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "feedback", 1 }, "Feedback",
         juce::NormalisableRange<float> (0.0f, 1.2f, 0.01f), 0.35f));
@@ -172,6 +166,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
 
         layout.add (std::make_unique<juce::AudioParameterBool> (
             juce::ParameterID { tapParamId (i, "autoSleep"), 1 }, tapParamName (i, "Auto Sleep"), true));
+
+        layout.add (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { tapParamId (i, "serial"), 1 }, tapParamName (i, "Serial Blend"),
+            juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
     }
 
     return layout;
@@ -184,8 +182,6 @@ MegaDelayProcessor::MegaDelayProcessor()
       apvts (*this, nullptr, juce::Identifier ("Params"), createParameterLayout())
 {
     rawGlobal.timeMs = apvts.getRawParameterValue ("timeMs");
-    rawGlobal.sync = apvts.getRawParameterValue ("sync");
-    rawGlobal.parallelSerial = apvts.getRawParameterValue ("parallelSerial");
     rawGlobal.feedback = apvts.getRawParameterValue ("feedback");
     rawGlobal.mix = apvts.getRawParameterValue ("mix");
     rawGlobal.killDry = apvts.getRawParameterValue ("killDry");
@@ -205,6 +201,7 @@ MegaDelayProcessor::MegaDelayProcessor()
         rt.solo = apvts.getRawParameterValue (tapParamId (i, "solo"));
         rt.gain = apvts.getRawParameterValue (tapParamId (i, "gain"));
         rt.autoSleep = apvts.getRawParameterValue (tapParamId (i, "autoSleep"));
+        rt.serial = apvts.getRawParameterValue (tapParamId (i, "serial"));
     }
 
     juce::addDefaultFormatsToManager (formatManager);
@@ -340,18 +337,6 @@ void MegaDelayProcessor::processInternal (juce::AudioBuffer<float>& buffer, juce
     if (totalSamples <= 0 || numHostCh <= 0 || allocatedBlockSize <= 0)
         return;
 
-    if (auto* ph = getPlayHead())
-    {
-        if (auto pos = ph->getPosition())
-        {
-            if (auto bpm = pos->getBpm())
-            {
-                if (*bpm > 1.0)
-                    currentBpm.store (*bpm, std::memory_order_release);
-            }
-        }
-    }
-
     const bool trailsEnabled = rawGlobal.trails->load (std::memory_order_relaxed) > 0.5f;
 
     if (isBypassed && ! trailsEnabled)
@@ -417,15 +402,10 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
     }
 
     const float masterTimeMs = rawGlobal.timeMs->load (std::memory_order_relaxed);
-    const bool syncEnabled = rawGlobal.sync->load (std::memory_order_relaxed) > 0.5f;
-    const bool serialMode = rawGlobal.parallelSerial->load (std::memory_order_relaxed) > 0.5f;
     const float feedbackAmt = rawGlobal.feedback->load (std::memory_order_relaxed);
     const float mixAmt = rawGlobal.mix->load (std::memory_order_relaxed);
     const bool killDry = rawGlobal.killDry->load (std::memory_order_relaxed) > 0.5f;
-    const double bpm = currentBpm.load (std::memory_order_acquire);
     const double sr = clock.getSampleRate();
-
-    routing.setGlobalSerialMode (serialMode);
 
     const float targetInputSend = isBypassed ? 0.0f : 1.0f;
     if (inputSendNeedsSnap)
@@ -502,9 +482,13 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
         const int pluginLatency = tap.getSlot().getLatencySamples();
 
         const float targetDelaySamples = routing.computeTapDelaySamples (
-            sr, masterTimeMs, syncEnabled, bpm, subdivMult,
+            sr, masterTimeMs, false, 120.0, subdivMult,
             pluginLatency, pluginActive, clock.getMaxDelaySamples());
 
+        const float serialBlend = (i == 0 || rp.serial == nullptr)
+                                    ? 0.0f
+                                    : rp.serial->load (std::memory_order_relaxed);
+        routing.setTapSerialBlend (i, serialBlend);
         routing.fillTapInput (i, clock, targetDelaySamples, serialView, tapView, n);
 
         tap.processBlock (tapView, scratchMidi, activePlayHead, hostBypass,
@@ -580,6 +564,72 @@ void MegaDelayProcessor::startDefaultPluginScanIfEmpty()
     });
 }
 
+void MegaDelayProcessor::setAllTapsSerialBlend (float blend)
+{
+    const float clamped = juce::jlimit (0.0f, 1.0f, blend);
+    for (int i = 1; i < kNumTaps; ++i)
+        setTapSerialBlendParam (i, clamped);
+}
+
+bool MegaDelayProcessor::areAllActiveTapsSerial() const noexcept
+{
+    const int active = getActiveTapCount();
+    if (active <= 1)
+        return false;
+
+    for (int i = 1; i < active; ++i)
+    {
+        if (getTapSerialBlend (i) < 0.5f)
+            return false;
+    }
+    return true;
+}
+
+float MegaDelayProcessor::getTapSerialBlend (int tapIndex) const noexcept
+{
+    if (tapIndex <= 0 || tapIndex >= kNumTaps)
+        return 0.0f;
+
+    const auto* ptr = rawTaps[static_cast<size_t> (tapIndex)].serial;
+    return ptr != nullptr ? juce::jlimit (0.0f, 1.0f, ptr->load (std::memory_order_relaxed)) : 0.0f;
+}
+
+void MegaDelayProcessor::setTapSerialBlendParam (int tapIndex, float blend)
+{
+    if (tapIndex <= 0 || tapIndex >= kNumTaps)
+        return;
+
+    const float clamped = juce::jlimit (0.0f, 1.0f, blend);
+    if (auto* param = apvts.getParameter (tapParamId (tapIndex, "serial")))
+        param->setValueNotifyingHost (param->convertTo0to1 (clamped));
+}
+
+juce::String MegaDelayProcessor::getTapCustomName (int tapIndex) const
+{
+    if (tapIndex < 0 || tapIndex >= kNumTaps)
+        return {};
+
+    const juce::ScopedLock sl (tapNamesLock);
+    return customTapNames[static_cast<size_t> (tapIndex)];
+}
+
+void MegaDelayProcessor::setTapCustomName (int tapIndex, const juce::String& newName)
+{
+    if (tapIndex < 0 || tapIndex >= kNumTaps)
+        return;
+
+    auto trimmed = newName.trim().substring (0, 32);
+    if (trimmed == juce::String (tapIndex + 1)
+        || trimmed.equalsIgnoreCase ("T" + juce::String (tapIndex + 1))
+        || trimmed.equalsIgnoreCase ("Tap " + juce::String (tapIndex + 1)))
+    {
+        trimmed.clear();
+    }
+
+    const juce::ScopedLock sl (tapNamesLock);
+    customTapNames[static_cast<size_t> (tapIndex)] = trimmed;
+}
+
 float MegaDelayProcessor::getTapEffectiveDelayMs (int index) const noexcept
 {
     if (index < 0 || index >= kNumTaps)
@@ -594,16 +644,14 @@ float MegaDelayProcessor::getTapEffectiveDelayMs (int index) const noexcept
     const float subdivMult = kSubdivTable[static_cast<size_t> (subdivIdx)].multiplier;
 
     const float masterTimeMs = rawGlobal.timeMs->load (std::memory_order_relaxed);
-    const bool syncEnabled = rawGlobal.sync->load (std::memory_order_relaxed) > 0.5f;
     const bool hostBypass = rp.bypass->load (std::memory_order_relaxed) > 0.5f;
-    const double bpm = currentBpm.load (std::memory_order_acquire);
 
     const auto& slot = taps[static_cast<size_t> (index)].getSlot();
     const bool pluginActive = slot.hasInstance() && ! hostBypass;
     const int pluginLatency = slot.getLatencySamples();
 
     const float delaySamples = routing.computeTapDelaySamples (
-        sr, masterTimeMs, syncEnabled, bpm, subdivMult,
+        sr, masterTimeMs, false, 120.0, subdivMult,
         pluginLatency, pluginActive, clock.getMaxDelaySamples());
 
     return static_cast<float> ((static_cast<double> (delaySamples) / sr) * 1000.0);
@@ -612,10 +660,28 @@ float MegaDelayProcessor::getTapEffectiveDelayMs (int index) const noexcept
 void MegaDelayProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     juce::XmlElement root ("MegaDelayState");
-    root.setAttribute ("version", 1);
+    root.setAttribute ("version", 2);
 
     if (auto paramsXml = apvts.copyState().createXml())
         root.addChildElement (paramsXml.release());
+
+    auto* metaElem = root.createNewChildElement ("EngineMeta");
+    metaElem->setAttribute ("stackVertical", stackVerticalPref.load (std::memory_order_acquire) ? 1 : 0);
+
+    {
+        const juce::ScopedLock sl (tapNamesLock);
+        auto* namesElem = root.createNewChildElement ("TapNames");
+        for (int i = 0; i < kNumTaps; ++i)
+        {
+            const auto& custom = customTapNames[static_cast<size_t> (i)];
+            if (custom.isNotEmpty())
+            {
+                auto* t = namesElem->createNewChildElement ("Tap");
+                t->setAttribute ("index", i);
+                t->setAttribute ("name", custom);
+            }
+        }
+    }
 
     auto* pluginsElem = root.createNewChildElement ("HostedPlugins");
     for (int i = 0; i < kNumTaps; ++i)
@@ -678,8 +744,55 @@ void MegaDelayProcessor::setStateInformation (const void* data, int sizeInBytes)
     if (! root->hasTagName ("MegaDelayState"))
         return;
 
+    const int stateVersion = root->getIntAttribute ("version", 1);
+
     if (auto* paramsXml = root->getChildByName (apvts.state.getType()))
+    {
+        if (stateVersion <= 1)
+        {
+            bool hasPerTapSerialInXml = false;
+            bool legacySerial = false;
+            for (auto* child : paramsXml->getChildIterator())
+            {
+                const auto id = child->getStringAttribute ("id");
+                if (id.endsWith ("serial") && id != "parallelSerial")
+                    hasPerTapSerialInXml = true;
+                else if (id == "parallelSerial")
+                    legacySerial = child->getDoubleAttribute ("value", 0.0) > 0.5;
+            }
+
+            if (! hasPerTapSerialInXml)
+            {
+                for (int i = 0; i < kNumTaps; ++i)
+                {
+                    auto* pElem = paramsXml->createNewChildElement ("PARAM");
+                    pElem->setAttribute ("id", tapParamId (i, "serial"));
+                    pElem->setAttribute ("value", (i > 0 && legacySerial) ? 1.0 : 0.0);
+                }
+            }
+        }
+
         apvts.replaceState (juce::ValueTree::fromXml (*paramsXml));
+    }
+
+    if (auto* metaElem = root->getChildByName ("EngineMeta"))
+        stackVerticalPref.store (metaElem->getIntAttribute ("stackVertical", 1) != 0, std::memory_order_release);
+
+    {
+        const juce::ScopedLock sl (tapNamesLock);
+        for (auto& n : customTapNames)
+            n.clear();
+
+        if (auto* namesElem = root->getChildByName ("TapNames"))
+        {
+            for (auto* t : namesElem->getChildWithTagNameIterator ("Tap"))
+            {
+                const int idx = t->getIntAttribute ("index", -1);
+                if (idx >= 0 && idx < kNumTaps)
+                    customTapNames[static_cast<size_t> (idx)] = t->getStringAttribute ("name").trim().substring (0, 32);
+            }
+        }
+    }
 
     std::array<PendingTapRestore, kNumTaps> restores;
     if (auto* pluginsElem = root->getChildByName ("HostedPlugins"))

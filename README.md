@@ -5,5 +5,6 @@
 
 # Mega Delay
 
+Multitap delay where each delay head gets it's own VST/AU effect loop. 
 
-Stay tuned, nerds.
+75% clunker engineered, 25% @cwmoriarty.

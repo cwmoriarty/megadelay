@@ -35,11 +35,12 @@ void Layer1Clock::beginBlock (const float* dryL, const float* dryR, int numSampl
     float* fL = fbBuffer.getWritePointer (0);
     float* fR = fbBuffer.getWritePointer (1);
 
+    const float safeSend = Layer4Safety::sanitizeSample (inputSendGain);
     int pos = writePos;
     for (int i = 0; i < numSamples; ++i)
     {
-        dL[pos] = dryL[i] * inputSendGain;
-        dR[pos] = dryR[i] * inputSendGain;
+        dL[pos] = Layer4Safety::sanitizeSample (dryL[i]) * safeSend;
+        dR[pos] = Layer4Safety::sanitizeSample (dryR[i]) * safeSend;
         fL[pos] = 0.0f;
         fR[pos] = 0.0f;
         if (++pos >= totalSize)
@@ -480,6 +481,8 @@ void Layer4Safety::reset()
     needsFeedbackSnap = true;
     needsOutputSnap = true;
     panicFlag.store (false, std::memory_order_release);
+    outputPeakLinear.store (0.0f, std::memory_order_release);
+    gainReductionDb.store (0.0f, std::memory_order_release);
 }
 
 void Layer4Safety::processFeedbackReturn (juce::AudioBuffer<float>& fbBuffer, int numSamples, float feedbackAmount)
@@ -540,6 +543,8 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
     const float* wetL = wetBuffer.getReadPointer (0);
     const float* wetR = wetBuffer.getReadPointer (1);
 
+    float prePeak = 0.0f;
+
     for (int i = 0; i < numSamples; ++i)
     {
         const float wetG = smoothMix.getNextValue();
@@ -548,8 +553,12 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
         const float mixedL = sanitizeSample (dryL[i]) * dryG + sanitizeSample (wetL[i]) * wetG;
         const float mixedR = sanitizeSample (dryR[i]) * dryG + sanitizeSample (wetR[i]) * wetG;
 
-        outL[i] = std::tanh (dcBlockOut[0].processSample (sanitizeSample (mixedL)));
-        outR[i] = std::tanh (dcBlockOut[1].processSample (sanitizeSample (mixedR)));
+        const float dcL = sanitizeSample (dcBlockOut[0].processSample (sanitizeSample (mixedL)));
+        const float dcR = sanitizeSample (dcBlockOut[1].processSample (sanitizeSample (mixedR)));
+        prePeak = juce::jmax (prePeak, std::abs (dcL), std::abs (dcR));
+
+        outL[i] = std::tanh (dcL);
+        outR[i] = std::tanh (dcR);
     }
 
     dcBlockOut[0].snapToZero();
@@ -559,9 +568,25 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
     juce::dsp::ProcessContextReplacing<float> ctx (block);
     limiter.process (ctx);
 
+    float postPeak = 0.0f;
     for (int i = 0; i < numSamples; ++i)
     {
         outL[i] = juce::jlimit (-brickwallCeiling, brickwallCeiling, sanitizeSample (outL[i]));
         outR[i] = juce::jlimit (-brickwallCeiling, brickwallCeiling, sanitizeSample (outR[i]));
+        postPeak = juce::jmax (postPeak, std::abs (outL[i]), std::abs (outR[i]));
     }
+
+    auto atomicMax = [] (std::atomic<float>& target, float candidate) noexcept
+    {
+        if (! std::isfinite (candidate) || candidate <= 0.0f)
+            return;
+        float prev = target.load (std::memory_order_relaxed);
+        while (candidate > prev
+               && ! target.compare_exchange_weak (prev, candidate, std::memory_order_release, std::memory_order_relaxed))
+        {}
+    };
+
+    atomicMax (outputPeakLinear, postPeak);
+    if (prePeak > brickwallCeiling && prePeak > postPeak && postPeak > 1.0e-6f)
+        atomicMax (gainReductionDb, juce::Decibels::gainToDecibels (prePeak / postPeak));
 }

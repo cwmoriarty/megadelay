@@ -1,0 +1,394 @@
+#include "MultitapTimeline.h"
+#include <cmath>
+
+namespace
+{
+constexpr juce::uint32 kTlBezelOuter  = 0xff1a1c1f;
+constexpr juce::uint32 kTlVfdScreen   = 0xff080c0a;
+constexpr juce::uint32 kTlVfdRim      = 0xff2b332f;
+constexpr juce::uint32 kTlControl     = 0xff1d2421;
+constexpr juce::uint32 kTlBorder      = 0x3074c69d;
+constexpr juce::uint32 kTlGridLine    = 0x2074c69d;
+constexpr juce::uint32 kTlTextPrimary = 0xffe6e8eb;
+constexpr juce::uint32 kTlTextSecond  = 0xff9aa0a6;
+constexpr juce::uint32 kTlTextMuted   = 0xff5a7a6a;
+constexpr juce::uint32 kTlAccentGreen = 0xff74c69d;
+constexpr juce::uint32 kTlAccentInk   = 0xff0c1f17;
+
+juce::String tapId (int tapIndex, const char* suffix)
+{
+    return "tap" + juce::String (tapIndex) + suffix;
+}
+} // namespace
+
+MultitapTimeline::MultitapTimeline (MegaDelayProcessor& processor)
+    : proc (processor)
+{
+}
+
+MultitapTimeline::~MultitapTimeline()
+{
+    endActiveGestures();
+}
+
+void MultitapTimeline::endActiveGestures() noexcept
+{
+    if (activeGainGestureParam != nullptr)
+    {
+        activeGainGestureParam->endChangeGesture();
+        activeGainGestureParam = nullptr;
+    }
+    if (activeTimeGestureParam != nullptr)
+    {
+        activeTimeGestureParam->endChangeGesture();
+        activeTimeGestureParam = nullptr;
+    }
+}
+
+juce::String MultitapTimeline::getTooltip()
+{
+    const int idx = draggedTap >= 0 ? draggedTap : hoveredTap;
+    if (idx >= 0 && idx < proc.getActiveTapCount())
+    {
+        int subdivIdx = 0;
+        if (const auto* subdivRaw = proc.getAPVTS().getRawParameterValue (tapId (idx, "subdiv")))
+            subdivIdx = juce::jlimit (0, kNumSubdivs - 1, juce::roundToInt (subdivRaw->load (std::memory_order_relaxed)));
+
+        const auto subdivStr = juce::String (kSubdivTable[static_cast<size_t> (subdivIdx)].label);
+        const auto msStr = juce::String (proc.getTapEffectiveDelayMs (idx), 1) + " MS";
+        const float linG = getTapGain (idx);
+        const auto dbStr = linG <= 0.001f ? "-INF DB" : (juce::String (juce::Decibels::gainToDecibels (linG), 1) + " DB");
+        const auto routeStr = (idx == 0) ? "IN" : (proc.getTapSerialBlend (idx) >= 0.5f ? "Serial" : "Parallel");
+        const auto plugName = proc.getSlot (idx).getPluginName();
+        const auto slotStr = plugName.isNotEmpty() ? plugName : "Empty";
+        const auto custom = proc.getTapCustomName (idx);
+        const auto tapHeader = custom.isNotEmpty() ? (custom + " (T" + juce::String (idx + 1) + ")") : ("Tap " + juce::String (idx + 1));
+
+        const auto sep = juce::String::fromUTF8 (" \xc2\xb7 ");
+        return tapHeader + ": " + msStr + " (" + subdivStr + ")" + sep + dbStr
+             + sep + routeStr + sep + slotStr + " (double-click for plugin GUI)";
+    }
+
+    return "Timeline: drag tap handles vertically for DB and horizontally for Subdivision; double-click to open hosted plugin GUI";
+}
+
+void MultitapTimeline::refresh()
+{
+    repaint();
+}
+
+juce::Rectangle<float> MultitapTimeline::getPlotBounds() const noexcept
+{
+    auto b = getLocalBounds().toFloat();
+    return juce::Rectangle<float> (
+        b.getX() + 28.0f,
+        b.getY() + 16.0f,
+        juce::jmax (16.0f, b.getWidth() - 52.0f),
+        juce::jmax (16.0f, b.getHeight() - 38.0f));
+}
+
+float MultitapTimeline::getAxisMaxMs() const noexcept
+{
+    if (draggedTap >= 0 && dragLockedAxisMaxMs >= 500.0f)
+        return dragLockedAxisMaxMs;
+
+    const int active = proc.getActiveTapCount();
+    float maxTapMs = 0.0f;
+    for (int i = 0; i < active; ++i)
+        maxTapMs = juce::jmax (maxTapMs, proc.getTapEffectiveDelayMs (i));
+
+    return juce::jmax (500.0f, maxTapMs * 1.15f);
+}
+
+float MultitapTimeline::getTapGain (int tapIndex) const noexcept
+{
+    if (const auto* raw = proc.getAPVTS().getRawParameterValue (tapId (tapIndex, "gain")))
+        return juce::jlimit (0.0f, 2.0f, raw->load (std::memory_order_relaxed));
+    return 0.75f;
+}
+
+float MultitapTimeline::getTapPan (int tapIndex) const noexcept
+{
+    if (const auto* raw = proc.getAPVTS().getRawParameterValue (tapId (tapIndex, "pan")))
+        return juce::jlimit (-1.0f, 1.0f, raw->load (std::memory_order_relaxed));
+    return 0.0f;
+}
+
+bool MultitapTimeline::isTapAudible (int tapIndex, bool anySolo) const noexcept
+{
+    const auto* mutePtr = proc.getAPVTS().getRawParameterValue (tapId (tapIndex, "mute"));
+    const auto* soloPtr = proc.getAPVTS().getRawParameterValue (tapId (tapIndex, "solo"));
+    const bool muted = mutePtr != nullptr && mutePtr->load (std::memory_order_relaxed) > 0.5f;
+    const bool soloed = soloPtr != nullptr && soloPtr->load (std::memory_order_relaxed) > 0.5f;
+    const bool sleeping = proc.getTap (tapIndex).isSleeping();
+    return ! muted && (! anySolo || soloed) && ! sleeping;
+}
+
+juce::Point<float> MultitapTimeline::getTapHandlePosition (int tapIndex) const noexcept
+{
+    const auto plot = getPlotBounds();
+    const float maxMs = juce::jmax (1.0f, getAxisMaxMs());
+    const float delayMs = juce::jlimit (0.0f, maxMs, proc.getTapEffectiveDelayMs (tapIndex));
+    const float normX = delayMs / maxMs;
+    const float normY = juce::jlimit (0.0f, 1.0f, getTapGain (tapIndex) * 0.5f);
+
+    const float x = plot.getX() + normX * plot.getWidth();
+    const float y = plot.getBottom() - normY * plot.getHeight();
+    return { x, y };
+}
+
+int MultitapTimeline::hitTestTapHandle (juce::Point<float> pt) const noexcept
+{
+    const int active = proc.getActiveTapCount();
+    int bestIdx = -1;
+    float bestDistSq = 144.0f; // 12px radius
+
+    for (int i = active - 1; i >= 0; --i)
+    {
+        const auto handle = getTapHandlePosition (i);
+        const float dSq = handle.getDistanceSquaredFrom (pt);
+        if (dSq <= bestDistSq)
+        {
+            bestDistSq = dSq;
+            bestIdx = i;
+        }
+    }
+    return bestIdx;
+}
+
+void MultitapTimeline::paint (juce::Graphics& g)
+{
+    const auto bounds = getLocalBounds().toFloat();
+
+    // Recessed 80s Japanese VFD / oscilloscope bezel + dark green-black display glass
+    g.setColour (juce::Colour (0xff0a0b0d));
+    g.fillRoundedRectangle (bounds, 2.0f);
+    g.setColour (juce::Colour (kTlBezelOuter));
+    g.fillRoundedRectangle (bounds.reduced (1.0f), 1.5f);
+
+    const auto glass = bounds.reduced (3.0f);
+    g.setColour (juce::Colour (kTlVfdScreen));
+    g.fillRoundedRectangle (glass, 1.5f);
+    g.setColour (juce::Colour (0x66000000));
+    g.drawHorizontalLine (juce::roundToInt (glass.getY() + 1.0f), glass.getX() + 1.0f, glass.getRight() - 1.0f);
+    g.setColour (juce::Colour (kTlVfdRim));
+    g.drawRoundedRectangle (glass.reduced (0.5f), 1.5f, 1.0f);
+
+    const auto plot = getPlotBounds();
+    const float maxMs = getAxisMaxMs();
+
+    // Phosphor graticule baseline + 0 DB unity line + minor horizontal divisions
+    g.setColour (juce::Colour (kTlBorder));
+    g.drawHorizontalLine (juce::roundToInt (plot.getBottom()), plot.getX(), plot.getRight());
+    const float unityY = plot.getBottom() - 0.5f * plot.getHeight();
+    for (float dx = plot.getX(); dx < plot.getRight() - 2.0f; dx += 6.0f)
+        g.fillRect (dx, std::round (unityY), 3.0f, 1.0f);
+
+    g.setFont (juce::FontOptions ("Google Sans", 9.0f, juce::Font::bold));
+    g.setColour (juce::Colour (kTlTextMuted));
+    g.drawText ("0DB",
+                juce::Rectangle<float> (glass.getX() + 2.0f, unityY - 6.0f, 23.0f, 12.0f),
+                juce::Justification::centredRight,
+                false);
+
+    g.setFont (juce::FontOptions ("Google Sans", 10.0f, juce::Font::plain));
+    constexpr int kNumTicks = 4;
+    for (int t = 0; t <= kNumTicks; ++t)
+    {
+        const float frac = static_cast<float> (t) / static_cast<float> (kNumTicks);
+        const float x = plot.getX() + frac * plot.getWidth();
+        g.setColour (juce::Colour (kTlGridLine));
+        g.drawVerticalLine (juce::roundToInt (x), plot.getY(), plot.getBottom());
+        g.setColour (juce::Colour (kTlBorder));
+        g.drawVerticalLine (juce::roundToInt (x), plot.getBottom() - 3.0f, plot.getBottom() + 2.0f);
+
+        const int tickMs = juce::roundToInt (frac * maxMs);
+        const auto label = (tickMs >= 1000 && tickMs % 100 == 0)
+            ? (juce::String (static_cast<float> (tickMs) * 0.001f, 1) + " S")
+            : (juce::String (tickMs) + " MS");
+
+        g.setColour (juce::Colour (kTlTextMuted));
+        g.drawText (label,
+                    juce::Rectangle<float> (x - 28.0f, plot.getBottom() + 3.0f, 56.0f, 13.0f),
+                    juce::Justification::centred,
+                    false);
+    }
+
+    const int active = proc.getActiveTapCount();
+    bool anySolo = false;
+    for (int i = 0; i < active; ++i)
+    {
+        if (const auto* s = proc.getAPVTS().getRawParameterValue (tapId (i, "solo")))
+        {
+            if (s->load (std::memory_order_relaxed) > 0.5f)
+            {
+                anySolo = true;
+                break;
+            }
+        }
+    }
+
+    // Serial cascade connectors (Tap i-1 -> Tap i)
+    for (int i = 1; i < active; ++i)
+    {
+        const float sb = proc.getTapSerialBlend (i);
+        if (sb >= 0.5f)
+        {
+            const auto prevPt = getTapHandlePosition (i - 1);
+            const auto currPt = getTapHandlePosition (i);
+            g.setColour (juce::Colour (kTlAccentGreen).withAlpha (0.48f));
+            g.drawLine (prevPt.x, prevPt.y, currPt.x, currPt.y, 1.25f);
+
+            const auto mid = (prevPt + currPt) * 0.5f;
+            const float angle = std::atan2 (currPt.y - prevPt.y, currPt.x - prevPt.x);
+            juce::Path arrow;
+            arrow.addTriangle ({ 4.2f, 0.0f }, { -3.0f, -2.8f }, { -3.0f, 2.8f });
+            arrow.applyTransform (juce::AffineTransform::rotation (angle).translated (mid.x, mid.y));
+            g.fillPath (arrow);
+        }
+    }
+
+    // Segmented VFD bar-graph stems, pan crossbars, square VFD block handles, and plugin indicators
+    g.setFont (juce::FontOptions ("Google Sans", 10.0f, juce::Font::bold));
+    for (int i = 0; i < active; ++i)
+    {
+        const auto pos = getTapHandlePosition (i);
+        const bool audible = isTapAudible (i, anySolo);
+        const auto stemCol = audible ? juce::Colour (kTlAccentGreen) : juce::Colour (kTlTextMuted);
+
+        // Segmented VFD vertical column
+        g.setColour (stemCol.withAlpha (audible ? 0.85f : 0.4f));
+        for (float sy = plot.getBottom() - 2.5f; sy > pos.y + 7.5f; sy -= 3.5f)
+            g.fillRect (pos.x - 1.5f, sy, 3.0f, 2.2f);
+
+        // Stereo pan crossbar just below handle
+        const float pan = getTapPan (i);
+        const float tickY = juce::jmin (plot.getBottom() - 2.0f, pos.y + 10.0f);
+        g.drawLine (pos.x, tickY, pos.x + pan * 8.0f, tickY, 1.6f);
+
+        // Squared VFD block marker ("01".."16" / "1".."16")
+        const juce::Rectangle<float> cap (pos.x - 9.0f, pos.y - 7.5f, 18.0f, 15.0f);
+        if (audible)
+        {
+            g.setColour (juce::Colour (kTlAccentGreen).withAlpha (0.2f));
+            g.fillRoundedRectangle (cap.expanded (1.2f), 2.0f);
+            g.setColour (juce::Colour (kTlAccentGreen));
+            g.fillRoundedRectangle (cap, 1.5f);
+        }
+        else
+        {
+            g.setColour (juce::Colour (kTlControl));
+            g.fillRoundedRectangle (cap, 1.5f);
+            g.setColour (juce::Colour (kTlBorder));
+            g.drawRoundedRectangle (cap.reduced (0.5f), 1.5f, 1.0f);
+        }
+
+        g.setColour (audible ? juce::Colour (kTlAccentInk) : juce::Colour (kTlTextSecond));
+        g.drawText (juce::String (i + 1).paddedLeft ('0', 2), cap, juce::Justification::centred, false);
+
+        if (proc.getSlot (i).hasInstance())
+        {
+            g.setColour (juce::Colour (kTlTextPrimary));
+            g.fillRect (pos.x - 3.5f, pos.y - 11.5f, 7.0f, 2.5f);
+        }
+    }
+}
+
+void MultitapTimeline::mouseMove (const juce::MouseEvent& e)
+{
+    hoveredTap = hitTestTapHandle (e.position);
+}
+
+void MultitapTimeline::mouseExit (const juce::MouseEvent&)
+{
+    hoveredTap = -1;
+}
+
+void MultitapTimeline::mouseDown (const juce::MouseEvent& e)
+{
+    endActiveGestures();
+    draggedTap = hitTestTapHandle (e.position);
+    hoveredTap = draggedTap;
+    dragThresholdMet = false;
+    dragOrigin = e.position;
+    dragLockedAxisMaxMs = (draggedTap >= 0) ? getAxisMaxMs() : 0.0f;
+}
+
+void MultitapTimeline::mouseDrag (const juce::MouseEvent& e)
+{
+    if (draggedTap < 0 || draggedTap >= proc.getActiveTapCount())
+        return;
+
+    auto& apvts = proc.getAPVTS();
+
+    if (! dragThresholdMet)
+    {
+        if (e.position.getDistanceSquaredFrom (dragOrigin) < 9.0f) // 3px drag threshold
+            return;
+
+        dragThresholdMet = true;
+        activeGainGestureParam = apvts.getParameter (tapId (draggedTap, "gain"));
+        activeTimeGestureParam = apvts.getParameter (tapId (draggedTap, "subdiv"));
+
+        if (activeGainGestureParam != nullptr)
+            activeGainGestureParam->beginChangeGesture();
+        if (activeTimeGestureParam != nullptr)
+            activeTimeGestureParam->beginChangeGesture();
+    }
+
+    const auto plot = getPlotBounds();
+
+    // 1. Vertical -> Tap Gain (0.0 .. 2.0)
+    const float normY = juce::jlimit (0.0f, 1.0f, (plot.getBottom() - e.position.y) / plot.getHeight());
+    if (auto* gainParam = apvts.getParameter (tapId (draggedTap, "gain")))
+        gainParam->setValueNotifyingHost (gainParam->convertTo0to1 (normY * 2.0f));
+
+    // 2. Horizontal -> Snap tap subdivision relative to master Time (ms)
+    const float normX = juce::jlimit (0.0f, 1.0f, (e.position.x - plot.getX()) / plot.getWidth());
+    const float targetMs = normX * getAxisMaxMs();
+
+    float baseMs = 500.0f;
+    if (const auto* timeRaw = apvts.getRawParameterValue ("timeMs"))
+        baseMs = juce::jmax (1.0f, timeRaw->load (std::memory_order_relaxed));
+
+    int bestIdx = 0;
+    double bestDiff = 1.0e9;
+    for (int s = 0; s < kNumSubdivs; ++s)
+    {
+        const double candidateMs = static_cast<double> (baseMs) * static_cast<double> (kSubdivTable[static_cast<size_t> (s)].multiplier);
+        const double diff = std::abs (candidateMs - static_cast<double> (targetMs));
+        if (diff < bestDiff)
+        {
+            bestDiff = diff;
+            bestIdx = s;
+        }
+    }
+
+    int currentIdx = -1;
+    if (const auto* subdivRaw = apvts.getRawParameterValue (tapId (draggedTap, "subdiv")))
+        currentIdx = juce::roundToInt (subdivRaw->load (std::memory_order_relaxed));
+
+    if (bestIdx != currentIdx)
+    {
+        if (auto* subdivParam = apvts.getParameter (tapId (draggedTap, "subdiv")))
+            subdivParam->setValueNotifyingHost (subdivParam->convertTo0to1 (static_cast<float> (bestIdx)));
+    }
+
+    repaint();
+}
+
+void MultitapTimeline::mouseUp (const juce::MouseEvent&)
+{
+    endActiveGestures();
+    draggedTap = -1;
+    dragThresholdMet = false;
+    dragLockedAxisMaxMs = 0.0f;
+    repaint();
+}
+
+void MultitapTimeline::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    const int hit = hitTestTapHandle (e.position);
+    if (hit >= 0 && onOpenTapGui != nullptr)
+        onOpenTapGui (hit);
+}

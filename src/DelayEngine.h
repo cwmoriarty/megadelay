@@ -159,6 +159,9 @@ public:
     void triggerPanic() noexcept { panicFlag.store (true, std::memory_order_release); }
     bool consumePanic() noexcept { return panicFlag.exchange (false, std::memory_order_acq_rel); }
 
+    float consumeOutputPeakLinear() noexcept { return outputPeakLinear.exchange (0.0f, std::memory_order_acq_rel); }
+    float consumeGainReductionDb() noexcept { return gainReductionDb.exchange (0.0f, std::memory_order_acq_rel); }
+
     static inline float sanitizeSample (float x) noexcept
     {
         return std::isfinite (x) ? juce::jlimit (-16.0f, 16.0f, x) : 0.0f;
@@ -177,4 +180,6 @@ private:
     bool needsFeedbackSnap = true;
     bool needsOutputSnap = true;
     std::atomic<bool> panicFlag { false };
+    std::atomic<float> outputPeakLinear { 0.0f };
+    std::atomic<float> gainReductionDb { 0.0f };
 };

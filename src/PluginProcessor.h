@@ -60,17 +60,28 @@ public:
     void setActiveTapCount (int count);
     bool isAutoScanning() const noexcept;
 
+    float consumeOutputPeakLinear() noexcept { return safety.consumeOutputPeakLinear(); }
+    float consumeGainReductionDb() noexcept { return safety.consumeGainReductionDb(); }
+
+    void setAllTapsSerialBlend (float blend);
+    bool areAllActiveTapsSerial() const noexcept;
+    float getTapSerialBlend (int tapIndex) const noexcept;
+    void setTapSerialBlendParam (int tapIndex, float blend);
+
+    bool getStackVerticalPref() const noexcept { return stackVerticalPref.load (std::memory_order_acquire); }
+    void setStackVerticalPref (bool vertical) noexcept { stackVerticalPref.store (vertical, std::memory_order_release); }
+
+    juce::String getTapCustomName (int tapIndex) const;
+    void setTapCustomName (int tapIndex, const juce::String& newName);
+
     double getPreparedSampleRate() const noexcept { return preparedSampleRate.load (std::memory_order_acquire); }
     int getPreparedBlockSize() const noexcept { return preparedBlockSize.load (std::memory_order_acquire); }
-    double getCurrentBpm() const noexcept { return currentBpm.load (std::memory_order_acquire); }
     float getTapEffectiveDelayMs (int index) const noexcept;
 
 private:
     struct RawGlobalParams
     {
         std::atomic<float>* timeMs = nullptr;
-        std::atomic<float>* sync = nullptr;
-        std::atomic<float>* parallelSerial = nullptr;
         std::atomic<float>* feedback = nullptr;
         std::atomic<float>* mix = nullptr;
         std::atomic<float>* killDry = nullptr;
@@ -90,6 +101,7 @@ private:
         std::atomic<float>* solo = nullptr;
         std::atomic<float>* gain = nullptr;
         std::atomic<float>* autoSleep = nullptr;
+        std::atomic<float>* serial = nullptr;
     };
 
     struct PendingTapRestore
@@ -140,7 +152,10 @@ private:
     int allocatedBlockSize = 512;
     std::atomic<double> preparedSampleRate { 44100.0 };
     std::atomic<int> preparedBlockSize { 512 };
-    std::atomic<double> currentBpm { 120.0 };
+    std::atomic<bool> stackVerticalPref { true };
+
+    mutable juce::CriticalSection tapNamesLock;
+    std::array<juce::String, kMaxTaps> customTapNames;
 
     JUCE_DECLARE_WEAK_REFERENCEABLE (MegaDelayProcessor)
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MegaDelayProcessor)
