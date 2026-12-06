@@ -643,7 +643,7 @@ void MultitapTimeline::mouseDrag (const juce::MouseEvent& e)
 
     // 2. Horizontal -> Fluid free delay by default; snap to subdivision when Shift is held
     const float normX = juce::jlimit (0.0f, 4.0f, (e.position.x - plot.getX()) / plot.getWidth());
-    const float targetMs = juce::jlimit (0.5f, 4000.0f, normX * getAxisMaxMs());
+    const float targetMs = juce::jlimit (0.5f, static_cast<float> (kMaxDelaySec * 1000.0), normX * getAxisMaxMs());
 
     float baseMs = 500.0f;
     if (const auto* timeRaw = apvts.getRawParameterValue ("timeMs"))

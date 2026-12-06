@@ -9,7 +9,7 @@ static constexpr int kMinTaps = 2;
 static constexpr int kDefaultTaps = 8;
 static constexpr int kMaxTaps = 16;
 static constexpr int kNumTaps = kMaxTaps;
-static constexpr double kMaxDelaySec = 10.0;
+static constexpr double kMaxDelaySec = 9.0;
 static constexpr int kNumSubdivs = 15;
 static constexpr int kNumPitchChoices = 7;
 

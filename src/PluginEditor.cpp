@@ -1866,15 +1866,15 @@ void MegaDelayEditor::TapStrip::resized()
 
         stageArrowPos[0] = static_cast<float> (r.removeFromLeft (8).getCentreX());
 
-        // Fixed-width 252 px center bay so faders on right never jump when FX toggles
-        auto bay = r.removeFromLeft (252);
+        // Fixed-width 256 px center bay so faders on right never jump when FX toggles (62 px readout fits "9000.0 MS")
+        auto bay = r.removeFromLeft (256);
         if (! fxBayActive)
         {
             sourceBtn.setBounds (placeV (bay.removeFromLeft (26)));
             bay.removeFromLeft (3);
             subdivBox.setBounds (placeV (bay.removeFromLeft (52)));
             bay.removeFromLeft (3);
-            delayReadoutLabel.setBounds (placeV (bay.removeFromLeft (58)).withSizeKeepingCentre (58, 18));
+            delayReadoutLabel.setBounds (placeV (bay.removeFromLeft (62)).withSizeKeepingCentre (62, 18));
 
             stageArrowPos[1] = static_cast<float> (bay.removeFromLeft (8).getCentreX());
 

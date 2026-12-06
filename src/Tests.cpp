@@ -1370,6 +1370,22 @@ void testVoiceDrawerAndPerTapFxUi()
         const auto row2Box = rdSnake.getTapNodeBounds (4);
         EXPECT_TRUE ((row2Box.getY() - row1Box.getBottom()) >= 40.0f);
     }
+    // Verify 9000 ms maximum delay ceiling & unclipped "9000.0 MS" UI readouts
+    {
+        MegaDelayProcessor pMax;
+        pMax.prepareToPlay (48000.0, 128);
+        setFloatParam (pMax, "timeMs", 9000.0f);
+        EXPECT_NEAR (getRawParam (pMax, "timeMs"), 9000.0f, 0.5);
+        // Tap 4 default subdiv is 1/4 (1.0x) -> 9000 ms; Tap 7 is 1/2. (3.0x) -> clamped at 9000 ms max delay
+        EXPECT_NEAR (pMax.getTapEffectiveDelayMs (4), 9000.0f, 1.0);
+        EXPECT_NEAR (pMax.getTapEffectiveDelayMs (7), 9000.0f, 1.0);
+
+        MegaDelayEditor edMax (pMax);
+        edMax.setSize (1064, edMax.getHeight());
+        juce::StringArray maxLabels, maxBtns;
+        collectLabelsAndCheckControlsRecursive (edMax, true, maxLabels, maxBtns);
+        EXPECT_TRUE (maxLabels.contains ("9000.0 MS"));
+    }
 }
 } // namespace
 

@@ -108,7 +108,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
 
     layout.add (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "timeMs", 1 }, "Base Delay Time",
-        juce::NormalisableRange<float> (1.0f, 4000.0f, 0.1f, 0.4f), 500.0f));
+        juce::NormalisableRange<float> (1.0f, 9000.0f, 0.1f, 0.36f), 500.0f));
 
     layout.add (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "feedback", 1 }, "Feedback Percent",
@@ -198,7 +198,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
 
         layout.add (std::make_unique<juce::AudioParameterFloat> (
             juce::ParameterID { tapParamId (i, "freeRatio"), 1 }, tapParamName (i, "Free Ratio"),
-            juce::NormalisableRange<float> (0.001f, 8.0f, 0.0001f),
+            juce::NormalisableRange<float> (0.0005f, 18.0f, 0.0001f),
             kSubdivTable[static_cast<size_t> (kDefaultTapSubdivIndices[static_cast<size_t> (i)])].multiplier));
 
         layout.add (std::make_unique<juce::AudioParameterBool> (
@@ -906,8 +906,8 @@ void MegaDelayProcessor::setTapFreeDelayMs (int index, float delayMs)
     const float masterMs = rawGlobal.timeMs != nullptr
                                ? juce::jmax (1.0f, rawGlobal.timeMs->load (std::memory_order_relaxed))
                                : 500.0f;
-    const float clampedMs = juce::jlimit (0.5f, 4000.0f, delayMs);
-    const float ratio = juce::jlimit (0.001f, 8.0f, clampedMs / masterMs);
+    const float clampedMs = juce::jlimit (0.5f, static_cast<float> (kMaxDelaySec * 1000.0), delayMs);
+    const float ratio = juce::jlimit (0.0005f, 18.0f, clampedMs / masterMs);
 
     if (auto* ft = apvts.getParameter (tapParamId (index, "freeTime")))
         ft->setValueNotifyingHost (1.0f);
