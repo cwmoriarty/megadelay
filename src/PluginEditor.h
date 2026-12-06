@@ -20,7 +20,9 @@ public:
 
     bool isRoutingViewVisible() const noexcept { return routingViewOpen; }
     bool isRoutingCircularMode() const noexcept { return routingCircularMode; }
+    bool isVoiceDrawerVisible() const noexcept { return voiceDrawerOpen && ! routingViewOpen; }
     void toggleRoutingView();
+    void toggleVoiceDrawer();
 
     std::function<void (int tapIndex)> onShowLoadMenuForTest;
 
@@ -103,6 +105,90 @@ private:
         size_t ramUsed = 0;
     };
 
+    class MomentaryChickletButton : public juce::TextButton
+    {
+    public:
+        explicit MomentaryChickletButton (const juce::String& text);
+        ~MomentaryChickletButton() override;
+
+        std::function<void (bool)> onHoldChanged;
+        void setHeld (bool shouldBeHeld);
+        bool isHeld() const noexcept { return held; }
+
+        void mouseDown (const juce::MouseEvent& e) override;
+        void mouseUp (const juce::MouseEvent& e) override;
+        void visibilityChanged() override;
+
+    private:
+        bool held = false;
+    };
+
+    class BucketBDrawer : public juce::Component
+    {
+    public:
+        explicit BucketBDrawer (MegaDelayProcessor& processor);
+        ~BucketBDrawer() override;
+
+        void paint (juce::Graphics& g) override;
+        void resized() override;
+        void releaseMomentarySwitches();
+
+    private:
+        MegaDelayProcessor& proc;
+
+        juce::Label spacingLabel { {}, "GRID" };
+        juce::ComboBox spacingBox;
+        juce::Label taperLabel { {}, "TAPER" };
+        juce::Slider taperSlider;
+        juce::Label dragLabel { {}, "DRAG" };
+        juce::Slider dragSlider;
+
+        juce::Label preampLabel { {}, "PRE" };
+        juce::ComboBox preampBox;
+        juce::Label driveLabel { {}, "DRIVE" };
+        juce::Slider driveSlider;
+        juce::Label swellLabel { {}, "SWELL" };
+        juce::Slider swellSlider;
+
+        juce::Label dacLabel { {}, "DAC" };
+        juce::ComboBox dacBox;
+        juce::Label clockLabel { {}, "CLK" };
+        juce::ComboBox clockBox;
+
+        juce::Label duckLabel { {}, "DUCK" };
+        juce::Slider duckSlider;
+        juce::TextButton fbCompBtn { "FB Comp" };
+        juce::TextButton freezeBtn { "Freeze" };
+        juce::TextButton delayOffBtn { "Dly Off" };
+
+        juce::Label holdLabel { {}, "HOLD" };
+        MomentaryChickletButton rubberBtn { "Rubber" };
+        MomentaryChickletButton brakeBtn { "Brake" };
+        MomentaryChickletButton warpBtn { "Warp" };
+
+        juce::Label macroLabel { {}, "MACRO" };
+        juce::Slider vstMacroSlider;
+
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> spacingAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> taperAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> dragAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> preampAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> driveAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> swellAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> dacAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> clockAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> duckAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> fbCompAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> freezeAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> delayOffAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> vstMacroAtt;
+
+        std::array<float, 4> vertDividers { 0.0f, 0.0f, 0.0f, 0.0f };
+        int numRows = 2;
+
+        JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BucketBDrawer)
+    };
+
     class TapStrip : public juce::Component
     {
     public:
@@ -116,6 +202,8 @@ private:
         void mouseDoubleClick (const juce::MouseEvent& e) override;
 
         void setRowMode (bool isRowMode);
+        bool isFxExpanded() const noexcept { return fxExpanded; }
+        void setFxExpanded (bool expanded);
         void refreshDynamicState (bool guiWindowOpen);
         void showLoadMenu();
 
@@ -152,6 +240,7 @@ private:
         juce::TextButton phaseBtn { juce::CharPointer_UTF8 ("\xc3\x98") };
         juce::TextButton muteBtn { "M" };
         juce::TextButton soloBtn { "S" };
+        juce::TextButton fxBtn { "FX" };
 
         juce::Label lpLabel { {}, "LPF" };
         juce::Slider lpSlider;
@@ -161,6 +250,19 @@ private:
         juce::Slider pnSlider;
         juce::Label gainLabel { {}, "DB" };
         juce::Slider gainSlider;
+
+        // Expandable Bucket B per-tap playhead & voicing controls
+        juce::TextButton revBtn { "REV" };
+        juce::Label pitchLabel { {}, "PITCH" };
+        juce::ComboBox pitchBox;
+        juce::Label fltLabel { {}, "FLT" };
+        juce::ComboBox fltModeBox;
+        juce::Label resLabel { {}, "RES" };
+        juce::Slider resSlider;
+        juce::Label dispLabel { {}, "DISP" };
+        juce::Slider dispSlider;
+        juce::Label atkLabel { {}, "ATK" };
+        juce::Slider atkSlider;
 
         std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> subdivAtt;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> bypassAtt;
@@ -173,9 +275,18 @@ private:
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> gainAtt;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> sleepAtt;
 
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> revAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> pitchAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> fltModeAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> resAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> dispAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> atkAtt;
+
         bool rowMode = true;
+        bool fxExpanded = false;
         bool sleepingState = false;
         bool mutedState = false;
+        float fxDividerY = 0.0f;
         juce::Rectangle<float> badgeBounds;
         juce::Point<float> ledCentre;
         std::array<float, 4> stageArrowPos { 0.0f, 0.0f, 0.0f, 0.0f };
@@ -185,6 +296,8 @@ private:
 
     void timerCallback() override;
     int getTopBarHeight() const noexcept;
+    int getVoiceDrawerHeight() const noexcept;
+    void onTapFxExpansionChanged();
     void applyDynamicWindowLimits (bool snapToIdealSize);
     void layoutTaps();
     void openTapGuiOrLoadMenu (int tapIndex);
@@ -212,6 +325,8 @@ private:
 
     juce::TextButton killDryBtn { "Kill Dry" };
     juce::TextButton trailsBtn { "Trails" };
+    juce::TextButton fbSourceBtn { "FB Last" };
+    juce::TextButton voiceDrawerBtn { "Voice" };
     juce::TextButton removeTapBtn { "-" };
     juce::Label tapCountLabel { {}, "8 Taps" };
     juce::TextButton addTapBtn { "+" };
@@ -226,6 +341,7 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> killDryAtt;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> trailsAtt;
 
+    BucketBDrawer voiceDrawer;
     MultitapTimeline timeline;
     RoutingDiagram routingDiagram;
     juce::Viewport tapViewport;
@@ -233,6 +349,7 @@ private:
     bool stackVertical = true;
     bool routingViewOpen = false;
     bool routingCircularMode = false;
+    bool voiceDrawerOpen = false;
     int lastDisplayedTaps = -1;
     bool updatingWindowLimits = false;
 

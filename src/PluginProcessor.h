@@ -68,6 +68,20 @@ public:
     float getTapSerialBlend (int tapIndex) const noexcept;
     void setTapSerialBlendParam (int tapIndex, float blend);
 
+    bool isFeedbackAllTaps() const noexcept;
+    void setFeedbackAllTaps (bool allTaps);
+
+    void setMomentaryRubber (bool held) noexcept { momentaryRubber.store (held, std::memory_order_relaxed); }
+    void setMomentaryBrake (bool held) noexcept  { momentaryBrake.store (held, std::memory_order_relaxed); }
+    void setMomentaryWarp (bool held) noexcept   { momentaryWarp.store (held, std::memory_order_relaxed); }
+    bool isMomentaryRubber() const noexcept { return momentaryRubber.load (std::memory_order_relaxed); }
+    bool isMomentaryBrake() const noexcept  { return momentaryBrake.load (std::memory_order_relaxed); }
+    bool isMomentaryWarp() const noexcept   { return momentaryWarp.load (std::memory_order_relaxed); }
+
+    void applyVstMacroEscalation (float macroNormalized);
+    void pollVstMacroAutomation();
+    bool hasActiveTapBucketBEffects (int tapIndex) const noexcept;
+
     bool getStackVerticalPref() const noexcept { return stackVerticalPref.load (std::memory_order_acquire); }
     void setStackVerticalPref (bool vertical) noexcept { stackVerticalPref.store (vertical, std::memory_order_release); }
 
@@ -77,6 +91,7 @@ public:
     double getPreparedSampleRate() const noexcept { return preparedSampleRate.load (std::memory_order_acquire); }
     int getPreparedBlockSize() const noexcept { return preparedBlockSize.load (std::memory_order_acquire); }
     float getTapEffectiveDelayMs (int index) const noexcept;
+    float getTapTaperedGain (int index) const noexcept;
     float getTapCpuPercent (int index) const noexcept;
     size_t getTapMemoryBytes (int index) const noexcept;
 
@@ -88,7 +103,23 @@ private:
         std::atomic<float>* mix = nullptr;
         std::atomic<float>* killDry = nullptr;
         std::atomic<float>* trails = nullptr;
+        std::atomic<float>* fbAllTaps = nullptr;
         std::atomic<float>* numTaps = nullptr;
+
+        // Bucket B Global
+        std::atomic<float>* spacingMode = nullptr;
+        std::atomic<float>* taper = nullptr;
+        std::atomic<float>* drag = nullptr;
+        std::atomic<float>* preampModel = nullptr;
+        std::atomic<float>* preampDrive = nullptr;
+        std::atomic<float>* inputSwell = nullptr;
+        std::atomic<float>* dacModel = nullptr;
+        std::atomic<float>* clockMult = nullptr;
+        std::atomic<float>* duck = nullptr;
+        std::atomic<float>* fbComp = nullptr;
+        std::atomic<float>* freeze = nullptr;
+        std::atomic<float>* delayOff = nullptr;
+        std::atomic<float>* vstMacro = nullptr;
     };
 
     struct RawTapParams
@@ -104,6 +135,14 @@ private:
         std::atomic<float>* gain = nullptr;
         std::atomic<float>* autoSleep = nullptr;
         std::atomic<float>* serial = nullptr;
+
+        // Bucket B Per-Tap
+        std::atomic<float>* reverse = nullptr;
+        std::atomic<float>* pitch = nullptr;
+        std::atomic<float>* fltMode = nullptr;
+        std::atomic<float>* res = nullptr;
+        std::atomic<float>* disp = nullptr;
+        std::atomic<float>* attack = nullptr;
     };
 
     struct PendingTapRestore
@@ -142,6 +181,7 @@ private:
     juce::AudioBuffer<float> dryBuf;
     juce::AudioBuffer<float> tapBuf;
     juce::AudioBuffer<float> wetAccum;
+    juce::AudioBuffer<float> lastTapBuf;
     juce::AudioBuffer<float> feedbackBuf;
     juce::AudioBuffer<float> serialPrevBuf;
     juce::AudioBuffer<float> outScratchBuf;
@@ -155,6 +195,11 @@ private:
     std::atomic<double> preparedSampleRate { 44100.0 };
     std::atomic<int> preparedBlockSize { 512 };
     std::atomic<bool> stackVerticalPref { true };
+
+    std::atomic<bool> momentaryRubber { false };
+    std::atomic<bool> momentaryBrake  { false };
+    std::atomic<bool> momentaryWarp   { false };
+    float lastAppliedVstMacro = 0.0f;
 
     std::array<std::atomic<float>, kNumTaps> tapCpuPct {};
     std::array<float, kNumTaps> tapCpuSmoothed {};

@@ -338,3 +338,27 @@ bool HostedSlot::getState (juce::PluginDescription& outDesc, juce::MemoryBlock& 
 
     return true;
 }
+
+void HostedSlot::applyMacroToPrimaryParameter (float normalizedValue)
+{
+    const float clamped = juce::jlimit (0.0f, 1.0f, normalizedValue);
+    activeReaders.fetch_add (1, std::memory_order_acquire);
+
+    if (auto* current = handle.load (std::memory_order_acquire))
+    {
+        if (auto* inst = current->plugin.get())
+        {
+            const auto& params = inst->getParameters();
+            for (auto* p : params)
+            {
+                if (p != nullptr && p->isAutomatable() && ! p->isMetaParameter())
+                {
+                    p->setValueNotifyingHost (clamped);
+                    break;
+                }
+            }
+        }
+    }
+
+    activeReaders.fetch_sub (1, std::memory_order_release);
+}

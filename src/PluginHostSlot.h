@@ -66,6 +66,7 @@ public:
     std::optional<juce::PluginDescription> getDescription() const;
 
     bool getState (juce::PluginDescription& outDesc, juce::MemoryBlock& outChunk) const;
+    void applyMacroToPrimaryParameter (float normalizedValue);
 
 private:
     mutable juce::CriticalSection metaLock;

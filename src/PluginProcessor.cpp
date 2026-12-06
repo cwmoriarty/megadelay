@@ -107,15 +107,15 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
 
     layout.add (std::make_unique<juce::AudioParameterFloat> (
-        juce::ParameterID { "timeMs", 1 }, "Time (ms)",
+        juce::ParameterID { "timeMs", 1 }, "Base Delay Time",
         juce::NormalisableRange<float> (1.0f, 4000.0f, 0.1f, 0.4f), 500.0f));
 
     layout.add (std::make_unique<juce::AudioParameterFloat> (
-        juce::ParameterID { "feedback", 1 }, "Feedback",
+        juce::ParameterID { "feedback", 1 }, "Feedback Percent",
         juce::NormalisableRange<float> (0.0f, 1.2f, 0.01f), 0.35f));
 
     layout.add (std::make_unique<juce::AudioParameterFloat> (
-        juce::ParameterID { "mix", 1 }, "Mix",
+        juce::ParameterID { "mix", 1 }, "Wet Mix Percent",
         juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.5f));
 
     layout.add (std::make_unique<juce::AudioParameterBool> (
@@ -124,12 +124,68 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
     layout.add (std::make_unique<juce::AudioParameterBool> (
         juce::ParameterID { "trails", 1 }, "Trails", true));
 
+    layout.add (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "fbAllTaps", 1 }, "Feedback All Taps", false));
+
     layout.add (std::make_unique<juce::AudioParameterInt> (
         juce::ParameterID { "numTaps", 1 }, "Active Taps", kMinTaps, kMaxTaps, kDefaultTaps));
+
+    // Bucket B Global Parameters
+    layout.add (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "spacingMode", 1 }, "Tap Spacing",
+        juce::StringArray { "Subdiv", "Golden", "Bounce", "Euclid" }, 0));
+
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "taper", 1 }, "Tap Taper",
+        juce::NormalisableRange<float> (-1.0f, 1.0f, 0.01f), 0.0f));
+
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "drag", 1 }, "Drag Cluster",
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
+
+    layout.add (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "preampModel", 1 }, "Preamp Model",
+        juce::StringArray { "Clean", "EP-3", "DMM", "Tube", "Tape" }, 0));
+
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "preampDrive", 1 }, "Preamp Drive",
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
+
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "inputSwell", 1 }, "Input Auto-Swell",
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
+
+    layout.add (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "dacModel", 1 }, "Clock Voicing",
+        juce::StringArray { "Clean", "Tape", "BBD", "12-Bit", "16-Bit", "ADM" }, 0));
+
+    layout.add (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "clockMult", 1 }, "Clock Multiply",
+        juce::StringArray { "1X", "2X", "4X", "8X" }, 0));
+
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "duck", 1 }, "Dynamic Ducking",
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
+
+    layout.add (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "fbComp", 1 }, "Feedback Compressor", false));
+
+    layout.add (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "freeze", 1 }, "Freeze Buffer", false));
+
+    layout.add (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "delayOff", 1 }, "Delay Off Mode", false));
+
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "vstMacro", 1 }, "VST Macro Escalation",
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
 
     juce::StringArray subdivChoices;
     for (const auto& entry : kSubdivTable)
         subdivChoices.add (entry.label);
+
+    const juce::StringArray pitchChoices { "-12", "-7", "-5", "0", "+5", "+7", "+12" };
+    const juce::StringArray fltModeChoices { "12DB", "24LP", "24BP", "24HP" };
 
     for (int i = 0; i < kNumTaps; ++i)
     {
@@ -171,6 +227,30 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
         layout.add (std::make_unique<juce::AudioParameterFloat> (
             juce::ParameterID { tapParamId (i, "serial"), 1 }, tapParamName (i, "Serial Blend"),
             juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
+
+        // Bucket B Per-Tap Parameters
+        layout.add (std::make_unique<juce::AudioParameterBool> (
+            juce::ParameterID { tapParamId (i, "reverse"), 1 }, tapParamName (i, "Reverse"), false));
+
+        layout.add (std::make_unique<juce::AudioParameterChoice> (
+            juce::ParameterID { tapParamId (i, "pitch"), 1 }, tapParamName (i, "Pitch"),
+            pitchChoices, 3));
+
+        layout.add (std::make_unique<juce::AudioParameterChoice> (
+            juce::ParameterID { tapParamId (i, "fltMode"), 1 }, tapParamName (i, "Filter Mode"),
+            fltModeChoices, 0));
+
+        layout.add (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { tapParamId (i, "res"), 1 }, tapParamName (i, "Resonance"),
+            juce::NormalisableRange<float> (0.0f, 0.92f, 0.01f), 0.0f));
+
+        layout.add (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { tapParamId (i, "disp"), 1 }, tapParamName (i, "Dispersion"),
+            juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
+
+        layout.add (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { tapParamId (i, "attack"), 1 }, tapParamName (i, "Attack Swell"),
+            juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
     }
 
     return layout;
@@ -182,27 +262,47 @@ MegaDelayProcessor::MegaDelayProcessor()
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, juce::Identifier ("Params"), createParameterLayout())
 {
-    rawGlobal.timeMs = apvts.getRawParameterValue ("timeMs");
-    rawGlobal.feedback = apvts.getRawParameterValue ("feedback");
-    rawGlobal.mix = apvts.getRawParameterValue ("mix");
-    rawGlobal.killDry = apvts.getRawParameterValue ("killDry");
-    rawGlobal.trails = apvts.getRawParameterValue ("trails");
-    rawGlobal.numTaps = apvts.getRawParameterValue ("numTaps");
+    rawGlobal.timeMs      = apvts.getRawParameterValue ("timeMs");
+    rawGlobal.feedback    = apvts.getRawParameterValue ("feedback");
+    rawGlobal.mix         = apvts.getRawParameterValue ("mix");
+    rawGlobal.killDry     = apvts.getRawParameterValue ("killDry");
+    rawGlobal.trails      = apvts.getRawParameterValue ("trails");
+    rawGlobal.fbAllTaps   = apvts.getRawParameterValue ("fbAllTaps");
+    rawGlobal.numTaps     = apvts.getRawParameterValue ("numTaps");
+    rawGlobal.spacingMode = apvts.getRawParameterValue ("spacingMode");
+    rawGlobal.taper       = apvts.getRawParameterValue ("taper");
+    rawGlobal.drag        = apvts.getRawParameterValue ("drag");
+    rawGlobal.preampModel = apvts.getRawParameterValue ("preampModel");
+    rawGlobal.preampDrive = apvts.getRawParameterValue ("preampDrive");
+    rawGlobal.inputSwell  = apvts.getRawParameterValue ("inputSwell");
+    rawGlobal.dacModel    = apvts.getRawParameterValue ("dacModel");
+    rawGlobal.clockMult   = apvts.getRawParameterValue ("clockMult");
+    rawGlobal.duck        = apvts.getRawParameterValue ("duck");
+    rawGlobal.fbComp      = apvts.getRawParameterValue ("fbComp");
+    rawGlobal.freeze      = apvts.getRawParameterValue ("freeze");
+    rawGlobal.delayOff    = apvts.getRawParameterValue ("delayOff");
+    rawGlobal.vstMacro    = apvts.getRawParameterValue ("vstMacro");
 
     for (int i = 0; i < kNumTaps; ++i)
     {
         auto& rt = rawTaps[static_cast<size_t> (i)];
-        rt.subdiv = apvts.getRawParameterValue (tapParamId (i, "subdiv"));
-        rt.bypass = apvts.getRawParameterValue (tapParamId (i, "bypass"));
-        rt.loCut = apvts.getRawParameterValue (tapParamId (i, "loCut"));
-        rt.hiCut = apvts.getRawParameterValue (tapParamId (i, "hiCut"));
-        rt.pan = apvts.getRawParameterValue (tapParamId (i, "pan"));
-        rt.phase = apvts.getRawParameterValue (tapParamId (i, "phase"));
-        rt.mute = apvts.getRawParameterValue (tapParamId (i, "mute"));
-        rt.solo = apvts.getRawParameterValue (tapParamId (i, "solo"));
-        rt.gain = apvts.getRawParameterValue (tapParamId (i, "gain"));
+        rt.subdiv    = apvts.getRawParameterValue (tapParamId (i, "subdiv"));
+        rt.bypass    = apvts.getRawParameterValue (tapParamId (i, "bypass"));
+        rt.loCut     = apvts.getRawParameterValue (tapParamId (i, "loCut"));
+        rt.hiCut     = apvts.getRawParameterValue (tapParamId (i, "hiCut"));
+        rt.pan       = apvts.getRawParameterValue (tapParamId (i, "pan"));
+        rt.phase     = apvts.getRawParameterValue (tapParamId (i, "phase"));
+        rt.mute      = apvts.getRawParameterValue (tapParamId (i, "mute"));
+        rt.solo      = apvts.getRawParameterValue (tapParamId (i, "solo"));
+        rt.gain      = apvts.getRawParameterValue (tapParamId (i, "gain"));
         rt.autoSleep = apvts.getRawParameterValue (tapParamId (i, "autoSleep"));
-        rt.serial = apvts.getRawParameterValue (tapParamId (i, "serial"));
+        rt.serial    = apvts.getRawParameterValue (tapParamId (i, "serial"));
+        rt.reverse   = apvts.getRawParameterValue (tapParamId (i, "reverse"));
+        rt.pitch     = apvts.getRawParameterValue (tapParamId (i, "pitch"));
+        rt.fltMode   = apvts.getRawParameterValue (tapParamId (i, "fltMode"));
+        rt.res       = apvts.getRawParameterValue (tapParamId (i, "res"));
+        rt.disp      = apvts.getRawParameterValue (tapParamId (i, "disp"));
+        rt.attack    = apvts.getRawParameterValue (tapParamId (i, "attack"));
     }
 
     juce::addDefaultFormatsToManager (formatManager);
@@ -286,6 +386,7 @@ void MegaDelayProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     dryBuf.setSize (2, allocatedBlockSize, false, true, false);
     tapBuf.setSize (2, allocatedBlockSize, false, true, false);
     wetAccum.setSize (2, allocatedBlockSize, false, true, false);
+    lastTapBuf.setSize (2, allocatedBlockSize, false, true, false);
     feedbackBuf.setSize (2, allocatedBlockSize, false, true, false);
     serialPrevBuf.setSize (2, allocatedBlockSize, false, true, false);
     outScratchBuf.setSize (2, allocatedBlockSize, false, true, false);
@@ -293,6 +394,7 @@ void MegaDelayProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     dryBuf.clear();
     tapBuf.clear();
     wetAccum.clear();
+    lastTapBuf.clear();
     feedbackBuf.clear();
     serialPrevBuf.clear();
     outScratchBuf.clear();
@@ -350,6 +452,7 @@ void MegaDelayProcessor::processInternal (juce::AudioBuffer<float>& buffer, juce
         if (! wasBypassedLastBlock)
         {
             clock.clear();
+            lastTapBuf.clear();
             feedbackBuf.clear();
             serialPrevBuf.clear();
             wetAccum.clear();
@@ -403,6 +506,7 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
     if (safety.consumePanic())
     {
         clock.clear();
+        lastTapBuf.clear();
         feedbackBuf.clear();
         serialPrevBuf.clear();
         wetAccum.clear();
@@ -412,11 +516,49 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
             tap.reset();
     }
 
-    const float masterTimeMs = rawGlobal.timeMs->load (std::memory_order_relaxed);
-    const float feedbackAmt = rawGlobal.feedback->load (std::memory_order_relaxed);
-    const float mixAmt = rawGlobal.mix->load (std::memory_order_relaxed);
-    const bool killDry = rawGlobal.killDry->load (std::memory_order_relaxed) > 0.5f;
+    const float masterTimeMs  = rawGlobal.timeMs->load (std::memory_order_relaxed);
+    const float baseFeedback  = rawGlobal.feedback->load (std::memory_order_relaxed);
+    const float mixAmt        = rawGlobal.mix->load (std::memory_order_relaxed);
+    const bool killDry        = rawGlobal.killDry->load (std::memory_order_relaxed) > 0.5f;
+    const bool fbAllTaps      = rawGlobal.fbAllTaps != nullptr && rawGlobal.fbAllTaps->load (std::memory_order_relaxed) > 0.5f;
+
+    const int spacingMode     = rawGlobal.spacingMode != nullptr ? juce::roundToInt (rawGlobal.spacingMode->load (std::memory_order_relaxed)) : 0;
+    const float taperAmt      = rawGlobal.taper != nullptr ? rawGlobal.taper->load (std::memory_order_relaxed) : 0.0f;
+    const float dragAmt       = rawGlobal.drag != nullptr ? rawGlobal.drag->load (std::memory_order_relaxed) : 0.0f;
+    const int preampModel     = rawGlobal.preampModel != nullptr ? juce::roundToInt (rawGlobal.preampModel->load (std::memory_order_relaxed)) : 0;
+    const float preampDrive   = rawGlobal.preampDrive != nullptr ? rawGlobal.preampDrive->load (std::memory_order_relaxed) : 0.0f;
+    const float inputSwell    = rawGlobal.inputSwell != nullptr ? rawGlobal.inputSwell->load (std::memory_order_relaxed) : 0.0f;
+    const int dacModel        = rawGlobal.dacModel != nullptr ? juce::roundToInt (rawGlobal.dacModel->load (std::memory_order_relaxed)) : 0;
+    const int clockMult       = rawGlobal.clockMult != nullptr ? juce::roundToInt (rawGlobal.clockMult->load (std::memory_order_relaxed)) : 0;
+    const float duckAmt       = rawGlobal.duck != nullptr ? rawGlobal.duck->load (std::memory_order_relaxed) : 0.0f;
+    const bool fbComp         = rawGlobal.fbComp != nullptr && rawGlobal.fbComp->load (std::memory_order_relaxed) > 0.5f;
+    const bool freezeEnabled  = rawGlobal.freeze != nullptr && rawGlobal.freeze->load (std::memory_order_relaxed) > 0.5f;
+    const bool delayOff       = rawGlobal.delayOff != nullptr && rawGlobal.delayOff->load (std::memory_order_relaxed) > 0.5f;
+
+    const bool rubHeld   = momentaryRubber.load (std::memory_order_relaxed);
+    const bool brakeHeld = momentaryBrake.load (std::memory_order_relaxed);
+    const bool warpHeld  = momentaryWarp.load (std::memory_order_relaxed);
+    const float feedbackAmt = warpHeld ? juce::jmax (baseFeedback, 1.12f) : baseFeedback;
+
     const double sr = clock.getSampleRate();
+    const int activeTaps = getActiveTapCount();
+    float freezeLoopSamples = static_cast<float> (masterTimeMs * 0.001 * sr);
+    if (freezeEnabled)
+    {
+        float maxTapSamples = 0.0f;
+        for (int i = 0; i < activeTaps; ++i)
+        {
+            const auto& rp = rawTaps[static_cast<size_t> (i)];
+            const int subdivIdx = juce::jlimit (0, kNumSubdivs - 1, juce::roundToInt (rp.subdiv->load (std::memory_order_relaxed)));
+            const float subdivMult = kSubdivTable[static_cast<size_t> (subdivIdx)].multiplier;
+            const float s = routing.computeTapDelaySamples (
+                sr, masterTimeMs, false, 120.0, subdivMult, 0, false,
+                clock.getMaxDelaySamples(), spacingMode, i, activeTaps, dragAmt, false, 1.0f);
+            maxTapSamples = juce::jmax (maxTapSamples, s);
+        }
+        if (maxTapSamples >= 64.0f)
+            freezeLoopSamples = maxTapSamples;
+    }
 
     const float targetInputSend = isBypassed ? 0.0f : 1.0f;
     if (inputSendNeedsSnap)
@@ -429,7 +571,7 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
         inputSendSmoother.setTargetValue (targetInputSend);
     }
 
-    // Smooth input send for click-free Trails soft-bypass
+    // Smooth input send for click-free Trails soft-bypass + Layer 1 Preamp/DAC/Freeze/Performance
     float* dryL = dryBuf.getWritePointer (0);
     float* dryR = dryBuf.getWritePointer (1);
     if (inputSendSmoother.isSmoothing())
@@ -442,25 +584,29 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
             sendL[i] = dryL[i] * s;
             sendR[i] = dryR[i] * s;
         }
-        clock.beginBlock (sendL, sendR, n, 1.0f);
+        clock.beginBlock (sendL, sendR, n, 1.0f, preampModel, preampDrive, inputSwell,
+                          dacModel, clockMult, freezeEnabled, rubHeld, brakeHeld, freezeLoopSamples);
     }
     else
     {
         const float sendGain = inputSendSmoother.getCurrentValue();
         inputSendSmoother.skip (n);
-        clock.beginBlock (dryL, dryR, n, sendGain);
+        clock.beginBlock (dryL, dryR, n, sendGain, preampModel, preampDrive, inputSwell,
+                          dacModel, clockMult, freezeEnabled, rubHeld, brakeHeld, freezeLoopSamples);
     }
 
     juce::AudioBuffer<float> tapView (tapBuf.getArrayOfWritePointers(), 2, n);
     juce::AudioBuffer<float> serialView (serialPrevBuf.getArrayOfWritePointers(), 2, n);
     juce::AudioBuffer<float> wetView (wetAccum.getArrayOfWritePointers(), 2, n);
+    juce::AudioBuffer<float> lastView (lastTapBuf.getArrayOfWritePointers(), 2, n);
     juce::AudioBuffer<float> fbView (feedbackBuf.getArrayOfWritePointers(), 2, n);
     juce::AudioBuffer<float> dryView (dryBuf.getArrayOfWritePointers(), 2, n);
     juce::AudioBuffer<float> outView (outScratchBuf.getArrayOfWritePointers(), 2, n);
 
     wetView.clear();
+    lastView.clear();
 
-    const int activeTaps = getActiveTapCount();
+    const float perfScale = clock.getPerformanceTimeScale();
 
     bool anySolo = false;
     for (int i = 0; i < activeTaps; ++i)
@@ -483,14 +629,24 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
         const float subdivMult = kSubdivTable[static_cast<size_t> (subdivIdx)].multiplier;
 
         const bool hostBypass = rp.bypass->load (std::memory_order_relaxed) > 0.5f;
-        const float loCutHz = rp.loCut->load (std::memory_order_relaxed);
-        const float hiCutHz = rp.hiCut->load (std::memory_order_relaxed);
-        const float pan = rp.pan->load (std::memory_order_relaxed);
-        const bool phaseFlip = rp.phase->load (std::memory_order_relaxed) > 0.5f;
-        const bool muted = rp.mute->load (std::memory_order_relaxed) > 0.5f;
-        const bool soloed = rp.solo->load (std::memory_order_relaxed) > 0.5f;
-        const float gain = rp.gain->load (std::memory_order_relaxed);
-        const bool autoSleep = rp.autoSleep->load (std::memory_order_relaxed) > 0.5f;
+        const float loCutHz   = rp.loCut->load (std::memory_order_relaxed);
+        const float hiCutHz   = rp.hiCut->load (std::memory_order_relaxed);
+        const float pan       = rp.pan->load (std::memory_order_relaxed);
+        const bool phaseFlip  = rp.phase->load (std::memory_order_relaxed) > 0.5f;
+        const bool muted      = rp.mute->load (std::memory_order_relaxed) > 0.5f;
+        const bool soloed     = rp.solo->load (std::memory_order_relaxed) > 0.5f;
+        const float rawGain   = rp.gain->load (std::memory_order_relaxed);
+        const bool autoSleep  = rp.autoSleep->load (std::memory_order_relaxed) > 0.5f;
+
+        const bool revPlay    = rp.reverse != nullptr && rp.reverse->load (std::memory_order_relaxed) > 0.5f;
+        const int pitchIdx    = rp.pitch != nullptr ? juce::jlimit (0, kNumPitchChoices - 1, juce::roundToInt (rp.pitch->load (std::memory_order_relaxed))) : 3;
+        const int pitchSemi   = kPitchSemitoneTable[static_cast<size_t> (pitchIdx)];
+        const int fltMode     = rp.fltMode != nullptr ? juce::roundToInt (rp.fltMode->load (std::memory_order_relaxed)) : 0;
+        const float fltRes    = rp.res != nullptr ? rp.res->load (std::memory_order_relaxed) : 0.0f;
+        const float dispAmt   = rp.disp != nullptr ? rp.disp->load (std::memory_order_relaxed) : 0.0f;
+        const float atkAmt    = rp.attack != nullptr ? rp.attack->load (std::memory_order_relaxed) : 0.0f;
+
+        const float taperedGain = juce::jlimit (0.0f, 2.0f, rawGain * Layer2Routing::computeTaperGain (taperAmt, i, activeTaps));
 
         auto& tap = taps[static_cast<size_t> (i)];
         const bool pluginActive = tap.getSlot().hasInstance() && ! hostBypass;
@@ -498,7 +654,8 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
 
         const float targetDelaySamples = routing.computeTapDelaySamples (
             sr, masterTimeMs, false, 120.0, subdivMult,
-            pluginLatency, pluginActive, clock.getMaxDelaySamples());
+            pluginLatency, pluginActive, clock.getMaxDelaySamples(),
+            spacingMode, i, activeTaps, dragAmt, delayOff, perfScale);
 
         const float serialBlend = (i == 0 || rp.serial == nullptr)
                                     ? 0.0f
@@ -507,7 +664,8 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
         routing.fillTapInput (i, clock, targetDelaySamples, serialView, tapView, n);
 
         tap.processBlock (tapView, scratchMidi, activePlayHead, hostBypass,
-                          loCutHz, hiCutHz, phaseFlip, pan, gain, muted, autoSleep);
+                          loCutHz, hiCutHz, phaseFlip, pan, taperedGain, muted, autoSleep,
+                          revPlay, pitchSemi, fltMode, fltRes, dispAmt, atkAmt);
 
         serialView.copyFrom (0, 0, tapView, 0, 0, n);
         serialView.copyFrom (1, 0, tapView, 1, 0, n);
@@ -517,6 +675,8 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
         {
             wetView.addFrom (0, 0, tapView, 0, 0, n);
             wetView.addFrom (1, 0, tapView, 1, 0, n);
+            lastView.copyFrom (0, 0, tapView, 0, 0, n);
+            lastView.copyFrom (1, 0, tapView, 1, 0, n);
         }
         else
         {
@@ -537,12 +697,13 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
         tapCpuPct[static_cast<size_t> (i)].store (0.0f, std::memory_order_relaxed);
     }
 
-    fbView.copyFrom (0, 0, wetView, 0, 0, n);
-    fbView.copyFrom (1, 0, wetView, 1, 0, n);
-    safety.processFeedbackReturn (fbView, n, feedbackAmt);
-    clock.pushFeedback (fbView.getReadPointer (0), fbView.getReadPointer (1), n);
+    const auto& fbSrc = fbAllTaps ? wetView : lastView;
+    fbView.copyFrom (0, 0, fbSrc, 0, 0, n);
+    fbView.copyFrom (1, 0, fbSrc, 1, 0, n);
+    safety.processFeedbackReturn (fbView, n, feedbackAmt, fbComp);
+    clock.pushFeedback (fbView.getReadPointer (0), fbView.getReadPointer (1), n, freezeEnabled);
 
-    safety.processMasterOutput (outView, dryView, wetView, n, mixAmt, killDry);
+    safety.processMasterOutput (outView, dryView, wetView, n, mixAmt, killDry, duckAmt);
 }
 
 bool MegaDelayProcessor::loadPluginOnTap (int tapIndex, const juce::PluginDescription& desc, juce::String* errorOut)
@@ -636,6 +797,57 @@ void MegaDelayProcessor::setTapSerialBlendParam (int tapIndex, float blend)
         param->setValueNotifyingHost (param->convertTo0to1 (clamped));
 }
 
+bool MegaDelayProcessor::isFeedbackAllTaps() const noexcept
+{
+    return rawGlobal.fbAllTaps != nullptr && rawGlobal.fbAllTaps->load (std::memory_order_relaxed) > 0.5f;
+}
+
+void MegaDelayProcessor::setFeedbackAllTaps (bool allTaps)
+{
+    if (auto* param = apvts.getParameter ("fbAllTaps"))
+        param->setValueNotifyingHost (allTaps ? 1.0f : 0.0f);
+}
+
+void MegaDelayProcessor::applyVstMacroEscalation (float macroNormalized)
+{
+    const float clamped = juce::jlimit (0.0f, 1.0f, macroNormalized);
+    lastAppliedVstMacro = clamped;
+    const int active = getActiveTapCount();
+    for (int i = 0; i < active; ++i)
+    {
+        const float ramp = (active > 1)
+                               ? (0.35f + 0.65f * (static_cast<float> (i) / static_cast<float> (active - 1)))
+                               : 1.0f;
+        taps[static_cast<size_t> (i)].getSlot().applyMacroToPrimaryParameter (clamped * ramp);
+    }
+}
+
+void MegaDelayProcessor::pollVstMacroAutomation()
+{
+    if (rawGlobal.vstMacro == nullptr)
+        return;
+
+    const float val = rawGlobal.vstMacro->load (std::memory_order_relaxed);
+    if (std::abs (val - lastAppliedVstMacro) > 1.0e-4f)
+        applyVstMacroEscalation (val);
+}
+
+bool MegaDelayProcessor::hasActiveTapBucketBEffects (int tapIndex) const noexcept
+{
+    if (tapIndex < 0 || tapIndex >= kNumTaps)
+        return false;
+
+    const auto& rp = rawTaps[static_cast<size_t> (tapIndex)];
+    const bool rev   = rp.reverse != nullptr && rp.reverse->load (std::memory_order_relaxed) > 0.5f;
+    const int pitch  = rp.pitch != nullptr ? juce::roundToInt (rp.pitch->load (std::memory_order_relaxed)) : 3;
+    const int flt    = rp.fltMode != nullptr ? juce::roundToInt (rp.fltMode->load (std::memory_order_relaxed)) : 0;
+    const float res  = rp.res != nullptr ? rp.res->load (std::memory_order_relaxed) : 0.0f;
+    const float disp = rp.disp != nullptr ? rp.disp->load (std::memory_order_relaxed) : 0.0f;
+    const float atk  = rp.attack != nullptr ? rp.attack->load (std::memory_order_relaxed) : 0.0f;
+
+    return rev || (pitch != 3) || (flt != 0) || (res > 0.01f) || (disp > 0.01f) || (atk > 0.01f);
+}
+
 juce::String MegaDelayProcessor::getTapCustomName (int tapIndex) const
 {
     if (tapIndex < 0 || tapIndex >= kNumTaps)
@@ -677,6 +889,10 @@ float MegaDelayProcessor::getTapEffectiveDelayMs (int index) const noexcept
 
     const float masterTimeMs = rawGlobal.timeMs->load (std::memory_order_relaxed);
     const bool hostBypass = rp.bypass->load (std::memory_order_relaxed) > 0.5f;
+    const int spacingMode = rawGlobal.spacingMode != nullptr ? juce::roundToInt (rawGlobal.spacingMode->load (std::memory_order_relaxed)) : 0;
+    const float dragAmt = rawGlobal.drag != nullptr ? rawGlobal.drag->load (std::memory_order_relaxed) : 0.0f;
+    const bool delayOff = rawGlobal.delayOff != nullptr && rawGlobal.delayOff->load (std::memory_order_relaxed) > 0.5f;
+    const int activeTaps = getActiveTapCount();
 
     const auto& slot = taps[static_cast<size_t> (index)].getSlot();
     const bool pluginActive = slot.hasInstance() && ! hostBypass;
@@ -684,9 +900,21 @@ float MegaDelayProcessor::getTapEffectiveDelayMs (int index) const noexcept
 
     const float delaySamples = routing.computeTapDelaySamples (
         sr, masterTimeMs, false, 120.0, subdivMult,
-        pluginLatency, pluginActive, clock.getMaxDelaySamples());
+        pluginLatency, pluginActive, clock.getMaxDelaySamples(),
+        spacingMode, index, activeTaps, dragAmt, delayOff, clock.getPerformanceTimeScale());
 
     return static_cast<float> ((static_cast<double> (delaySamples) / sr) * 1000.0);
+}
+
+float MegaDelayProcessor::getTapTaperedGain (int index) const noexcept
+{
+    if (index < 0 || index >= kNumTaps)
+        return 0.75f;
+
+    const auto* gPtr = rawTaps[static_cast<size_t> (index)].gain;
+    const float rawGain = gPtr != nullptr ? gPtr->load (std::memory_order_relaxed) : 0.75f;
+    const float taperAmt = rawGlobal.taper != nullptr ? rawGlobal.taper->load (std::memory_order_relaxed) : 0.0f;
+    return juce::jlimit (0.0f, 2.0f, rawGain * Layer2Routing::computeTaperGain (taperAmt, index, getActiveTapCount()));
 }
 
 float MegaDelayProcessor::getTapCpuPercent (int index) const noexcept

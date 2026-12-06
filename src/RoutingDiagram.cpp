@@ -712,8 +712,7 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
         info.pulse = tapPulseEnv[static_cast<size_t> (i)];
         maxTapMs = juce::jmax (maxTapMs, info.delayMs);
 
-        if (const auto* gPtr = proc.getAPVTS().getRawParameterValue (rdTapParamId (i, "gain")))
-            info.gainLinear = juce::jlimit (0.0f, 2.0f, gPtr->load (std::memory_order_relaxed));
+        info.gainLinear = proc.getTapTaperedGain (i);
         if (const auto* mPtr = proc.getAPVTS().getRawParameterValue (rdTapParamId (i, "mute")))
             info.muted = mPtr->load (std::memory_order_relaxed) > 0.5f;
         if (const auto* sPtr = proc.getAPVTS().getRawParameterValue (rdTapParamId (i, "solo")))
@@ -1048,6 +1047,7 @@ void RoutingDiagram::paintSchematic (juce::Graphics& g,
     drawTimePillOnConnector (g, { coreMidX, dryY }, killDry ? "DRY MUTED" : ("DRY / MIX " + juce::String (juce::roundToInt (mixPct)) + "%"), false);
 
     // 3. Bottom FEEDBACK return loop (tightly spanning busOutX -> busInX)
+    const bool fbAll = proc.isFeedbackAllTaps();
     const bool fbActive = feedbackPct > 0.5f;
     const auto fbCol = fbActive ? juce::Colour (kRdAccentGreen).withAlpha (0.5f) : juce::Colour (kRdTextMuted).withAlpha (0.3f);
     g.setColour (fbCol);
@@ -1055,7 +1055,9 @@ void RoutingDiagram::paintSchematic (juce::Graphics& g,
     g.drawLine (busOutX, fbY, busInX, fbY, 1.3f);
     g.drawLine (busInX, fbY, busInX, midY + 4.0f, 1.3f);
     drawArrowHead (g, { busInX + (busOutX - busInX) * 0.28f, fbY }, juce::MathConstants<float>::pi, 6.0f, 3.5f, fbCol);
-    drawTimePillOnConnector (g, { coreMidX, fbY }, "FEEDBACK " + juce::String (juce::roundToInt (feedbackPct)) + "%", fbActive);
+    drawTimePillOnConnector (g, { coreMidX, fbY },
+                             (fbAll ? "FB ALL " : "FB LAST ") + juce::String (juce::roundToInt (feedbackPct)) + "%",
+                             fbActive);
 
     // 4. Vertical split bus (busInX) & vertical wet sum bus (busOutX)
     float minInY = midY, maxInY = midY;
@@ -1320,7 +1322,8 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
         const float lastAng = layout[static_cast<size_t> (loop.order[static_cast<size_t> (activeCount - 1)])].headAngle;
         const float returnMidAng = 0.5f * (lastAng + (loop.recAngle + twoPi));
         const juce::Point<float> fbTapePt (cx + std::cos (returnMidAng) * rx, cy + std::sin (returnMidAng) * ry);
-        drawTimePillOnConnector (g, fbTapePt, "FB " + juce::String (juce::roundToInt (feedbackPct)) + "%", feedbackPct > 0.5f);
+        const juce::String fbPrefix = proc.isFeedbackAllTaps() ? "FB ALL " : "FB LAST ";
+        drawTimePillOnConnector (g, fbTapePt, fbPrefix + juce::String (juce::roundToInt (feedbackPct)) + "%", feedbackPct > 0.5f);
     }
 
     // 6. Head label/level tags (pulse in sync with their magnetic heads)

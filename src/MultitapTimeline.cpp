@@ -283,9 +283,7 @@ float MultitapTimeline::getAxisMaxMs() const noexcept
 
 float MultitapTimeline::getTapGain (int tapIndex) const noexcept
 {
-    if (const auto* raw = proc.getAPVTS().getRawParameterValue (tapId (tapIndex, "gain")))
-        return juce::jlimit (0.0f, 2.0f, raw->load (std::memory_order_relaxed));
-    return 0.75f;
+    return proc.getTapTaperedGain (tapIndex);
 }
 
 float MultitapTimeline::getTapPan (int tapIndex) const noexcept

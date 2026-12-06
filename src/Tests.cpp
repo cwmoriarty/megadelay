@@ -29,6 +29,18 @@ void setBoolParam (MegaDelayProcessor& proc, const juce::String& id, bool value)
         p->setValueNotifyingHost (value ? 1.0f : 0.0f);
 }
 
+void setFloatParam (MegaDelayProcessor& proc, const juce::String& id, float plainVal)
+{
+    if (auto* p = proc.getAPVTS().getParameter (id))
+        p->setValueNotifyingHost (p->convertTo0to1 (plainVal));
+}
+
+void setChoiceParam (MegaDelayProcessor& proc, const juce::String& id, int choiceIdx)
+{
+    if (auto* p = dynamic_cast<juce::AudioParameterChoice*> (proc.getAPVTS().getParameter (id)))
+        p->setValueNotifyingHost (p->convertTo0to1 (static_cast<float> (choiceIdx)));
+}
+
 float getRawParam (MegaDelayProcessor& proc, const juce::String& id)
 {
     if (auto* v = proc.getAPVTS().getRawParameterValue (id))
@@ -878,6 +890,321 @@ void testRoutingViewToggleSchematicCircularAndInteraction()
         EXPECT_TRUE (timelineLoadTap == 1);
     }
 }
+
+void testFeedbackSourceAndBucketB()
+{
+    // 1. Feedback tap source: FB Last vs FB All
+    // With 2 taps: Tap 0 at 1/4 (10 ms) and Tap 1 at 1/1 (40 ms), feedback = 0.75:
+    // - In FB Last mode (default false), the first feedback repeat returns after ~40 ms (not at 20 ms!)
+    // - In FB All mode (true), Tap 0 also feeds back, so a repeat appears right around ~20 ms!
+    auto measureEarlyRepeatPeak = [] (bool fbAll) -> float
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (48000.0, 64);
+        p.setActiveTapCount (2);
+        setFloatParam (p, "timeMs", 40.0f);
+        setFloatParam (p, "feedback", 0.78f);
+        setFloatParam (p, "mix", 1.0f);
+        setBoolParam (p, "killDry", true);
+        setChoiceParam (p, "tap0subdiv", 2); // 1/16 -> 10 ms (480 samples)
+        setChoiceParam (p, "tap1subdiv", 8); // 1/4  -> 40 ms (1920 samples)
+        p.setFeedbackAllTaps (fbAll);
+
+        juce::MidiBuffer midi;
+        float peakAt20ms = 0.0f;
+        int sampleCursor = 0;
+        for (int b = 0; b < 24; ++b)
+        {
+            juce::AudioBuffer<float> blk (2, 64);
+            blk.clear();
+            if (b == 0)
+            {
+                for (int s = 0; s < 32; ++s)
+                {
+                    const float v = 0.8f * std::sin (juce::MathConstants<float>::twoPi * static_cast<float> (s) / 16.0f);
+                    blk.setSample (0, s, v);
+                    blk.setSample (1, s, v);
+                }
+            }
+            p.processBlock (blk, midi);
+
+            for (int s = 0; s < 64; ++s)
+            {
+                const int idx = sampleCursor + s;
+                // Window 900..1250 samples (~18.7 ms .. 26 ms): catches 2x Tap 0 (20 ms) before Tap 1 (40 ms)!
+                if (idx >= 900 && idx <= 1250)
+                    peakAt20ms = juce::jmax (peakAt20ms, std::abs (blk.getSample (0, s)));
+            }
+            sampleCursor += 64;
+        }
+        return peakAt20ms;
+    };
+
+    const float earlyLast = measureEarlyRepeatPeak (false);
+    const float earlyAll  = measureEarlyRepeatPeak (true);
+    EXPECT_TRUE (earlyLast < 0.02f);
+    EXPECT_TRUE (earlyAll > 0.20f);
+
+    // 2. Pillar 1: Spacing modes (Golden, Bounce, Euclid), Taper (-1..+1), Drag (5-40 ms cluster)
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (48000.0, 128);
+        p.setActiveTapCount (6);
+        setFloatParam (p, "timeMs", 500.0f);
+
+        setChoiceParam (p, "spacingMode", 1); // Golden
+        const float g0 = p.getTapEffectiveDelayMs (0);
+        const float g5 = p.getTapEffectiveDelayMs (5);
+        EXPECT_TRUE (g0 < g5 && g5 <= 505.0f);
+
+        setChoiceParam (p, "spacingMode", 2); // Bounce
+        EXPECT_TRUE (p.getTapEffectiveDelayMs (1) > p.getTapEffectiveDelayMs (0));
+
+        setChoiceParam (p, "spacingMode", 3); // Euclid
+        EXPECT_TRUE (p.getTapEffectiveDelayMs (5) > p.getTapEffectiveDelayMs (0));
+
+        setFloatParam (p, "drag", 1.0f); // Full cluster: compresses all taps into ~5-40 ms
+        EXPECT_TRUE (p.getTapEffectiveDelayMs (0) >= 4.5f && p.getTapEffectiveDelayMs (5) <= 42.0f);
+        setFloatParam (p, "drag", 0.0f);
+
+        setFloatParam (p, "taper", -1.0f); // Natural decay
+        EXPECT_TRUE (p.getTapTaperedGain (0) > p.getTapTaperedGain (5));
+        setFloatParam (p, "taper", 1.0f); // Reverse swell
+        EXPECT_TRUE (p.getTapTaperedGain (5) > p.getTapTaperedGain (0));
+
+        // Delay Off mode sets effective delay to 0.0 ms
+        setBoolParam (p, "delayOff", true);
+        EXPECT_NEAR (p.getTapEffectiveDelayMs (0), 0.0f, 1e-4);
+        EXPECT_NEAR (p.getTapEffectiveDelayMs (5), 0.0f, 1e-4);
+    }
+
+    // 3. Pillar 2 & Pillar 3: Preamp drive, 12-Bit DAC, 4X Clock, Per-Tap Reverse, +12 Pitch, 24LP Resonance, Dispersion, Attack
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (48000.0, 128);
+        p.setActiveTapCount (2);
+        setFloatParam (p, "timeMs", 20.0f);
+        setFloatParam (p, "mix", 1.0f);
+        setBoolParam (p, "killDry", true);
+        setChoiceParam (p, "preampModel", 1); // EP-3
+        setFloatParam (p, "preampDrive", 0.75f);
+        setChoiceParam (p, "dacModel", 3);    // 12-Bit
+        setChoiceParam (p, "clockMult", 2);   // 4X
+
+        setBoolParam (p, "tap0reverse", true);
+        setChoiceParam (p, "tap0pitch", 6);   // +12 semitones
+        setChoiceParam (p, "tap0fltMode", 1); // 24LP
+        setFloatParam (p, "tap0hiCut", 1800.0f);
+        setFloatParam (p, "tap0res", 0.88f);
+        setFloatParam (p, "tap0disp", 0.7f);
+        setFloatParam (p, "tap0attack", 0.5f);
+        EXPECT_TRUE (p.hasActiveTapBucketBEffects (0));
+        EXPECT_TRUE (! p.hasActiveTapBucketBEffects (1));
+
+        juce::MidiBuffer midi;
+        float peakOut = 0.0f;
+        for (int b = 0; b < 24; ++b)
+        {
+            juce::AudioBuffer<float> sig (2, 128);
+            for (int s = 0; s < 128; ++s)
+            {
+                const float v = (b < 8) ? (0.5f * std::sin (0.12f * static_cast<float> (b * 128 + s))) : 0.0f;
+                sig.setSample (0, s, v);
+                sig.setSample (1, s, v);
+            }
+            p.processBlock (sig, midi);
+            for (int s = 0; s < 128; ++s)
+            {
+                const float outL = sig.getSample (0, s);
+                const float outR = sig.getSample (1, s);
+                EXPECT_TRUE (std::isfinite (outL) && std::isfinite (outR));
+                peakOut = juce::jmax (peakOut, std::abs (outL));
+            }
+        }
+        EXPECT_TRUE (peakOut > 0.01f && peakOut <= 1.05f);
+    }
+
+    // 4. Pillar 4: Freeze buffer sustain + TC 2290 Dynamic Ducking
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (48000.0, 128);
+        p.setActiveTapCount (2);
+        setFloatParam (p, "timeMs", 15.0f);
+        setFloatParam (p, "feedback", 0.0f); // Even with 0% feedback, Freeze holds the buffer indefinitely!
+        setFloatParam (p, "mix", 1.0f);
+        setBoolParam (p, "killDry", true);
+
+        juce::MidiBuffer midi;
+        for (int b = 0; b < 12; ++b)
+        {
+            juce::AudioBuffer<float> sig (2, 128);
+            for (int s = 0; s < 128; ++s)
+            {
+                const float v = 0.6f * std::sin (0.15f * static_cast<float> (b * 128 + s));
+                sig.setSample (0, s, v);
+                sig.setSample (1, s, v);
+            }
+            p.processBlock (sig, midi);
+        }
+
+        setBoolParam (p, "freeze", true);
+        float frozenTailPeak = 0.0f;
+        for (int b = 0; b < 40; ++b)
+        {
+            juce::AudioBuffer<float> silence (2, 128);
+            silence.clear();
+            p.processBlock (silence, midi);
+            if (b >= 30)
+            {
+                for (int s = 0; s < 128; ++s)
+                    frozenTailPeak = juce::jmax (frozenTailPeak, std::abs (silence.getSample (0, s)));
+            }
+        }
+        EXPECT_TRUE (frozenTailPeak > 0.05f);
+
+        // Dynamic ducking attenuates wet signal while hot dry input is present
+        float hotDuckPeak = 0.0f;
+        setFloatParam (p, "duck", 1.0f);
+        for (int b = 0; b < 10; ++b)
+        {
+            juce::AudioBuffer<float> hotDry (2, 128);
+            for (int s = 0; s < 128; ++s)
+            {
+                hotDry.setSample (0, s, 0.9f);
+                hotDry.setSample (1, s, 0.9f);
+            }
+            p.processBlock (hotDry, midi);
+            if (b == 9)
+            {
+                for (int s = 0; s < 128; ++s)
+                    hotDuckPeak = juce::jmax (hotDuckPeak, std::abs (hotDry.getSample (0, s)));
+            }
+        }
+        EXPECT_TRUE (hotDuckPeak < frozenTailPeak * 0.65f);
+    }
+}
+
+void testVoiceDrawerAndPerTapFxUi()
+{
+    MegaDelayProcessor proc;
+    MegaDelayEditor ed (proc);
+
+    // 1. Verify "FB Last" button is next to "Trails" and toggles to "FB All"
+    juce::TextButton* trailsComp = nullptr;
+    juce::TextButton* fbSrcComp = nullptr;
+    juce::TextButton* voiceBtnComp = nullptr;
+    for (int i = 0; i < ed.getNumChildComponents(); ++i)
+    {
+        if (auto* b = dynamic_cast<juce::TextButton*> (ed.getChildComponent (i)))
+        {
+            if (b->getButtonText() == "Trails")
+                trailsComp = b;
+            else if (b->getButtonText() == "FB Last" || b->getButtonText() == "FB All")
+                fbSrcComp = b;
+            else if (b->getButtonText() == "Voice")
+                voiceBtnComp = b;
+        }
+    }
+    EXPECT_TRUE (trailsComp != nullptr && fbSrcComp != nullptr && voiceBtnComp != nullptr);
+    if (trailsComp != nullptr && fbSrcComp != nullptr)
+    {
+        EXPECT_TRUE (fbSrcComp->getX() > trailsComp->getRight());
+        EXPECT_TRUE (fbSrcComp->getX() - trailsComp->getRight() <= 10);
+        EXPECT_TRUE (! proc.isFeedbackAllTaps());
+        if (fbSrcComp->onClick)
+            fbSrcComp->onClick();
+        EXPECT_TRUE (proc.isFeedbackAllTaps());
+        EXPECT_TRUE (fbSrcComp->getButtonText() == "FB All");
+    }
+
+    // 2. Open Voice drawer and expand Tap 0 FX sub-row in Row mode -> verify zero overlaps & all control invariants
+    EXPECT_TRUE (! ed.isVoiceDrawerVisible());
+    if (voiceBtnComp != nullptr && voiceBtnComp->onClick)
+        voiceBtnComp->onClick();
+    EXPECT_TRUE (ed.isVoiceDrawerVisible());
+
+    for (int i = 0; i < ed.getNumChildComponents(); ++i)
+    {
+        if (auto* vp = dynamic_cast<juce::Viewport*> (ed.getChildComponent (i)))
+        {
+            if (auto* cont = vp->getViewedComponent())
+            {
+                if (cont->getNumChildComponents() > 0)
+                {
+                    auto* strip0 = cont->getChildComponent (0);
+                    for (int c = 0; c < strip0->getNumChildComponents(); ++c)
+                        if (auto* b = dynamic_cast<juce::TextButton*> (strip0->getChildComponent (c)))
+                            if (b->getButtonText() == "FX" && b->onClick)
+                                b->onClick();
+                }
+            }
+        }
+    }
+
+    ed.setSize (1064, ed.getHeight());
+    verifyTopBarNoOverlap (ed, 96);
+    juce::StringArray rowVoiceLabels, rowVoiceBtns;
+    collectLabelsAndCheckControlsRecursive (ed, true, rowVoiceLabels, rowVoiceBtns);
+    EXPECT_TRUE (rowVoiceLabels.contains ("GRID"));
+    EXPECT_TRUE (rowVoiceLabels.contains ("TAPER"));
+    EXPECT_TRUE (rowVoiceLabels.contains ("PRE"));
+    EXPECT_TRUE (rowVoiceLabels.contains ("DUCK"));
+    EXPECT_TRUE (rowVoiceLabels.contains ("MACRO"));
+    EXPECT_TRUE (rowVoiceLabels.contains ("PITCH"));
+    EXPECT_TRUE (rowVoiceLabels.contains ("RES"));
+    EXPECT_TRUE (rowVoiceBtns.contains ("Freeze"));
+    EXPECT_TRUE (rowVoiceBtns.contains ("Rubber"));
+    EXPECT_TRUE (rowVoiceBtns.contains ("REV"));
+
+    // Verify momentary press-and-hold "Rubber" switch sets & clears processor atomic on mouseDown / mouseUp
+    auto& desktop = juce::Desktop::getInstance();
+    auto src = desktop.getMainMouseSource();
+    const auto mods = juce::ModifierKeys::leftButtonModifier;
+    const auto now = juce::Time::getCurrentTime();
+    bool testedRubberHold = false;
+    for (int i = 0; i < ed.getNumChildComponents(); ++i)
+    {
+        auto* child = ed.getChildComponent (i);
+        for (int k = 0; k < child->getNumChildComponents(); ++k)
+        {
+            if (auto* b = dynamic_cast<juce::TextButton*> (child->getChildComponent (k)))
+            {
+                if (b->getButtonText() == "Rubber")
+                {
+                    auto* comp = static_cast<juce::Component*> (b);
+                    const auto pt = b->getLocalBounds().getCentre().toFloat();
+                    comp->mouseDown (juce::MouseEvent (src, pt, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, comp, comp, now, pt, now, 1, false));
+                    EXPECT_TRUE (proc.isMomentaryRubber());
+                    comp->mouseUp   (juce::MouseEvent (src, pt, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, comp, comp, now, pt, now, 1, false));
+                    EXPECT_TRUE (! proc.isMomentaryRubber());
+                    testedRubberHold = true;
+                }
+            }
+        }
+    }
+    EXPECT_TRUE (testedRubberHold);
+
+    // 3. Switch to narrow 2-tap Column mode (580 px) with Voice drawer & Tap 0 FX open -> verify compact layout invariants
+    proc.setActiveTapCount (2);
+    proc.setStackVerticalPref (false);
+    MegaDelayEditor edCol (proc);
+    edCol.toggleVoiceDrawer();
+    for (int i = 0; i < edCol.getNumChildComponents(); ++i)
+        if (auto* vp = dynamic_cast<juce::Viewport*> (edCol.getChildComponent (i)))
+            if (auto* cont = vp->getViewedComponent())
+                if (cont->getNumChildComponents() > 0)
+                    for (int c = 0; c < cont->getChildComponent (0)->getNumChildComponents(); ++c)
+                        if (auto* b = dynamic_cast<juce::TextButton*> (cont->getChildComponent (0)->getChildComponent (c)))
+                            if (b->getButtonText() == "FX" && b->onClick)
+                                b->onClick();
+
+    edCol.setSize (580, edCol.getHeight());
+    verifyTopBarNoOverlap (edCol, 120);
+    juce::StringArray colVoiceLabels, colVoiceBtns;
+    collectLabelsAndCheckControlsRecursive (edCol, false, colVoiceLabels, colVoiceBtns);
+    EXPECT_TRUE (colVoiceBtns.contains ("FB Comp"));
+    EXPECT_TRUE (colVoiceBtns.contains ("REV"));
+}
 } // namespace
 
 int main (int argc, char** argv)
@@ -893,6 +1220,8 @@ int main (int argc, char** argv)
     testNaNAndInfDoNotPoisonTapFilters();
     testTimelineDragThresholdAndGestures();
     testRoutingViewToggleSchematicCircularAndInteraction();
+    testFeedbackSourceAndBucketB();
+    testVoiceDrawerAndPerTapFxUi();
 
     if (argc >= 3 && juce::String (argv[1]) == "--snapshots")
     {
@@ -994,6 +1323,40 @@ int main (int argc, char** argv)
         circFile.deleteFile();
         if (auto s = circFile.createOutputStream())
             png.writeImageToStream (imgCirc, *s);
+
+        // Snapshot with Voice drawer open + Tap 1 FX expanded + FB All lit
+        MegaDelayProcessor pVoice;
+        pVoice.setActiveTapCount (6);
+        pVoice.setTapCustomName (0, "Shimmer");
+        pVoice.setTapCustomName (1, "Reverse 5th");
+        pVoice.setFeedbackAllTaps (true);
+        setChoiceParam (pVoice, "spacingMode", 1); // Golden
+        setFloatParam (pVoice, "taper", -0.35f);
+        setChoiceParam (pVoice, "preampModel", 1); // EP-3
+        setFloatParam (pVoice, "preampDrive", 0.45f);
+        setChoiceParam (pVoice, "dacModel", 1);    // Tape
+        setFloatParam (pVoice, "duck", 0.30f);
+        setBoolParam (pVoice, "fbComp", true);
+        setBoolParam (pVoice, "tap0reverse", true);
+        setChoiceParam (pVoice, "tap0pitch", 5);   // +7
+        setChoiceParam (pVoice, "tap0fltMode", 1); // 24LP
+        setFloatParam (pVoice, "tap0res", 0.42f);
+        setFloatParam (pVoice, "tap0disp", 0.55f);
+        MegaDelayEditor edVoice (pVoice);
+        edVoice.toggleVoiceDrawer();
+        for (int i = 0; i < edVoice.getNumChildComponents(); ++i)
+            if (auto* vp = dynamic_cast<juce::Viewport*> (edVoice.getChildComponent (i)))
+                if (auto* cont = vp->getViewedComponent())
+                    if (cont->getNumChildComponents() > 0)
+                        for (int c = 0; c < cont->getChildComponent (0)->getNumChildComponents(); ++c)
+                            if (auto* b = dynamic_cast<juce::TextButton*> (cont->getChildComponent (0)->getChildComponent (c)))
+                                if (b->getButtonText() == "FX" && b->onClick)
+                                    b->onClick();
+        auto imgVoice = edVoice.createComponentSnapshot (edVoice.getLocalBounds(), true, 2.0f);
+        const auto voiceFile = outDir.getChildFile ("editor_voice_fx.png");
+        voiceFile.deleteFile();
+        if (auto s = voiceFile.createOutputStream())
+            png.writeImageToStream (imgVoice, *s);
     }
 
     if (gFailures > 0)
