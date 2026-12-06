@@ -18,7 +18,7 @@ Stay tuned, nerds.
 
 ## Latest Release
 
-https://img.shields.io/github/v/release/cwmoriarty/megadelay
+<img src="https://img.shields.io/github/v/release/cwmoriarty/megadelay">
 
 <!-- RELEASE-START -->
 _No releases published yet._
