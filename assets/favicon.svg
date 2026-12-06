@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160">
+  <style>
+    rect.bg { fill: #fafaf7; stroke: #2d6a4f; }
+    g.mark { fill: #2d6a4f; }
+    @media (prefers-color-scheme: dark) {
+      rect.bg { fill: #111315; stroke: #74c69d; }
+      g.mark { fill: #74c69d; }
+    }
+  </style>
+  <rect class="bg" x="6" y="6" width="148" height="148" rx="26" stroke-width="6"/>
+  <g class="mark" transform="translate(18.5, 15.5)">
+    <rect x="0" y="0" width="10" height="129"/>
+    <rect x="0" y="119" width="123" height="10"/>
+    <rect x="113" y="0" width="10" height="129"/>
+    <rect x="0" y="0" width="31" height="10"/>
+    <rect x="19" y="0" width="12" height="65"/>
+    <rect x="39" y="0" width="84" height="10"/>
+    <path d="M 39,0 H 50 V 34 L 39,43 Z"/>
+    <path d="M 106.29,47 A 45.5,45.5 0 1 0 106.29,83 H 92.75 A 33.5,33.5 0 1 1 92.75,47 Z"/>
+  </g>
+</svg>

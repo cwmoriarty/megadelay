@@ -1,0 +1,772 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- MANDATORY: Declare support for both light and dark themes -->
+  <meta name="color-scheme" content="light dark">
+  <meta name="text-scale" content="scale">
+  <title>MegaDelay MD-1 — Multi-Tap Delay with Per-Tap VST3 &amp; AU Hosting</title>
+  <meta name="description" content="Multi-tap delay plugin (2–16 taps, 1–9000 ms) for macOS and Windows where each playhead hosts its own VST3 or AudioUnit effect.">
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+  <style>
+    @property --icon-start {
+      syntax: "*";
+      inherits: false;
+    }
+
+    @keyframes webkit-301609 {}
+
+    @supports ((-webkit-nbsp-mode: normal) or (-webkit-touch-callout: none) or (font: -apple-system-body)) and (content-visibility: auto) {
+      @property --icon-start {
+        syntax: "*";
+        inherits: true;
+      }
+
+      @layer webkit-301609-fix {
+        ::before, ::after {
+          animation: webkit-301609 0s;
+        }
+      }
+
+      @layer webkit-325900-fix {
+        @container style(--icon-start) {
+          * {
+            --icon-start: initial;
+          }
+        }
+      }
+    }
+
+    :root {
+      --bg-light: #fafaf7;
+      --bg-dark: #111315;
+      --surface-light: #ffffff;
+      --surface-dark: #181b1e;
+      --surface-subtle-light: #f2f2ed;
+      --surface-subtle-dark: #1f2327;
+      --text-light: #18181b;
+      --text-dark: #f1f3f5;
+      --muted-light: #52525b;
+      --muted-dark: #a1a1aa;
+      --border-light: #e4e4de;
+      --border-dark: #2a2e33;
+      --border-strong-light: #c8c8bf;
+      --border-strong-dark: #3f454d;
+
+      /* cwmoriarty ecosystem accent palette (milkweed.app green) */
+      --accent-light: #2d6a4f;
+      --accent-dark: #74c69d;
+      --accent-hover-light: #23533d;
+      --accent-hover-dark: #8fd4b2;
+      --accent-soft-light: rgba(45, 106, 79, 0.11);
+      --accent-soft-dark: rgba(116, 198, 157, 0.14);
+      --btn-fg-light: #ffffff;
+      --btn-fg-dark: #0c1f17;
+
+      --code-bg-light: #efefea;
+      --code-bg-dark: #23272c;
+      --logo-border-light: #18181b;
+      --logo-border-dark: #f1f3f5;
+
+      --libleft-fade-solid-light: rgba(250, 250, 247, 0.96);
+      --libleft-fade-mid-light: rgba(250, 250, 247, 0.72);
+      --libleft-fade-solid-dark: rgba(17, 19, 21, 0.96);
+      --libleft-fade-mid-dark: rgba(17, 19, 21, 0.72);
+
+      --scrollbar-track-light: #efefea;
+      --scrollbar-track-dark: #181b1e;
+      --scrollbar-thumb-light: #6b6b73;
+      --scrollbar-thumb-dark: #8a8f98;
+
+      --bg: var(--bg-light);
+      --surface: var(--surface-light);
+      --surface-subtle: var(--surface-subtle-light);
+      --text: var(--text-light);
+      --muted: var(--muted-light);
+      --border: var(--border-light);
+      --border-strong: var(--border-strong-light);
+      --accent: var(--accent-light);
+      --accent-hover: var(--accent-hover-light);
+      --accent-soft: var(--accent-soft-light);
+      --btn-fg: var(--btn-fg-light);
+      --code-bg: var(--code-bg-light);
+      --logo-border: var(--logo-border-light);
+      --libleft-fade-solid: var(--libleft-fade-solid-light);
+      --libleft-fade-mid: var(--libleft-fade-mid-light);
+      --scrollbar-track: var(--scrollbar-track-light);
+      --scrollbar-thumb: var(--scrollbar-thumb-light);
+
+      --icon-style-size: 1em;
+      --icon-style-spacing: 0.45em;
+      --icon-download: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3v12m0 0-4.5-4.5M12 15l4.5-4.5M4 19h16'/%3E%3C/svg%3E");
+
+      /* MANDATORY: Fallback for browsers without light-dark support */
+      @media (prefers-color-scheme: dark) {
+        --bg: var(--bg-dark);
+        --surface: var(--surface-dark);
+        --surface-subtle: var(--surface-subtle-dark);
+        --text: var(--text-dark);
+        --muted: var(--muted-dark);
+        --border: var(--border-dark);
+        --border-strong: var(--border-strong-dark);
+        --accent: var(--accent-dark);
+        --accent-hover: var(--accent-hover-dark);
+        --accent-soft: var(--accent-soft-dark);
+        --btn-fg: var(--btn-fg-dark);
+        --code-bg: var(--code-bg-dark);
+        --logo-border: var(--logo-border-dark);
+        --libleft-fade-solid: var(--libleft-fade-solid-dark);
+        --libleft-fade-mid: var(--libleft-fade-mid-dark);
+        --scrollbar-track: var(--scrollbar-track-dark);
+        --scrollbar-thumb: var(--scrollbar-thumb-dark);
+      }
+
+      @supports (color: light-dark(white, black)) {
+        --bg: light-dark(var(--bg-light), var(--bg-dark));
+        --surface: light-dark(var(--surface-light), var(--surface-dark));
+        --surface-subtle: light-dark(var(--surface-subtle-light), var(--surface-subtle-dark));
+        --text: light-dark(var(--text-light), var(--text-dark));
+        --muted: light-dark(var(--muted-light), var(--muted-dark));
+        --border: light-dark(var(--border-light), var(--border-dark));
+        --border-strong: light-dark(var(--border-strong-light), var(--border-strong-dark));
+        --accent: light-dark(var(--accent-light), var(--accent-dark));
+        --accent-hover: light-dark(var(--accent-hover-light), var(--accent-hover-dark));
+        --accent-soft: light-dark(var(--accent-soft-light), var(--accent-soft-dark));
+        --btn-fg: light-dark(var(--btn-fg-light), var(--btn-fg-dark));
+        --code-bg: light-dark(var(--code-bg-light), var(--code-bg-dark));
+        --logo-border: light-dark(var(--logo-border-light), var(--logo-border-dark));
+        --libleft-fade-solid: light-dark(var(--libleft-fade-solid-light), var(--libleft-fade-solid-dark));
+        --libleft-fade-mid: light-dark(var(--libleft-fade-mid-light), var(--libleft-fade-mid-dark));
+        --scrollbar-track: light-dark(var(--scrollbar-track-light), var(--scrollbar-track-dark));
+        --scrollbar-thumb: light-dark(var(--scrollbar-thumb-light), var(--scrollbar-thumb-dark));
+      }
+
+      /* MANDATORY: Apply color-scheme to :root for viewport-wide theming */
+      color-scheme: light dark;
+      accent-color: var(--accent);
+      scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+    }
+
+    @container style(--icon-start) {
+      ::before {
+        --icon-start: inherit;
+        content: "" / var(--icon-style-alt, "");
+        display: inline-block;
+        width: var(--icon-style-size, 1em);
+        height: var(--icon-style-size, 1em);
+        background-color: var(--icon-style-color, currentColor);
+        mask: var(--icon-start) no-repeat center / contain;
+        vertical-align: calc(0.5cap - var(--icon-style-size, 1em) / 2 + var(--icon-style-voffset, -0.02em));
+        flex: none;
+        pointer-events: none;
+        forced-color-adjust: none;
+      }
+
+      :where(:not(.icon, :empty))::before {
+        margin-inline-end: var(--icon-style-spacing, 0.4em);
+      }
+    }
+
+    @supports not (container-type: inline-size) {
+      .icon-start::before {
+        content: "";
+        display: inline-block;
+        width: 1em;
+        height: 1em;
+        margin-inline-end: 0.45em;
+        background-color: currentColor;
+        mask: var(--icon-download) no-repeat center / contain;
+        flex: none;
+      }
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      background-color: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .container {
+      max-width: 52rem;
+      margin: 0 auto;
+      padding: clamp(2rem, 1.5rem + 2.5vw, 3.75rem) 1.5rem 5rem;
+    }
+
+    a {
+      color: var(--accent);
+      text-decoration: underline;
+      text-underline-offset: 0.18em;
+    }
+
+    a:hover {
+      color: var(--accent-hover);
+    }
+
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.88em;
+      background: var(--code-bg);
+      padding: 0.15em 0.4em;
+      border-radius: 0.3rem;
+    }
+
+    /* Hero */
+    .hero {
+      text-align: center;
+      margin-bottom: 2.25rem;
+    }
+
+    .hero-art {
+      display: inline-block;
+      margin: 0 0 1rem;
+      font-size: 1rem;
+    }
+
+    .hero-art img {
+      width: min(26rem, 84vw);
+      height: auto;
+      aspect-ratio: 1264 / 848;
+      display: block;
+      border-radius: 0.55rem;
+      border: 3px solid var(--logo-border);
+    }
+
+    .tagline {
+      max-width: 40rem;
+      margin: 0.35rem auto 1.5rem;
+      font-size: clamp(1.05rem, 0.98rem + 0.35vw, 1.22rem);
+      color: var(--text);
+      text-wrap: balance;
+    }
+
+    .meta-pills {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 0.45rem;
+      margin: 0 auto 1.5rem;
+    }
+
+    .meta-pill {
+      font-size: 0.78rem;
+      font-weight: 600;
+      padding: 0.2rem 0.6rem;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid var(--border);
+    }
+
+    /* Primary detected-OS CTA + alternate platform links */
+    .install-box {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: center;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 0.75rem;
+      padding: 0.85rem 1.15rem 0.75rem;
+      max-width: 100%;
+      margin: 0 auto 0.5rem;
+    }
+
+    .primary-cta {
+      --icon-start: var(--icon-download);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--accent);
+      color: var(--btn-fg);
+      text-decoration: none;
+      font-weight: 600;
+      font-size: 1rem;
+      padding: 0.65rem 1.35rem;
+      border-radius: 0.5rem;
+      transition: background-color 0.15s ease;
+    }
+
+    .primary-cta:hover {
+      background: var(--accent-hover);
+      color: var(--btn-fg);
+    }
+
+    .other-platforms {
+      width: 100%;
+      margin-top: 0.7rem;
+      padding-top: 0.6rem;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 0.4rem 0.95rem;
+      font-size: 0.86rem;
+      color: var(--muted);
+    }
+
+    .other-platforms a {
+      font-weight: 500;
+    }
+
+    .other-platforms a[hidden] {
+      display: none;
+    }
+
+    /* Hardware UI screenshots */
+    .demo-frame {
+      margin: 0 0 2.5rem;
+      border-radius: 0.75rem;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: #111315;
+    }
+
+    .demo-frame img {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+
+    .demo-frame img.shot-main {
+      aspect-ratio: 2480 / 1320;
+    }
+
+    .demo-frame img.shot-routing {
+      aspect-ratio: 2480 / 1296;
+    }
+
+    .demo-frame figcaption {
+      padding: 0.6rem 0.95rem;
+      font-size: 0.84rem;
+      color: var(--muted);
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+    }
+
+    /* Content sections */
+    section {
+      margin-bottom: 2.5rem;
+      padding-top: 0.25rem;
+    }
+
+    hr.divider {
+      border: 0;
+      border-top: 1px solid var(--border);
+      margin: 2.25rem 0;
+    }
+
+    h2 {
+      font-size: clamp(1.25rem, 1.15rem + 0.4vw, 1.48rem);
+      font-weight: 650;
+      letter-spacing: -0.015em;
+      margin: 0 0 0.9rem;
+    }
+
+    h3 {
+      font-size: clamp(1rem, 0.96rem + 0.2vw, 1.08rem);
+      font-weight: 600;
+      margin: 1.35rem 0 0.55rem;
+    }
+
+    ul, ol {
+      padding-left: 1.35rem;
+      margin: 0.5rem 0 1rem;
+    }
+
+    li {
+      margin-bottom: 0.55rem;
+    }
+
+    /* Preset list grid */
+    .preset-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 14.5rem), 1fr));
+      gap: 0.65rem;
+      margin: 0.75rem 0 0.5rem;
+      list-style: none;
+      padding: 0;
+    }
+
+    .preset-grid li {
+      margin: 0;
+      padding: 0.65rem 0.8rem;
+      border-radius: 0.55rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-size: 0.88rem;
+    }
+
+    .preset-grid strong {
+      display: block;
+      color: var(--text);
+      margin-bottom: 0.15rem;
+    }
+
+    .preset-grid span {
+      color: var(--muted);
+      font-size: 0.83rem;
+    }
+
+    /* Platform install cards with @container query */
+    .platform-section {
+      container-type: inline-size;
+    }
+
+    .browser-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 0.9rem;
+      margin: 0.75rem 0 1.25rem;
+    }
+
+    @container (min-width: 34rem) {
+      .browser-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    .browser-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 0.7rem;
+      padding: 1rem 1.1rem;
+    }
+
+    .browser-card.highlighted {
+      border-color: var(--accent);
+    }
+
+    .browser-card h4 {
+      margin: 0 0 0.45rem;
+      font-size: 0.98rem;
+      font-weight: 620;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+
+    .badge-you {
+      font-size: 0.72rem;
+      font-weight: 600;
+      padding: 0.12rem 0.5rem;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .browser-card p {
+      margin: 0 0 0.6rem;
+      font-size: 0.88rem;
+      color: var(--muted);
+    }
+
+    .browser-card ol {
+      font-size: 0.86rem;
+      color: var(--muted);
+      padding-left: 1.15rem;
+      margin: 0.45rem 0 0;
+    }
+
+    .browser-card li {
+      margin-bottom: 0.35rem;
+    }
+
+    footer {
+      margin-top: 3rem;
+      padding-top: 1.5rem;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 0.75rem 1.5rem;
+      font-size: 0.88rem;
+      color: var(--muted);
+    }
+
+    footer nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 1.1rem;
+    }
+
+    /* libleft signature */
+    .libleft {
+      position: fixed;
+      left: 10px;
+      bottom: 10px;
+      z-index: 50;
+      display: inline-flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 6px;
+      padding: 2px 4px;
+      line-height: 1.2;
+      color: var(--text);
+      isolation: isolate;
+    }
+
+    .libleft-brand,
+    .libleft-updated {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      text-shadow:
+        0 0 2px var(--libleft-fade-solid),
+        0 0 5px var(--libleft-fade-solid),
+        0 0 8px var(--libleft-fade-mid);
+    }
+
+    .libleft-brand::before,
+    .libleft-updated::before {
+      content: "";
+      position: absolute;
+      inset: -2px -5px;
+      z-index: -1;
+      pointer-events: none;
+      border-radius: 6px;
+      background: radial-gradient(
+        ellipse at center,
+        var(--libleft-fade-solid) 35%,
+        var(--libleft-fade-mid) 72%,
+        transparent 100%
+      );
+    }
+
+    .libleft-brand {
+      font-size: large;
+    }
+
+    .libleft-brand a {
+      color: var(--text);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+      text-decoration-color: var(--border-strong);
+    }
+
+    .libleft-brand a:hover {
+      color: var(--accent);
+      text-decoration-color: var(--accent);
+    }
+
+    .libleft-updated {
+      inline-size: 100%;
+      justify-content: space-between;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.68rem;
+      color: var(--muted);
+      text-decoration: none;
+    }
+
+    .libleft-updated .tabular {
+      font-variant-numeric: tabular-nums;
+    }
+
+    .libleft-updated:hover {
+      color: var(--accent);
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+
+    @media print {
+      .libleft {
+        display: none !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <header class="hero">
+      <h1 class="hero-art">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="assets/megadelay-dark.svg">
+          <source media="(prefers-color-scheme: light)" srcset="assets/megadelay-light.svg">
+          <img src="assets/megadelay-light.svg" alt="CWMFX MD-1 Mega Delay" width="1264" height="848" fetchpriority="high">
+        </picture>
+      </h1>
+
+      <p class="tagline">
+        Multi-tap delay (<code>2–16</code> taps, <code>1–9000 ms</code>) where each playhead hosts its own <strong>VST3</strong> or <strong>AudioUnit</strong> effect.
+      </p>
+
+      <div class="meta-pills" aria-label="Supported formats">
+        <span class="meta-pill">VST3</span>
+        <span class="meta-pill">AudioUnit (AU)</span>
+        <span class="meta-pill">Standalone</span>
+        <span class="meta-pill">macOS Signed &amp; Notarized</span>
+        <span class="meta-pill">Windows x64</span>
+      </div>
+
+      <div class="install-box">
+        <a id="primary-install-btn"
+           class="primary-cta icon-start"
+           href="https://github.com/cwmoriarty/megadelay/releases/latest/download/MegaDelay-macOS-arm64.zip">
+          <span id="primary-install-label">Download for macOS (v1.5.0)</span>
+        </a>
+        <div class="other-platforms" aria-label="Downloads and release links">
+          <a id="link-macos" href="https://github.com/cwmoriarty/megadelay/releases/latest/download/MegaDelay-macOS-arm64.zip" hidden>macOS (Apple Silicon)</a>
+          <a id="link-windows" href="https://github.com/cwmoriarty/megadelay/releases/latest/download/MegaDelay-Windows-x64.zip">Windows (x64)</a>
+          <a href="https://github.com/cwmoriarty/megadelay/releases/latest">Release Notes</a>
+          <a href="https://github.com/cwmoriarty/megadelay">GitHub</a>
+        </div>
+      </div>
+    </header>
+
+    <figure class="demo-frame">
+      <img class="shot-main"
+           src="assets/editor-voice.png"
+           alt="MegaDelay MD-1 main rack view with Voice drawer open, VFD tap timeline with live VU meters, and per-tap FX and DSP voicing controls"
+           width="2480"
+           height="1320">
+      <figcaption>Main rack view with the <strong>Voice</strong> drawer open, per-tap output VU meters, and per-tap <strong>FX / DSP</strong> voicing controls.</figcaption>
+    </figure>
+
+    <section aria-labelledby="features-heading">
+      <h2 id="features-heading">Features</h2>
+      <ul>
+        <li><strong>Per-Tap VST3 &amp; AU Hosting</strong>: Load a third-party plugin on any of the <code>2–16</code> delay playheads, with automatic plugin latency compensation, live CPU and RAM readouts (<code>0%</code> / <code>0MB</code>), and silent auto-sleep (<code>zZz</code>).</li>
+        <li><strong>Fluid &amp; Quantized Tap Timing</strong>: Set base delay from <code>1 ms</code> to <code>9000 ms</code>. Drag taps smoothly across the timeline (hold <code>Shift</code> to snap to musical subdivisions), or select <strong>Golden Ratio</strong>, <strong>Bouncing Ball</strong>, or <strong>Euclidean</strong> spacing with level taper and drag clustering.</li>
+        <li><strong>Parallel, Serial &amp; Feedback Routing</strong>: Feed each tap from the input in parallel or chain taps in series. Switch between <strong>FB Last</strong> (single-head repeats) and <strong>FB All</strong> (full multi-tap recirculation).</li>
+        <li><strong>Analog &amp; Early Digital Voicing</strong>: Shape repeats with <strong>EP-3</strong>, <strong>DMM</strong>, <strong>Tube</strong>, and <strong>Tape</strong> preamps; <strong>Tape</strong>, <strong>BBD</strong>, <strong>12-Bit</strong>, <strong>16-Bit</strong>, and <strong>ADM</strong> clock models; dynamic ducking, feedback compression, buffer freeze, and momentary <strong>Rubber</strong>, <strong>Brake</strong>, and <strong>Warp</strong> switches.</li>
+        <li><strong>Per-Tap Playhead Controls</strong>: Every strip provides <code>LPF</code>, <code>HPF</code>, <code>PAN</code>, <code>DB</code> level, polarity invert (<code>Ø</code>), mute, solo, reverse playhead, semitone pitch shift (<code>-12</code> to <code>+12</code>), resonant <code>24 dB</code> filters, all-pass dispersion, and attack swell.</li>
+        <li><strong>Row, Column &amp; Routing Views</strong>: Work in horizontal strips or vertical console columns with rotary EQ/pan knobs, or click the <strong>Mega Delay MD-1</strong> badge to inspect the signal schematic and circular tape-loop diagram.</li>
+      </ul>
+    </section>
+
+    <figure class="demo-frame">
+      <img class="shot-routing"
+           src="assets/routing-circular.png"
+           alt="MegaDelay MD-1 circular tape-loop view showing 8 playheads, millisecond intervals, feedback path, and per-tap CPU and RAM usage"
+           width="2480"
+           height="1296"
+           loading="lazy">
+      <figcaption>Circular tape-loop routing view showing active playheads, millisecond spans between heads, and per-head resource usage.</figcaption>
+    </figure>
+
+    <hr class="divider">
+
+    <section aria-labelledby="presets-heading">
+      <h2 id="presets-heading">Built-In Presets</h2>
+      <p>Available from the top-bar <strong>Preset</strong> menu and your DAW's native preset selector:</p>
+      <ul class="preset-grid">
+        <li><strong>1. Clean 8-Tap</strong><span>Balanced 8-tap rhythmic spread</span></li>
+        <li><strong>2. Tape Slap &amp; Echo</strong><span>3-head EP-3 preamp &amp; warm tape roll-off</span></li>
+        <li><strong>3. Echorec 4-Head</strong><span>Tube drive, 4-head drum spacing &amp; FB All</span></li>
+        <li><strong>4. Golden Wash</strong><span>Non-periodic Golden Ratio pad with dispersion</span></li>
+        <li><strong>5. Bouncing Ball</strong><span>Accelerating BBD stereo bounce</span></li>
+        <li><strong>6. 12-Bit Rack</strong><span>Euclidean 6-tap early digital rack delay</span></li>
+        <li><strong>7. Reverse Shimmer</strong><span>Reverse playheads with +7 and +12 pitch shift</span></li>
+        <li><strong>8. Ducked Lead</strong><span>EP-3 / BBD solo delay with dynamic ducking</span></li>
+        <li><strong>9. Resonant Cluster</strong><span>Dragged 8-tap 24 dB bandpass cluster</span></li>
+        <li><strong>10. 4-Slot FX Rack</strong><span>Zero-delay parallel mixer for 4 hosted plugins</span></li>
+      </ul>
+    </section>
+
+    <hr class="divider">
+
+    <section class="platform-section" aria-labelledby="quickstart-heading">
+      <h2 id="quickstart-heading">Quick Start</h2>
+
+      <h3>1: Install MegaDelay MD-1</h3>
+      <div class="browser-grid">
+        <div id="install-macos" class="browser-card highlighted">
+          <h4>
+            <span>macOS (Apple Silicon)</span>
+            <span id="badge-macos" class="badge-you">Your OS</span>
+          </h4>
+          <p>Developer ID signed &amp; Apple-notarized (<code>VST3</code>, <code>AU</code>, <code>Standalone</code>):</p>
+          <ol>
+            <li>Download <a href="https://github.com/cwmoriarty/megadelay/releases/latest/download/MegaDelay-macOS-arm64.zip"><code>MegaDelay-macOS-arm64.zip</code></a> and unzip it.</li>
+            <li>Copy <code>VST3/MegaDelay MD-1.vst3</code> to <code>~/Library/Audio/Plug-Ins/VST3/</code> and <code>AU/MegaDelay MD-1.component</code> to <code>~/Library/Audio/Plug-Ins/Components/</code>.</li>
+            <li>Move <code>Standalone/MegaDelay MD-1.app</code> to <code>/Applications</code>, or rescan plugins in Logic Pro, Ableton Live, or Reaper.</li>
+          </ol>
+        </div>
+
+        <div id="install-windows" class="browser-card">
+          <h4>
+            <span>Windows (x64)</span>
+            <span id="badge-windows" class="badge-you" hidden>Your OS</span>
+          </h4>
+          <p>64-bit Windows archive (<code>VST3</code> &amp; <code>Standalone</code>):</p>
+          <ol>
+            <li>Download <a href="https://github.com/cwmoriarty/megadelay/releases/latest/download/MegaDelay-Windows-x64.zip"><code>MegaDelay-Windows-x64.zip</code></a> and extract it.</li>
+            <li>Copy <code>VST3\MegaDelay MD-1.vst3</code> to <code>C:\Program Files\Common Files\VST3\</code>.</li>
+            <li>Rescan VST3 plugins in your DAW, or run <code>Standalone\MegaDelay MD-1.exe</code> directly.</li>
+          </ol>
+        </div>
+      </div>
+
+      <h3>2: Scan &amp; Host Plugins on Any Tap</h3>
+      <ol>
+        <li>Open <strong>MegaDelay MD-1</strong> in your DAW or launch the Standalone app.</li>
+        <li>Click <strong>Plugins</strong> in the top bar once to scan your installed VST3 and AudioUnit effects (MegaDelay also scans standard folders automatically on first launch).</li>
+        <li>Click any tap number badge (<code>01</code>–<code>16</code>) or double-click an empty strip to load a plugin onto that tap. Click <strong>FX</strong> on a strip to open its hosted GUI, bypass it, or expand per-tap pitch, reverse, and filter voicing.</li>
+      </ol>
+    </section>
+
+    <footer>
+      <span>MegaDelay MD-1 &mdash; Open-source multi-tap plugin host delay</span>
+      <nav aria-label="Footer links">
+        <a href="https://github.com/cwmoriarty/megadelay/releases">Releases</a>
+        <a href="https://github.com/cwmoriarty/megadelay/issues">Issues</a>
+        <a href="https://github.com/cwmoriarty/megadelay">GitHub</a>
+      </nav>
+    </footer>
+  </main>
+
+  <div class="libleft">
+    <div class="libleft-brand">👨‍💻 <a href="https://cwmoriarty.com">cwmoriarty.com</a></div>
+    <a class="libleft-updated" href="https://github.com/cwmoriarty/megadelay/commit/3b117bc2e6288cbe0b8219b65ba352a8f003d60e" target="_blank" rel="noopener noreferrer"><span>Updated</span><span class="tabular">2026-12-06 01:26</span></a>
+  </div>
+
+  <script>
+    (function detectPlatformAndConfigureDownload() {
+      const ua = navigator.userAgent || "";
+      const platform = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
+      const isWindows = /Win/i.test(platform) || /Windows/i.test(ua);
+
+      const macUrl = "https://github.com/cwmoriarty/megadelay/releases/latest/download/MegaDelay-macOS-arm64.zip";
+      const winUrl = "https://github.com/cwmoriarty/megadelay/releases/latest/download/MegaDelay-Windows-x64.zip";
+
+      const btn = document.getElementById("primary-install-btn");
+      const label = document.getElementById("primary-install-label");
+      const cardMac = document.getElementById("install-macos");
+      const cardWin = document.getElementById("install-windows");
+      const badgeMac = document.getElementById("badge-macos");
+      const badgeWin = document.getElementById("badge-windows");
+      const linkMac = document.getElementById("link-macos");
+      const linkWin = document.getElementById("link-windows");
+
+      if (isWindows) {
+        btn.href = winUrl;
+        label.textContent = "Download for Windows (v1.5.0)";
+        cardWin?.classList.add("highlighted");
+        cardMac?.classList.remove("highlighted");
+        badgeWin?.removeAttribute("hidden");
+        badgeMac?.setAttribute("hidden", "");
+        linkWin?.setAttribute("hidden", "");
+        linkMac?.removeAttribute("hidden");
+      } else {
+        btn.href = macUrl;
+        label.textContent = "Download for macOS (v1.5.0)";
+        cardMac?.classList.add("highlighted");
+        cardWin?.classList.remove("highlighted");
+        badgeMac?.removeAttribute("hidden");
+        badgeWin?.setAttribute("hidden", "");
+        linkMac?.setAttribute("hidden", "");
+        linkWin?.removeAttribute("hidden");
+      }
+    })();
+  </script>
+</body>
+</html>
