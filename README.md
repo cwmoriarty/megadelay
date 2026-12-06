@@ -7,4 +7,7 @@
 
 Multitap delay where each delay head gets it's own VST/AU effect loop. 
 
-75% clunker engineered, 25% @cwmoriarty.
+I will continue folding in features from vintage rack units, boutique pedals, etc until this thing becomes a monster. Stay tuned, nerds.
+
+> [!NOTE]
+> 75% clunker engineered, 25% @cwmoriarty.
