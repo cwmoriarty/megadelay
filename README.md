@@ -5,9 +5,11 @@
 
 # Mega Delay
 
-Multitap delay where each delay head gets it's own VST/AU effect loop. 
+Multitap delay where each playhead gets it's own VST/AU effect. Like a Rubberneck on steroids. 
 
-I will continue folding in features from vintage rack units, boutique pedals, etc until this thing becomes a monster. Stay tuned, nerds.
+I will continue folding in features from vintage rack units, boutique pedals, etc until this thing becomes its own unique monster. 
+
+Stay tuned, nerds.
 
 > [!NOTE]
 > 75% clunker engineered, 25% @cwmoriarty.
