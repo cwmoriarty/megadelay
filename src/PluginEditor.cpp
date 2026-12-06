@@ -1124,6 +1124,80 @@ MegaDelayEditor::BucketBDrawer::BucketBDrawer (MegaDelayEditor& ownerEditor, Meg
     stereoWidthAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "stereoWidth", widthSlider);
     configureWidthPercentSliderFormatting (widthSlider);
     widthSlider.updateText();
+
+    configureActionButton (shapeBtn);
+    shapeBtn.getProperties().set ("chickletHasLed", true);
+    shapeBtn.getProperties().set ("chickletLedColour", static_cast<int> (kAccentGreen));
+    shapeBtn.getProperties().set ("chickletLedOn", false);
+    shapeBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (kTextSecond));
+    shapeBtn.setTooltip ("Groove and tap shaping");
+    shapeBtn.onClick = [this] { showTapShapeCallout(); };
+    addAndMakeVisible (shapeBtn);
+
+    configureActionButton (loopBtn);
+    loopBtn.getProperties().set ("chickletHasLed", true);
+    loopBtn.getProperties().set ("chickletLedColour", static_cast<int> (kSoloAmber));
+    loopBtn.getProperties().set ("chickletLedOn", false);
+    loopBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (kTextSecond));
+    loopBtn.setTooltip ("Looper mode and speed");
+    loopBtn.onClick = [this] { showLooperCallout(); };
+    addAndMakeVisible (loopBtn);
+
+    configureSmallLabel (eraLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
+    addAndMakeVisible (eraLabel);
+    configureVfdComboBox (eraBox, { "Present", "Past", "Future" }, "Converter era voicing");
+    addAndMakeVisible (eraBox);
+    eraModeAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, "eraMode", eraBox);
+
+    configureSmallLabel (densityLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
+    addAndMakeVisible (densityLabel);
+    configureLinearSlider (densitySlider, juce::Slider::LinearHorizontal, 44, 18);
+    densitySlider.setTooltip ("EchoVerb tap diffusion");
+    addAndMakeVisible (densitySlider);
+    echoDensityAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "echoDensity", densitySlider);
+    configurePercentSliderFormatting (densitySlider);
+    densitySlider.updateText();
+
+    configureSmallLabel (morphLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
+    addAndMakeVisible (morphLabel);
+
+    configureActionButton (snapABtn);
+    snapABtn.getProperties().set ("chickletHasLed", true);
+    snapABtn.getProperties().set ("chickletLedColour", static_cast<int> (kAccentGreen));
+    snapABtn.getProperties().set ("chickletLedOn", false);
+    snapABtn.setColour (juce::TextButton::textColourOffId, juce::Colour (kTextSecond));
+    snapABtn.setTooltip ("Capture snapshot A");
+    snapABtn.onClick = [this]
+    {
+        proc.captureMorphSnapshot (0);
+        refreshMacroMapState();
+    };
+    addAndMakeVisible (snapABtn);
+
+    configureLinearSlider (abMorphSlider, juce::Slider::LinearHorizontal, 44, 18);
+    abMorphSlider.setTooltip ("Morph between snapshots");
+    addAndMakeVisible (abMorphSlider);
+    abMorphAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "abMorph", abMorphSlider);
+    configurePercentSliderFormatting (abMorphSlider);
+    abMorphSlider.updateText();
+    abMorphSlider.onValueChange = [this]
+    {
+        if (proc.hasMorphSnapshot (0) && proc.hasMorphSnapshot (1))
+            proc.applyMorphPosition (static_cast<float> (abMorphSlider.getValue()));
+    };
+
+    configureActionButton (snapBBtn);
+    snapBBtn.getProperties().set ("chickletHasLed", true);
+    snapBBtn.getProperties().set ("chickletLedColour", static_cast<int> (kAccentGreen));
+    snapBBtn.getProperties().set ("chickletLedOn", false);
+    snapBBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (kTextSecond));
+    snapBBtn.setTooltip ("Capture snapshot B");
+    snapBBtn.onClick = [this]
+    {
+        proc.captureMorphSnapshot (1);
+        refreshMacroMapState();
+    };
+    addAndMakeVisible (snapBBtn);
 }
 
 MegaDelayEditor::BucketBDrawer::~BucketBDrawer()
@@ -1143,6 +1217,15 @@ void MegaDelayEditor::BucketBDrawer::releaseMomentarySwitches()
 
 void MegaDelayEditor::BucketBDrawer::refreshMacroMapState()
 {
+    auto syncLed = [] (juce::TextButton& btn, bool on)
+    {
+        if (static_cast<bool> (btn.getProperties()["chickletLedOn"]) != on)
+        {
+            btn.getProperties().set ("chickletLedOn", on);
+            btn.repaint();
+        }
+    };
+
     bool anyCustom = false;
     const int active = proc.getActiveTapCount();
     for (int i = 0; i < active; ++i)
@@ -1156,11 +1239,11 @@ void MegaDelayEditor::BucketBDrawer::refreshMacroMapState()
         }
     }
 
-    if (static_cast<bool> (macroMapBtn.getProperties()["chickletLedOn"]) != anyCustom)
-    {
-        macroMapBtn.getProperties().set ("chickletLedOn", anyCustom);
-        macroMapBtn.repaint();
-    }
+    syncLed (macroMapBtn, anyCustom);
+    syncLed (shapeBtn, proc.hasActiveTapShapeSettings());
+    syncLed (loopBtn, proc.hasActiveLooperSettings());
+    syncLed (snapABtn, proc.hasMorphSnapshot (0));
+    syncLed (snapBBtn, proc.hasMorphSnapshot (1));
 }
 
 void MegaDelayEditor::BucketBDrawer::paint (juce::Graphics& g)
@@ -1177,12 +1260,15 @@ void MegaDelayEditor::BucketBDrawer::paint (juce::Graphics& g)
     g.setColour (juce::Colour (kBorderHair));
     g.drawRoundedRectangle (face.reduced (0.5f), 1.5f, 1.0f);
 
-    if (numRows == 3)
+    if (numRows == 4)
     {
-        const float y1 = bounds.getHeight() / 3.0f;
-        const float y2 = y1 * 2.0f;
+        const float step = bounds.getHeight() / 4.0f;
+        const float y1 = step;
+        const float y2 = step * 2.0f;
+        const float y3 = step * 3.0f;
         g.drawHorizontalLine (juce::roundToInt (y1), face.getX() + 8.0f, face.getRight() - 8.0f);
         g.drawHorizontalLine (juce::roundToInt (y2), face.getX() + 8.0f, face.getRight() - 8.0f);
+        g.drawHorizontalLine (juce::roundToInt (y3), face.getX() + 8.0f, face.getRight() - 8.0f);
 
         if (vertDividers[0] > 0.0f)
             g.drawVerticalLine (juce::roundToInt (vertDividers[0]), face.getY() + 5.0f, y1 - 3.0f);
@@ -1193,12 +1279,14 @@ void MegaDelayEditor::BucketBDrawer::paint (juce::Graphics& g)
         if (vertDividers[3] > 0.0f)
             g.drawVerticalLine (juce::roundToInt (vertDividers[3]), y1 + 3.0f, y2 - 3.0f);
         if (vertDividers[4] > 0.0f)
-            g.drawVerticalLine (juce::roundToInt (vertDividers[4]), y2 + 3.0f, face.getBottom() - 5.0f);
+            g.drawVerticalLine (juce::roundToInt (vertDividers[4]), y2 + 3.0f, y3 - 3.0f);
+        if (vertDividers[5] > 0.0f)
+            g.drawVerticalLine (juce::roundToInt (vertDividers[5]), y3 + 3.0f, face.getBottom() - 5.0f);
     }
     else
     {
-        const float step = bounds.getHeight() / 4.0f;
-        for (int i = 1; i < 4; ++i)
+        const float step = bounds.getHeight() / 5.0f;
+        for (int i = 1; i < 5; ++i)
             g.drawHorizontalLine (juce::roundToInt (step * static_cast<float> (i)), face.getX() + 8.0f, face.getRight() - 8.0f);
     }
 }
@@ -1213,22 +1301,27 @@ void MegaDelayEditor::BucketBDrawer::resized()
 
     if (getWidth() >= 900)
     {
-        numRows = 3;
+        numRows = 4;
         holdLabel.setVisible (true);
-        const int rowH = (r.getHeight() - 10) / 3;
+        morphLabel.setVisible (true);
+        const int rowH = (r.getHeight() - 12) / 4;
         auto row1 = r.removeFromTop (rowH);
-        r.removeFromTop (5);
+        r.removeFromTop (4);
         auto row2 = r.removeFromTop (rowH);
-        r.removeFromTop (5);
-        auto row3 = r;
+        r.removeFromTop (4);
+        auto row3 = r.removeFromTop (rowH);
+        r.removeFromTop (4);
+        auto row4 = r;
 
         auto place1 = [&] (juce::Rectangle<int> slot, int h = 24) { return slot.withSizeKeepingCentre (slot.getWidth(), juce::jmin (h, slot.getHeight())); };
 
-        constexpr int kFixedRow1 = 34 + 72 + 6 + 40 + 6 + 36 + 10 + 28 + 64 + 6 + 38 + 6 + 40 + 10 + 30 + 66 + 6 + 28 + 50;
-        const int s1W = juce::jmax (80, (row1.getWidth() - kFixedRow1) / 4);
+        constexpr int kFixedRow1 = 34 + 70 + 4 + 46 + 6 + 40 + 6 + 36 + 10 + 28 + 62 + 6 + 38 + 6 + 40 + 10 + 28 + 62 + 5 + 26 + 48;
+        const int s1W = juce::jmax (76, (row1.getWidth() - kFixedRow1) / 4);
 
         spacingLabel.setBounds (row1.removeFromLeft (34));
-        spacingBox.setBounds (place1 (row1.removeFromLeft (72)));
+        spacingBox.setBounds (place1 (row1.removeFromLeft (70)));
+        row1.removeFromLeft (4);
+        shapeBtn.setBounds (place1 (row1.removeFromLeft (46), 24));
         row1.removeFromLeft (6);
 
         taperLabel.setBounds (row1.removeFromLeft (40));
@@ -1240,7 +1333,7 @@ void MegaDelayEditor::BucketBDrawer::resized()
         vertDividers[0] = static_cast<float> (row1.removeFromLeft (10).getCentreX());
 
         preampLabel.setBounds (row1.removeFromLeft (28));
-        preampBox.setBounds (place1 (row1.removeFromLeft (64)));
+        preampBox.setBounds (place1 (row1.removeFromLeft (62)));
         row1.removeFromLeft (6);
 
         driveLabel.setBounds (row1.removeFromLeft (38));
@@ -1251,35 +1344,37 @@ void MegaDelayEditor::BucketBDrawer::resized()
         swellSlider.setBounds (row1.removeFromLeft (s1W));
         vertDividers[1] = static_cast<float> (row1.removeFromLeft (10).getCentreX());
 
-        dacLabel.setBounds (row1.removeFromLeft (30));
-        dacBox.setBounds (place1 (row1.removeFromLeft (66)));
-        row1.removeFromLeft (6);
+        dacLabel.setBounds (row1.removeFromLeft (28));
+        dacBox.setBounds (place1 (row1.removeFromLeft (62)));
+        row1.removeFromLeft (5);
 
-        clockLabel.setBounds (row1.removeFromLeft (28));
-        clockBox.setBounds (place1 (row1.removeFromLeft (juce::jmax (48, row1.getWidth()))));
+        clockLabel.setBounds (row1.removeFromLeft (26));
+        clockBox.setBounds (place1 (row1.removeFromLeft (juce::jmax (46, row1.getWidth()))));
 
-        constexpr int kFixedRow2 = 36 + 8 + 58 + 5 + 52 + 5 + 52 + 12 + 34 + 54 + 5 + 48 + 5 + 46 + 12 + 46 + 5 + 40;
+        constexpr int kFixedRow2 = 36 + 6 + 58 + 4 + 50 + 4 + 42 + 4 + 50 + 10 + 34 + 52 + 4 + 46 + 4 + 44 + 10 + 46 + 5 + 40;
         const int flexRow2 = juce::jmax (160, row2.getWidth() - kFixedRow2);
         const int duckW = flexRow2 / 2;
 
         duckLabel.setBounds (row2.removeFromLeft (36));
         duckSlider.setBounds (row2.removeFromLeft (duckW));
-        row2.removeFromLeft (8);
+        row2.removeFromLeft (6);
 
         fbCompBtn.setBounds (place1 (row2.removeFromLeft (58), 24));
-        row2.removeFromLeft (5);
-        freezeBtn.setBounds (place1 (row2.removeFromLeft (52), 24));
-        row2.removeFromLeft (5);
-        delayOffBtn.setBounds (place1 (row2.removeFromLeft (52), 24));
-        vertDividers[2] = static_cast<float> (row2.removeFromLeft (12).getCentreX());
+        row2.removeFromLeft (4);
+        freezeBtn.setBounds (place1 (row2.removeFromLeft (50), 24));
+        row2.removeFromLeft (4);
+        loopBtn.setBounds (place1 (row2.removeFromLeft (42), 24));
+        row2.removeFromLeft (4);
+        delayOffBtn.setBounds (place1 (row2.removeFromLeft (50), 24));
+        vertDividers[2] = static_cast<float> (row2.removeFromLeft (10).getCentreX());
 
         holdLabel.setBounds (row2.removeFromLeft (34));
-        rubberBtn.setBounds (place1 (row2.removeFromLeft (54), 24));
-        row2.removeFromLeft (5);
-        brakeBtn.setBounds (place1 (row2.removeFromLeft (48), 24));
-        row2.removeFromLeft (5);
-        warpBtn.setBounds (place1 (row2.removeFromLeft (46), 24));
-        vertDividers[3] = static_cast<float> (row2.removeFromLeft (12).getCentreX());
+        rubberBtn.setBounds (place1 (row2.removeFromLeft (52), 24));
+        row2.removeFromLeft (4);
+        brakeBtn.setBounds (place1 (row2.removeFromLeft (46), 24));
+        row2.removeFromLeft (4);
+        warpBtn.setBounds (place1 (row2.removeFromLeft (44), 24));
+        vertDividers[3] = static_cast<float> (row2.removeFromLeft (10).getCentreX());
 
         macroLabel.setBounds (row2.removeFromLeft (46));
         macroMapBtn.setBounds (place1 (row2.removeFromRight (40), 24));
@@ -1302,40 +1397,60 @@ void MegaDelayEditor::BucketBDrawer::resized()
         row3.removeFromLeft (8);
         widthLabel.setBounds (row3.removeFromLeft (44));
         widthSlider.setBounds (row3);
+
+        constexpr int kFixedRow4 = 28 + 76 + 10 + 36 + 14 + 46 + 44 + 6 + 6 + 44;
+        const int flexRow4 = juce::jmax (180, row4.getWidth() - kFixedRow4);
+        const int densW = flexRow4 / 2;
+
+        eraLabel.setBounds (row4.removeFromLeft (28));
+        eraBox.setBounds (place1 (row4.removeFromLeft (76)));
+        row4.removeFromLeft (10);
+        densityLabel.setBounds (row4.removeFromLeft (36));
+        densitySlider.setBounds (row4.removeFromLeft (densW));
+        vertDividers[5] = static_cast<float> (row4.removeFromLeft (14).getCentreX());
+
+        morphLabel.setBounds (row4.removeFromLeft (46));
+        snapABtn.setBounds (place1 (row4.removeFromLeft (44), 24));
+        row4.removeFromLeft (6);
+        snapBBtn.setBounds (place1 (row4.removeFromRight (44), 24));
+        row4.removeFromRight (6);
+        abMorphSlider.setBounds (row4);
         return;
     }
 
-    // Compact 4-row layout for narrow Column-mode windows (down to 580 px)
-    numRows = 4;
+    // Compact 5-row layout for narrow Column-mode windows (down to 580 px)
+    numRows = 5;
     holdLabel.setVisible (false);
-    const int rowH = (r.getHeight() - 12) / 4;
+    morphLabel.setVisible (false);
+    const int rowH = (r.getHeight() - 12) / 5;
     auto row1 = r.removeFromTop (rowH);
-    r.removeFromTop (4);
+    r.removeFromTop (3);
     auto row2 = r.removeFromTop (rowH);
-    r.removeFromTop (4);
+    r.removeFromTop (3);
     auto row3 = r.removeFromTop (rowH);
-    r.removeFromTop (4);
-    auto row4 = r;
+    r.removeFromTop (3);
+    auto row4 = r.removeFromTop (rowH);
+    r.removeFromTop (3);
+    auto row5 = r;
 
     auto placeC = [&] (juce::Rectangle<int> slot, int h = 22) { return slot.withSizeKeepingCentre (slot.getWidth(), juce::jmin (h, slot.getHeight())); };
 
     spacingLabel.setBounds (row1.removeFromLeft (32));
-    spacingBox.setBounds (placeC (row1.removeFromLeft (68)));
+    spacingBox.setBounds (placeC (row1.removeFromLeft (66)));
     row1.removeFromLeft (4);
+    shapeBtn.setBounds (placeC (row1.removeFromLeft (46)));
+    row1.removeFromLeft (6);
     preampLabel.setBounds (row1.removeFromLeft (26));
     preampBox.setBounds (placeC (row1.removeFromLeft (58)));
-    row1.removeFromLeft (4);
+    row1.removeFromLeft (6);
     dacLabel.setBounds (row1.removeFromLeft (28));
     dacBox.setBounds (placeC (row1.removeFromLeft (60)));
-    row1.removeFromLeft (4);
+    row1.removeFromLeft (6);
     clockLabel.setBounds (row1.removeFromLeft (26));
     clockBox.setBounds (placeC (row1.removeFromLeft (46)));
     row1.removeFromLeft (6);
-    fbCompBtn.setBounds (placeC (row1.removeFromLeft (56)));
-    row1.removeFromLeft (3);
-    freezeBtn.setBounds (placeC (row1.removeFromLeft (48)));
-    row1.removeFromLeft (3);
-    delayOffBtn.setBounds (placeC (row1.removeFromLeft (juce::jmax (48, row1.getWidth()))));
+    eraLabel.setBounds (row1.removeFromLeft (26));
+    eraBox.setBounds (placeC (row1.removeFromLeft (juce::jmax (66, row1.getWidth()))));
 
     constexpr int kFixedC2 = 38 + 4 + 34 + 4 + 36 + 4 + 38;
     const int sC2 = juce::jmax (84, (row2.getWidth() - kFixedC2) / 4);
@@ -1365,20 +1480,40 @@ void MegaDelayEditor::BucketBDrawer::resized()
     widthLabel.setBounds (row3.removeFromLeft (40));
     widthSlider.setBounds (row3);
 
-    const int flexC4 = juce::jmax (150, row4.getWidth() - (34 + 5 + 52 + 3 + 46 + 3 + 44 + 5 + 44 + 4 + 38));
+    constexpr int kFixedC4 = 34 + 5 + 56 + 3 + 48 + 3 + 42 + 3 + 48 + 5 + 52 + 3 + 46 + 3 + 44;
+    const int duckC4 = juce::jmax (80, row4.getWidth() - kFixedC4);
     duckLabel.setBounds (row4.removeFromLeft (34));
-    duckSlider.setBounds (row4.removeFromLeft (flexC4 / 2));
+    duckSlider.setBounds (row4.removeFromLeft (duckC4));
+    row4.removeFromLeft (5);
+    fbCompBtn.setBounds (placeC (row4.removeFromLeft (56)));
+    row4.removeFromLeft (3);
+    freezeBtn.setBounds (placeC (row4.removeFromLeft (48)));
+    row4.removeFromLeft (3);
+    loopBtn.setBounds (placeC (row4.removeFromLeft (42)));
+    row4.removeFromLeft (3);
+    delayOffBtn.setBounds (placeC (row4.removeFromLeft (48)));
     row4.removeFromLeft (5);
     rubberBtn.setBounds (placeC (row4.removeFromLeft (52)));
     row4.removeFromLeft (3);
     brakeBtn.setBounds (placeC (row4.removeFromLeft (46)));
     row4.removeFromLeft (3);
-    warpBtn.setBounds (placeC (row4.removeFromLeft (44)));
-    row4.removeFromLeft (5);
-    macroLabel.setBounds (row4.removeFromLeft (44));
-    macroMapBtn.setBounds (placeC (row4.removeFromRight (38)));
-    row4.removeFromRight (4);
-    vstMacroSlider.setBounds (row4);
+    warpBtn.setBounds (placeC (row4));
+
+    constexpr int kFixedC5 = 34 + 5 + 44 + 3 + 38 + 5 + 42 + 3 + 42;
+    const int sC5 = juce::jmax (84, (row5.getWidth() - kFixedC5) / 3);
+    densityLabel.setBounds (row5.removeFromLeft (34));
+    densitySlider.setBounds (row5.removeFromLeft (sC5));
+    row5.removeFromLeft (5);
+    macroLabel.setBounds (row5.removeFromLeft (44));
+    vstMacroSlider.setBounds (row5.removeFromLeft (sC5));
+    row5.removeFromLeft (3);
+    macroMapBtn.setBounds (placeC (row5.removeFromLeft (38)));
+    row5.removeFromLeft (5);
+    snapABtn.setBounds (placeC (row5.removeFromLeft (42)));
+    row5.removeFromLeft (3);
+    snapBBtn.setBounds (placeC (row5.removeFromRight (42)));
+    row5.removeFromRight (3);
+    abMorphSlider.setBounds (row5);
 }
 
 //==============================================================================
@@ -3276,7 +3411,253 @@ private:
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PresetSaveCallout)
 };
+
+class TapShapeCallout : public juce::Component
+{
+public:
+    TapShapeCallout (MegaDelayProcessor& processor, std::function<void()> onChanged)
+        : proc (processor), changedCallback (std::move (onChanged))
+    {
+        auto& apvts = proc.getAPVTS();
+
+        headerLabel.setText ("GROOVE & TAP SHAPING", juce::dontSendNotification);
+        configureSmallLabel (headerLabel, juce::Justification::centredLeft, 11.0f, juce::Colour (kTextSecond));
+        addAndMakeVisible (headerLabel);
+
+        configureActionButton (resetBtn);
+        resetBtn.setTooltip ("Reset tap shaping");
+        resetBtn.onClick = [this]
+        {
+            auto resetParam = [this] (const char* id, float plainVal)
+            {
+                if (auto* p = proc.getAPVTS().getParameter (id))
+                    p->setValueNotifyingHost (p->convertTo0to1 (plainVal));
+            };
+            resetParam ("grooveSwing", 0.0f);
+            resetParam ("grooveFeel", 0.0f);
+            resetParam ("tapSpread", 1.0f);
+            resetParam ("tapSkew", 0.0f);
+            resetParam ("tapRandom", 0.0f);
+            if (changedCallback != nullptr)
+                changedCallback();
+        };
+        addAndMakeVisible (resetBtn);
+
+        auto setupRow = [&] (juce::Label& lbl, juce::Slider& s, const char* paramId,
+                             const char* tip, bool signedPct,
+                             std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>& att)
+        {
+            configureSmallLabel (lbl, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
+            addAndMakeVisible (lbl);
+            configureLinearSlider (s, juce::Slider::LinearHorizontal, 48, 18);
+            s.setTooltip (tip);
+            addAndMakeVisible (s);
+            att = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramId, s);
+            if (signedPct)
+                configureSignedPercentSliderFormatting (s);
+            else
+                configurePercentSliderFormatting (s);
+            s.updateText();
+            s.onValueChange = [this]
+            {
+                if (changedCallback != nullptr)
+                    changedCallback();
+            };
+        };
+
+        setupRow (swingLabel,  swingSlider,  "grooveSwing", "Groove swing offset",  true,  swingAtt);
+        setupRow (feelLabel,   feelSlider,   "grooveFeel",  "Rush or drag feel",    true,  feelAtt);
+        setupRow (spreadLabel, spreadSlider, "tapSpread",   "Multi-tap time spread", false, spreadAtt);
+        setupRow (skewLabel,   skewSlider,   "tapSkew",     "Early or late skew",   true,  skewAtt);
+        setupRow (randomLabel, randomSlider, "tapRandom",   "Organic tap jitter",   false, randomAtt);
+
+        setSize (324, 178);
+    }
+
+    ~TapShapeCallout() override
+    {
+        setLookAndFeel (nullptr);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colour (kBgSurface));
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (8);
+        auto top = r.removeFromTop (20);
+        resetBtn.setBounds (top.removeFromRight (48));
+        headerLabel.setBounds (top);
+        r.removeFromTop (6);
+
+        auto placeRow = [&] (juce::Label& lbl, juce::Slider& s)
+        {
+            auto line = r.removeFromTop (24);
+            r.removeFromTop (4);
+            lbl.setBounds (line.removeFromLeft (52));
+            s.setBounds (line);
+        };
+
+        placeRow (swingLabel,  swingSlider);
+        placeRow (feelLabel,   feelSlider);
+        placeRow (spreadLabel, spreadSlider);
+        placeRow (skewLabel,   skewSlider);
+        placeRow (randomLabel, randomSlider);
+    }
+
+private:
+    MegaDelayProcessor& proc;
+    std::function<void()> changedCallback;
+    juce::Label headerLabel;
+    juce::TextButton resetBtn { "Reset" };
+    juce::Label swingLabel  { {}, "SWING" };
+    juce::Slider swingSlider;
+    juce::Label feelLabel   { {}, "FEEL" };
+    juce::Slider feelSlider;
+    juce::Label spreadLabel { {}, "SPREAD" };
+    juce::Slider spreadSlider;
+    juce::Label skewLabel   { {}, "SKEW" };
+    juce::Slider skewSlider;
+    juce::Label randomLabel { {}, "RAND" };
+    juce::Slider randomSlider;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> swingAtt;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> feelAtt;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> spreadAtt;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> skewAtt;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> randomAtt;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TapShapeCallout)
+};
+
+class LooperCallout : public juce::Component
+{
+public:
+    LooperCallout (MegaDelayProcessor& processor, std::function<void()> onChanged)
+        : proc (processor), changedCallback (std::move (onChanged))
+    {
+        auto& apvts = proc.getAPVTS();
+
+        headerLabel.setText ("FREEZE LOOPER CONTROLS", juce::dontSendNotification);
+        configureSmallLabel (headerLabel, juce::Justification::centredLeft, 11.0f, juce::Colour (kTextSecond));
+        addAndMakeVisible (headerLabel);
+
+        configureSmallLabel (modeLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
+        addAndMakeVisible (modeLabel);
+        configureVfdComboBox (modeBox, { "Lock", "Overdub", "Replace" }, "Freeze loop mode");
+        addAndMakeVisible (modeBox);
+        modeAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, "freezeMode", modeBox);
+        modeBox.onChange = [this]
+        {
+            if (changedCallback != nullptr)
+                changedCallback();
+        };
+
+        configureToggleTextButton (halfBtn, juce::Colour (kSoloAmber), juce::Colour (kAccentInk));
+        halfBtn.setTooltip ("Half speed loop");
+        addAndMakeVisible (halfBtn);
+        halfAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, "loopHalfSpeed", halfBtn);
+        halfBtn.onClick = [this]
+        {
+            if (changedCallback != nullptr)
+                changedCallback();
+        };
+
+        configureToggleTextButton (revBtn, juce::Colour (kSoloAmber), juce::Colour (kAccentInk));
+        revBtn.setTooltip ("Reverse frozen loop");
+        addAndMakeVisible (revBtn);
+        revAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, "loopReverse", revBtn);
+        revBtn.onClick = [this]
+        {
+            if (changedCallback != nullptr)
+                changedCallback();
+        };
+
+        setSize (264, 96);
+    }
+
+    ~LooperCallout() override
+    {
+        setLookAndFeel (nullptr);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colour (kBgSurface));
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (8);
+        headerLabel.setBounds (r.removeFromTop (18));
+        r.removeFromTop (6);
+
+        auto row1 = r.removeFromTop (24);
+        modeLabel.setBounds (row1.removeFromLeft (42));
+        modeBox.setBounds (row1);
+        r.removeFromTop (6);
+
+        auto row2 = r.removeFromTop (24);
+        const int halfW = (row2.getWidth() - 6) / 2;
+        halfBtn.setBounds (row2.removeFromLeft (halfW));
+        row2.removeFromLeft (6);
+        revBtn.setBounds (row2);
+    }
+
+private:
+    MegaDelayProcessor& proc;
+    std::function<void()> changedCallback;
+    juce::Label headerLabel;
+    juce::Label modeLabel { {}, "MODE" };
+    juce::ComboBox modeBox;
+    juce::TextButton halfBtn { "1/2 Spd" };
+    juce::TextButton revBtn  { "Reverse" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> modeAtt;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> halfAtt;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> revAtt;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LooperCallout)
+};
 } // namespace
+
+void MegaDelayEditor::BucketBDrawer::showTapShapeCallout()
+{
+    juce::Component::SafePointer<MegaDelayEditor> safeEd (&editor);
+    auto shaper = std::make_unique<TapShapeCallout> (proc, [safeEd]
+    {
+        if (safeEd != nullptr)
+        {
+            safeEd->voiceDrawer.refreshMacroMapState();
+            safeEd->timeline.refresh();
+            safeEd->routingDiagram.refresh();
+        }
+    });
+    shaper->setLookAndFeel (&editor.lookAndFeel);
+
+    const auto targetInEditor = shapeBtn.isShowing()
+                                    ? editor.getLocalArea (&shapeBtn, shapeBtn.getLocalBounds())
+                                    : juce::Rectangle<int> (editor.getWidth() / 4, 80, 8, 8);
+    auto& box = juce::CallOutBox::launchAsynchronously (std::move (shaper), targetInEditor, &editor);
+    box.setDismissalMouseClicksAreAlwaysConsumed (true);
+}
+
+void MegaDelayEditor::BucketBDrawer::showLooperCallout()
+{
+    juce::Component::SafePointer<MegaDelayEditor> safeEd (&editor);
+    auto looper = std::make_unique<LooperCallout> (proc, [safeEd]
+    {
+        if (safeEd != nullptr)
+            safeEd->voiceDrawer.refreshMacroMapState();
+    });
+    looper->setLookAndFeel (&editor.lookAndFeel);
+
+    const auto targetInEditor = loopBtn.isShowing()
+                                    ? editor.getLocalArea (&loopBtn, loopBtn.getLocalBounds())
+                                    : juce::Rectangle<int> (editor.getWidth() / 3, 100, 8, 8);
+    auto& box = juce::CallOutBox::launchAsynchronously (std::move (looper), targetInEditor, &editor);
+    box.setDismissalMouseClicksAreAlwaysConsumed (true);
+}
 
 void MegaDelayEditor::BucketBDrawer::showGlobalMacroMap()
 {
@@ -3660,7 +4041,7 @@ int MegaDelayEditor::getTopBarHeight() const noexcept
 
 int MegaDelayEditor::getVoiceDrawerHeight() const noexcept
 {
-    return (getWidth() > 0 && getWidth() < 900) ? 148 : 114;
+    return (getWidth() > 0 && getWidth() < 900) ? 180 : 146;
 }
 
 void MegaDelayEditor::onTapFxExpansionChanged()
@@ -4043,6 +4424,7 @@ void MegaDelayEditor::timerCallback()
     }
 
     proc.pollVstMacroAutomation();
+    proc.pollMorphAutomation();
     voiceDrawer.refreshMacroMapState();
 
     const bool prefVertical = proc.getStackVerticalPref();

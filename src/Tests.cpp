@@ -1301,13 +1301,20 @@ void testVoiceDrawerAndPerTapFxUi()
     EXPECT_TRUE (rowVoiceLabels.contains ("MACRO"));
     EXPECT_TRUE (rowVoiceLabels.contains ("XOVR"));
     EXPECT_TRUE (rowVoiceLabels.contains ("STEREO"));
+    EXPECT_TRUE (rowVoiceLabels.contains ("ERA"));
+    EXPECT_TRUE (rowVoiceLabels.contains ("DENS"));
+    EXPECT_TRUE (rowVoiceLabels.contains ("MORPH"));
     EXPECT_TRUE (rowVoiceLabels.contains ("PITCH"));
     EXPECT_TRUE (rowVoiceLabels.contains ("RES"));
     EXPECT_TRUE (rowVoiceBtns.contains ("DLY"));
     EXPECT_TRUE (rowVoiceBtns.contains ("VOX"));
+    EXPECT_TRUE (rowVoiceBtns.contains ("Shape"));
     EXPECT_TRUE (rowVoiceBtns.contains ("Freeze"));
+    EXPECT_TRUE (rowVoiceBtns.contains ("Loop"));
     EXPECT_TRUE (rowVoiceBtns.contains ("Rubber"));
     EXPECT_TRUE (rowVoiceBtns.contains ("Map"));
+    EXPECT_TRUE (rowVoiceBtns.contains ("Set A"));
+    EXPECT_TRUE (rowVoiceBtns.contains ("Set B"));
     EXPECT_TRUE (rowVoiceBtns.contains ("REV"));
     EXPECT_TRUE (rowVoiceBtns.contains ("MAC"));
 
@@ -1693,7 +1700,7 @@ public:
 
 void testMacroParameterPickerAndUserPresets()
 {
-    EXPECT_TRUE (juce::String (JucePlugin_VersionString) == "1.5.2");
+    EXPECT_TRUE (juce::String (JucePlugin_VersionString) == "1.5.3");
 
     MegaDelayProcessor proc;
     proc.prepareToPlay (48000.0, 128);
@@ -2037,6 +2044,363 @@ void testFrequencyCrossoverAndStereoMatrix()
         EXPECT_TRUE ((collapsedDiff / static_cast<double> (blockSz)) < 5e-4);
     }
 }
+
+void testGrooveSkewAndTapShaping()
+{
+    MegaDelayProcessor proc;
+    proc.prepareToPlay (48000.0, 128);
+    proc.setActiveTapCount (4);
+    setFloatParam (proc, "timeMs", 400.0f);
+    // Give taps 0..3 evenly spaced free ratios: 0.25, 0.50, 0.75, 1.00 -> 100, 200, 300, 400 ms
+    proc.setTapFreeDelayMs (0, 100.0f);
+    proc.setTapFreeDelayMs (1, 200.0f);
+    proc.setTapFreeDelayMs (2, 300.0f);
+    proc.setTapFreeDelayMs (3, 400.0f);
+
+    const float base0 = proc.getTapEffectiveDelayMs (0);
+    const float base1 = proc.getTapEffectiveDelayMs (1);
+    const float base2 = proc.getTapEffectiveDelayMs (2);
+    const float base3 = proc.getTapEffectiveDelayMs (3);
+    EXPECT_NEAR (base0, 100.0f, 1.0);
+    EXPECT_NEAR (base1, 200.0f, 1.0);
+    EXPECT_NEAR (base2, 300.0f, 1.0);
+    EXPECT_NEAR (base3, 400.0f, 1.0);
+
+    // 1. Groove Swing: shifts odd-indexed taps (1, 3) later when positive and earlier when negative
+    setFloatParam (proc, "grooveSwing", 0.75f);
+    EXPECT_NEAR (proc.getTapEffectiveDelayMs (0), base0, 0.5);
+    EXPECT_TRUE (proc.getTapEffectiveDelayMs (1) > base1 + 12.0f);
+    EXPECT_NEAR (proc.getTapEffectiveDelayMs (2), base2, 0.5);
+    setFloatParam (proc, "grooveSwing", -0.75f);
+    EXPECT_TRUE (proc.getTapEffectiveDelayMs (1) < base1 - 12.0f);
+    setFloatParam (proc, "grooveSwing", 0.0f);
+
+    // 2. Groove Feel: positive drags all taps later, negative rushes all taps earlier
+    setFloatParam (proc, "grooveFeel", 1.0f);
+    EXPECT_TRUE (proc.getTapEffectiveDelayMs (0) > base0 + 20.0f);
+    EXPECT_TRUE (proc.getTapEffectiveDelayMs (3) > base3 + 20.0f);
+    setFloatParam (proc, "grooveFeel", -1.0f);
+    EXPECT_TRUE (proc.getTapEffectiveDelayMs (0) < base0 - 20.0f);
+    setFloatParam (proc, "grooveFeel", 0.0f);
+
+    // 3. ÜberMod Spread: 1.0 = full span (300 ms), 0.05 = tightly stacked around cluster center
+    setFloatParam (proc, "tapSpread", 0.05f);
+    const float spanCompressed = proc.getTapEffectiveDelayMs (3) - proc.getTapEffectiveDelayMs (0);
+    EXPECT_TRUE (spanCompressed < 30.0f);
+    setFloatParam (proc, "tapSpread", 1.0f);
+
+    // 4. ÜberMod Skew: negative crowds interior taps earlier; positive pushes interior taps later
+    setFloatParam (proc, "tapSkew", -0.85f);
+    const float earlySkewMid = proc.getTapEffectiveDelayMs (1);
+    setFloatParam (proc, "tapSkew", 0.85f);
+    const float lateSkewMid = proc.getTapEffectiveDelayMs (1);
+    EXPECT_TRUE (earlySkewMid < base1 - 20.0f);
+    EXPECT_TRUE (lateSkewMid > base1 + 20.0f);
+    setFloatParam (proc, "tapSkew", 0.0f);
+
+    // 5. ÜberMod Random: deterministic non-zero jitter per tap, stable across consecutive queries
+    setFloatParam (proc, "tapRandom", 1.0f);
+    const float rand1A = proc.getTapEffectiveDelayMs (1);
+    const float rand1B = proc.getTapEffectiveDelayMs (1);
+    EXPECT_NEAR (rand1A, rand1B, 1e-4);
+    EXPECT_TRUE (std::abs (rand1A - base1) > 2.0f);
+}
+
+void testLooperOverdubHalfReverseAndMorph()
+{
+    constexpr double sr = 48000.0;
+    constexpr int blockSz = 256;
+    juce::MidiBuffer midi;
+
+    auto toneMag = [&] (const juce::AudioBuffer<float>& buf, double freqHz) -> double
+    {
+        const int n = buf.getNumSamples();
+        const float* d = buf.getReadPointer (0);
+        double re = 0.0, im = 0.0;
+        const double w = juce::MathConstants<double>::twoPi * freqHz / sr;
+        for (int i = 0; i < n; ++i)
+        {
+            re += static_cast<double> (d[i]) * std::cos (w * static_cast<double> (i));
+            im -= static_cast<double> (d[i]) * std::sin (w * static_cast<double> (i));
+        }
+        return std::sqrt (re * re + im * im) / static_cast<double> (juce::jmax (1, n));
+    };
+
+    // 1. Freeze Lock vs Overdub vs Replace + Half-Speed (octave down)
+    {
+        MegaDelayProcessor proc;
+        proc.prepareToPlay (sr, blockSz);
+        proc.setActiveTapCount (2);
+        setFloatParam (proc, "timeMs", 80.0f); // 3840 samples @ 48 kHz
+        setChoiceParam (proc, "tap0subdiv", 8); // 1.0x = 80 ms
+        setBoolParam (proc, "tap0solo", true);
+        setBoolParam (proc, "killDry", true);
+        setFloatParam (proc, "mix", 1.0f);
+        setFloatParam (proc, "feedback", 0.0f);
+
+        // Record 880 Hz into buffer for 20 blocks (~106 ms)
+        int sampleIdx = 0;
+        for (int b = 0; b < 20; ++b)
+        {
+            juce::AudioBuffer<float> buf (2, blockSz);
+            for (int s = 0; s < blockSz; ++s, ++sampleIdx)
+            {
+                const float v = 0.45f * static_cast<float> (std::sin (juce::MathConstants<double>::twoPi * 880.0 * static_cast<double> (sampleIdx) / sr));
+                buf.setSample (0, s, v);
+                buf.setSample (1, s, v);
+            }
+            proc.processBlock (buf, midi);
+        }
+
+        // Engage Freeze in Lock mode (0) and feed 1760 Hz -> 1760 Hz must NOT enter locked loop!
+        setBoolParam (proc, "freeze", true);
+        setChoiceParam (proc, "freezeMode", 0);
+        for (int b = 0; b < 18; ++b)
+        {
+            juce::AudioBuffer<float> buf (2, blockSz);
+            for (int s = 0; s < blockSz; ++s, ++sampleIdx)
+            {
+                const float v = 0.45f * static_cast<float> (std::sin (juce::MathConstants<double>::twoPi * 1760.0 * static_cast<double> (sampleIdx) / sr));
+                buf.setSample (0, s, v);
+                buf.setSample (1, s, v);
+            }
+            proc.processBlock (buf, midi);
+        }
+
+        juce::AudioBuffer<float> lockOut (2, blockSz);
+        lockOut.clear();
+        proc.processBlock (lockOut, midi);
+        EXPECT_TRUE (toneMag (lockOut, 880.0) > 0.05);
+        EXPECT_TRUE (toneMag (lockOut, 1760.0) < 0.015);
+
+        // Switch freezeMode to Overdub (1) and feed 1760 Hz -> BOTH 880 Hz and 1760 Hz stay in loop!
+        setChoiceParam (proc, "freezeMode", 1);
+        for (int b = 0; b < 16; ++b)
+        {
+            juce::AudioBuffer<float> buf (2, blockSz);
+            for (int s = 0; s < blockSz; ++s, ++sampleIdx)
+            {
+                const float v = 0.40f * static_cast<float> (std::sin (juce::MathConstants<double>::twoPi * 1760.0 * static_cast<double> (sampleIdx) / sr));
+                buf.setSample (0, s, v);
+                buf.setSample (1, s, v);
+            }
+            proc.processBlock (buf, midi);
+        }
+        setChoiceParam (proc, "freezeMode", 0); // Lock overdubbed result and feed silence
+        juce::AudioBuffer<float> dubOut (2, blockSz);
+        for (int b = 0; b < 18; ++b)
+        {
+            dubOut.clear();
+            proc.processBlock (dubOut, midi);
+        }
+        EXPECT_TRUE (toneMag (dubOut, 880.0) > 0.04);
+        EXPECT_TRUE (toneMag (dubOut, 1760.0) > 0.04);
+
+        // Engage loopHalfSpeed -> 880 Hz drops one octave to 440 Hz!
+        setBoolParam (proc, "loopHalfSpeed", true);
+        juce::AudioBuffer<float> halfOut (2, blockSz);
+        for (int b = 0; b < 20; ++b)
+        {
+            halfOut.clear();
+            proc.processBlock (halfOut, midi);
+        }
+        EXPECT_TRUE (toneMag (halfOut, 440.0) > 0.03);
+        setBoolParam (proc, "loopHalfSpeed", false);
+
+        // Engage loopReverse -> still outputs sustained loop energy cleanly without NaNs
+        setBoolParam (proc, "loopReverse", true);
+        double revEnergy = 0.0;
+        for (int b = 0; b < 20; ++b)
+        {
+            juce::AudioBuffer<float> revOut (2, blockSz);
+            revOut.clear();
+            proc.processBlock (revOut, midi);
+            if (b >= 16)
+                for (int s = 0; s < blockSz; ++s)
+                    revEnergy += std::abs (revOut.getSample (0, s));
+        }
+        EXPECT_TRUE (revEnergy > 5.0);
+        setBoolParam (proc, "loopReverse", false);
+
+        // Switch freezeMode to Replace (2) with silent input -> loop clears cleanly!
+        setChoiceParam (proc, "freezeMode", 2);
+        double repPeak = 0.0;
+        for (int b = 0; b < 24; ++b)
+        {
+            juce::AudioBuffer<float> repOut (2, blockSz);
+            repOut.clear();
+            proc.processBlock (repOut, midi);
+            if (b == 23)
+                repPeak = repOut.getMagnitude (0, blockSz);
+        }
+        EXPECT_TRUE (repPeak < 0.02);
+    }
+
+    // 2. A/B State Morph capture, interpolation, and state persistence
+    {
+        MegaDelayProcessor proc;
+        proc.prepareToPlay (sr, blockSz);
+        setFloatParam (proc, "timeMs", 200.0f);
+        setFloatParam (proc, "feedback", 0.20f);
+        setFloatParam (proc, "mix", 0.25f);
+        proc.captureMorphSnapshot (0); // Set A
+
+        setFloatParam (proc, "timeMs", 800.0f);
+        setFloatParam (proc, "feedback", 0.80f);
+        setFloatParam (proc, "mix", 0.75f);
+        proc.captureMorphSnapshot (1); // Set B
+
+        EXPECT_TRUE (proc.hasMorphSnapshot (0) && proc.hasMorphSnapshot (1));
+
+        proc.applyMorphPosition (0.5f);
+        EXPECT_NEAR (getRawParam (proc, "timeMs"), 500.0f, 35.0);
+        EXPECT_NEAR (getRawParam (proc, "feedback"), 0.50f, 0.03);
+        EXPECT_NEAR (getRawParam (proc, "mix"), 0.50f, 0.03);
+
+        juce::MemoryBlock stateBlob;
+        proc.getStateInformation (stateBlob);
+
+        MegaDelayProcessor loaded;
+        loaded.prepareToPlay (sr, blockSz);
+        loaded.setStateInformation (stateBlob.getData(), static_cast<int> (stateBlob.getSize()));
+        EXPECT_TRUE (loaded.hasMorphSnapshot (0) && loaded.hasMorphSnapshot (1));
+
+        loaded.applyMorphPosition (0.0f);
+        EXPECT_NEAR (getRawParam (loaded, "timeMs"), 200.0f, 2.0);
+        loaded.applyMorphPosition (1.0f);
+        EXPECT_NEAR (getRawParam (loaded, "timeMs"), 800.0f, 2.0);
+    }
+}
+
+void testEchoVerbDensityAndEraVoicing()
+{
+    constexpr double sr = 48000.0;
+    constexpr int blockSz = 256;
+    juce::MidiBuffer midi;
+
+    // 1. EchoVerb Density: spreads a sparse impulse into a dense stereo reflection cloud
+    auto countActiveSamplesForDensity = [&] (float densityVal, double& sideEnergyOut) -> int
+    {
+        MegaDelayProcessor proc;
+        proc.prepareToPlay (sr, blockSz);
+        proc.setActiveTapCount (4);
+        setFloatParam (proc, "timeMs", 60.0f);
+        setBoolParam (proc, "killDry", true);
+        setFloatParam (proc, "mix", 1.0f);
+        setFloatParam (proc, "feedback", 0.45f);
+        setFloatParam (proc, "echoDensity", densityVal);
+
+        int activeCount = 0;
+        sideEnergyOut = 0.0;
+        for (int b = 0; b < 32; ++b)
+        {
+            juce::AudioBuffer<float> buf (2, blockSz);
+            buf.clear();
+            if (b == 0)
+            {
+                buf.setSample (0, 0, 0.9f);
+                buf.setSample (1, 0, 0.9f);
+            }
+            proc.processBlock (buf, midi);
+            for (int s = 0; s < blockSz; ++s)
+            {
+                const float l = buf.getSample (0, s);
+                const float r = buf.getSample (1, s);
+                if (std::abs (l) > 5.0e-3f || std::abs (r) > 5.0e-3f)
+                    ++activeCount;
+                sideEnergyOut += std::abs (l - r);
+            }
+        }
+        return activeCount;
+    };
+
+    double sideZero = 0.0, sideDense = 0.0;
+    const int sparseSamples = countActiveSamplesForDensity (0.0f, sideZero);
+    const int denseSamples  = countActiveSamplesForDensity (0.85f, sideDense);
+    EXPECT_TRUE (denseSamples > sparseSamples * 3);
+    EXPECT_TRUE (sideDense > 0.25);
+
+    // 2. Era Voicing: Past (1) warms/rolls off HF vs Present (0), Future (2) adds crisp HF vs LF tilt
+    auto measureEraRatio = [&] (int eraChoice) -> double
+    {
+        MegaDelayProcessor proc;
+        proc.prepareToPlay (sr, blockSz);
+        proc.setActiveTapCount (2);
+        setBoolParam (proc, "delayOff", true);
+        setBoolParam (proc, "killDry", true);
+        setFloatParam (proc, "mix", 1.0f);
+        setFloatParam (proc, "feedback", 0.0f);
+        setChoiceParam (proc, "eraMode", eraChoice);
+
+        juce::AudioBuffer<float> last (2, blockSz);
+        int nIdx = 0;
+        for (int b = 0; b < 12; ++b)
+        {
+            juce::AudioBuffer<float> buf (2, blockSz);
+            for (int s = 0; s < blockSz; ++s, ++nIdx)
+            {
+                const double t = static_cast<double> (nIdx) / sr;
+                const float v = static_cast<float> (0.40 * std::sin (juce::MathConstants<double>::twoPi * 180.0 * t)
+                                                  + 0.40 * std::sin (juce::MathConstants<double>::twoPi * 7500.0 * t));
+                buf.setSample (0, s, v);
+                buf.setSample (1, s, v);
+            }
+            proc.processBlock (buf, midi);
+            if (b == 11)
+                last.makeCopyOf (buf);
+        }
+
+        auto dftMag = [&] (double fHz) -> double
+        {
+            const float* d = last.getReadPointer (0);
+            double re = 0.0, im = 0.0;
+            const double w = juce::MathConstants<double>::twoPi * fHz / sr;
+            for (int i = 0; i < blockSz; ++i)
+            {
+                re += static_cast<double> (d[i]) * std::cos (w * static_cast<double> (i));
+                im -= static_cast<double> (d[i]) * std::sin (w * static_cast<double> (i));
+            }
+            return std::sqrt (re * re + im * im) / static_cast<double> (blockSz);
+        };
+
+        return dftMag (7500.0) / juce::jmax (1e-6, dftMag (180.0));
+    };
+
+    const double hfRatioPresent = measureEraRatio (0);
+    const double hfRatioPast    = measureEraRatio (1);
+    const double hfRatioFuture  = measureEraRatio (2);
+    EXPECT_TRUE (hfRatioPast < hfRatioPresent * 0.65);
+    EXPECT_TRUE (hfRatioFuture > hfRatioPresent * 1.25);
+
+    // 3. Verify Shape and Loop callouts launch cleanly on MegaDelayEditor
+    {
+        MegaDelayProcessor pUi;
+        MegaDelayEditor ed (pUi);
+        ed.toggleVoiceDrawer();
+        bool clickedShape = false, clickedLoop = false;
+        for (int i = 0; i < ed.getNumChildComponents(); ++i)
+        {
+            auto* child = ed.getChildComponent (i);
+            for (int k = 0; k < child->getNumChildComponents(); ++k)
+            {
+                if (auto* b = dynamic_cast<juce::TextButton*> (child->getChildComponent (k)))
+                {
+                    if (b->getButtonText() == "Shape" && b->onClick)
+                    {
+                        b->onClick();
+                        clickedShape = true;
+                    }
+                    else if (b->getButtonText() == "Loop" && b->onClick)
+                    {
+                        b->onClick();
+                        clickedLoop = true;
+                    }
+                }
+            }
+        }
+        EXPECT_TRUE (clickedShape && clickedLoop);
+    }
+}
 } // namespace
 
 int main (int argc, char** argv)
@@ -2057,6 +2421,9 @@ int main (int argc, char** argv)
     testFactoryPresetsAndUiMenu();
     testMacroParameterPickerAndUserPresets();
     testFrequencyCrossoverAndStereoMatrix();
+    testGrooveSkewAndTapShaping();
+    testLooperOverdubHalfReverseAndMorph();
+    testEchoVerbDensityAndEraVoicing();
 
     if (argc >= 3 && juce::String (argv[1]) == "--snapshots")
     {

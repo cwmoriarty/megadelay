@@ -91,6 +91,14 @@ public:
     float getTapMacroMin (int tapIndex) const noexcept;
     float getTapMacroMax (int tapIndex) const noexcept;
     bool hasActiveTapBucketBEffects (int tapIndex) const noexcept;
+    bool hasActiveTapShapeSettings() const noexcept;
+    bool hasActiveLooperSettings() const noexcept;
+
+    // A/B State Morph Snapshots
+    void captureMorphSnapshot (int slotIndex);
+    bool hasMorphSnapshot (int slotIndex) const;
+    void applyMorphPosition (float morphNormalized);
+    void pollMorphAutomation();
 
     // User Presets (.mdpreset) on disk
     juce::File getUserPresetsDirectory() const;
@@ -149,6 +157,17 @@ private:
         std::atomic<float>* xoverFreq = nullptr;
         std::atomic<float>* stereoMode = nullptr;
         std::atomic<float>* stereoWidth = nullptr;
+        std::atomic<float>* grooveSwing = nullptr;
+        std::atomic<float>* grooveFeel = nullptr;
+        std::atomic<float>* tapSpread = nullptr;
+        std::atomic<float>* tapSkew = nullptr;
+        std::atomic<float>* tapRandom = nullptr;
+        std::atomic<float>* freezeMode = nullptr;
+        std::atomic<float>* loopHalfSpeed = nullptr;
+        std::atomic<float>* loopReverse = nullptr;
+        std::atomic<float>* eraMode = nullptr;
+        std::atomic<float>* echoDensity = nullptr;
+        std::atomic<float>* abMorph = nullptr;
     };
 
     struct RawTapParams
@@ -238,7 +257,17 @@ private:
     std::atomic<bool> momentaryBrake  { false };
     std::atomic<bool> momentaryWarp   { false };
     float lastAppliedVstMacro = 0.0f;
+    float lastAppliedAbMorph = 0.0f;
+    bool suppressMorphPoll = false;
     std::array<std::atomic<int>, kNumTaps> tapMacroParamIndices {};
+
+    struct MorphSnapshot
+    {
+        bool valid = false;
+        std::vector<std::pair<juce::String, float>> values;
+    };
+    mutable juce::CriticalSection morphLock;
+    std::array<MorphSnapshot, 2> morphSnapshots;
 
     std::array<std::atomic<float>, kNumTaps> tapCpuPct {};
     std::array<float, kNumTaps> tapCpuSmoothed {};

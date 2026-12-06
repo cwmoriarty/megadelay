@@ -64,7 +64,11 @@ public:
                      bool momentaryRubber = false,
                      bool momentaryBrake = false,
                      float freezeLoopSamples = 22050.0f,
-                     int stereoMode = 0);
+                     int stereoMode = 0,
+                     int freezeMode = 0,
+                     bool loopHalfSpeed = false,
+                     bool loopReverse = false,
+                     int eraMode = 0);
 
     void pushFeedback (const float* fbL, const float* fbR, int numSamples, bool freezeEnabled = false);
     void readTapSample (int sampleIdxInBlock, int blockSamples, float delaySamples, float& outL, float& outR) const noexcept;
@@ -105,6 +109,16 @@ private:
     float currentPerfTimeScale = 1.0f;
     float brakeSpeed = 1.0f;
     float brakeFreezeLag = 0.0f;
+
+    // Non-destructive Looper (Lock / Overdub / Replace + Half-Speed + Reverse) & Era voicing state
+    juce::AudioBuffer<float> freezeLoopBuf;
+    bool wasFrozen = false;
+    int freezeLoopLen = 4096;
+    int freezeWriteIdx = 0;
+    double freezeReadPhase = 0.0;
+    std::array<float, 2> eraLpWarm { 0.0f, 0.0f };
+    std::array<float, 2> eraLpSub  { 0.0f, 0.0f };
+    std::array<float, 2> eraLpTilt { 0.0f, 0.0f };
 };
 
 class Layer2Routing
@@ -136,7 +150,12 @@ public:
                                   int activeTaps = kDefaultTaps,
                                   float dragAmount = 0.0f,
                                   bool delayOff = false,
-                                  float perfTimeScale = 1.0f) const noexcept;
+                                  float perfTimeScale = 1.0f,
+                                  float grooveSwing = 0.0f,
+                                  float grooveFeel = 0.0f,
+                                  float tapSpread = 1.0f,
+                                  float tapSkew = 0.0f,
+                                  float tapRandom = 0.0f) const noexcept;
 
     void fillTapInput (int tapIndex,
                        const Layer1Clock& clock,
@@ -256,6 +275,9 @@ public:
                                 float feedbackAmount,
                                 bool fbCompressorEnabled = false,
                                 int stereoMode = 0);
+    void processEchoVerbDiffusion (juce::AudioBuffer<float>& wetBuffer,
+                                   int numSamples,
+                                   float densityAmount);
     void processMasterOutput (juce::AudioBuffer<float>& outBuffer,
                               const juce::AudioBuffer<float>& dryBuffer,
                               const juce::AudioBuffer<float>& wetBuffer,
@@ -279,6 +301,7 @@ public:
 
 private:
     static constexpr int kDimBufSize = 2048;
+    static constexpr int kNumDiffStages = 4;
 
     std::array<juce::dsp::IIR::Filter<float>, 2> dcBlockFb;
     std::array<juce::dsp::IIR::Filter<float>, 2> dcBlockOut;
@@ -289,6 +312,13 @@ private:
     double dimPhaseA = 0.0;
     double dimPhaseB = 0.25;
     std::array<float, 2> dimCrossLp { 0.0f, 0.0f };
+
+    juce::AudioBuffer<float> echoDiffBuffer;
+    std::array<std::array<int, kNumDiffStages>, 2> echoDiffOffset {};
+    std::array<std::array<int, kNumDiffStages>, 2> echoDiffLen {};
+    std::array<std::array<int, kNumDiffStages>, 2> echoDiffWriteIdx {};
+    double echoDiffModPhase = 0.0;
+
     double currentSampleRate = 44100.0;
 
     juce::SmoothedValue<float> smoothFeedback;

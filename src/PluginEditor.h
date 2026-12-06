@@ -140,6 +140,8 @@ private:
         void releaseMomentarySwitches();
         void refreshMacroMapState();
         void showGlobalMacroMap();
+        void showTapShapeCallout();
+        void showLooperCallout();
 
     private:
         MegaDelayEditor& editor;
@@ -147,6 +149,7 @@ private:
 
         juce::Label spacingLabel { {}, "GRID" };
         juce::ComboBox spacingBox;
+        juce::TextButton shapeBtn { "Shape" };
         juce::Label taperLabel { {}, "TAPER" };
         juce::Slider taperSlider;
         juce::Label dragLabel { {}, "DRAG" };
@@ -168,6 +171,7 @@ private:
         juce::Slider duckSlider;
         juce::TextButton fbCompBtn { "FB Comp" };
         juce::TextButton freezeBtn { "Freeze" };
+        juce::TextButton loopBtn { "Loop" };
         juce::TextButton delayOffBtn { "Dly Off" };
 
         juce::Label holdLabel { {}, "HOLD" };
@@ -188,6 +192,15 @@ private:
         juce::Label widthLabel { {}, "WIDTH" };
         juce::Slider widthSlider;
 
+        juce::Label eraLabel { {}, "ERA" };
+        juce::ComboBox eraBox;
+        juce::Label densityLabel { {}, "DENS" };
+        juce::Slider densitySlider;
+        juce::Label morphLabel { {}, "MORPH" };
+        juce::TextButton snapABtn { "Set A" };
+        juce::Slider abMorphSlider;
+        juce::TextButton snapBBtn { "Set B" };
+
         std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> spacingAtt;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> taperAtt;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> dragAtt;
@@ -205,9 +218,12 @@ private:
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> xoverFreqAtt;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> stereoModeAtt;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> stereoWidthAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> eraModeAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> echoDensityAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> abMorphAtt;
 
         std::array<float, 6> vertDividers { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-        int numRows = 3;
+        int numRows = 4;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BucketBDrawer)
     };
