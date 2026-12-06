@@ -111,6 +111,8 @@ private:
 
     std::unique_ptr<juce::TextEditor> nameEditor;
     int editingTap = -1;
+    juce::String editingOriginalName;
+    juce::uint32 editingStartMs = 0;
 
     int hoveredTap = -1;
     int activeTap = -1;

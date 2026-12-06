@@ -363,8 +363,12 @@ void testEditorDynamicShrinkLinearSlidersAndLabels()
         }
         else if (auto* s = dynamic_cast<juce::Slider*> (c))
         {
-            if (s->getTooltip().containsIgnoreCase ("mix"))
+            if (s->getTooltip() == "Wet Mix Percent")
                 mixSliderComp = s;
+            else if (s->getTooltip() == "Base Delay Time" || s->getTooltip() == "Feedback Percent")
+                EXPECT_TRUE (true);
+            else
+                EXPECT_TRUE (false);
         }
         else if (auto* tt = dynamic_cast<juce::TooltipClient*> (c))
         {
@@ -402,10 +406,13 @@ void testEditorDynamicShrinkLinearSlidersAndLabels()
     collectLabelsAndCheckControlsRecursive (ed, true, afterToggleLabels, afterToggleButtons);
     EXPECT_TRUE (afterToggleButtons.contains ("Serial"));
 
-    // Verify tap title label is double-click editable and displays custom name + plugin status
-    bool foundEditableTapTitle = false;
+    // Verify per-tap CPU/RAM meter, live tap rename on TapStrip, and double-clicking empty tap opens "Load"
+    bool foundResourceMeter = false;
     proc.setTapCustomName (0, "Tape 1");
     MegaDelayEditor edNamed (proc);
+    int loadMenuOpenedForTap = -1;
+    edNamed.onShowLoadMenuForTest = [&] (int tapIdx) { loadMenuOpenedForTap = tapIdx; };
+
     juce::StringArray namedLabels, namedButtons;
     collectLabelsAndCheckControlsRecursive (edNamed, true, namedLabels, namedButtons);
     EXPECT_TRUE (namedLabels.contains (juce::String::fromUTF8 ("Tape 1 \xc2\xb7 Empty")));
@@ -418,15 +425,60 @@ void testEditorDynamicShrinkLinearSlidersAndLabels()
                 if (cont->getNumChildComponents() > 0)
                 {
                     auto* strip0 = cont->getChildComponent (0);
+                    juce::Label* titleLbl = nullptr;
                     for (int c = 0; c < strip0->getNumChildComponents(); ++c)
-                        if (auto* l = dynamic_cast<juce::Label*> (strip0->getChildComponent (c)))
-                            if (l->isEditableOnDoubleClick())
-                                foundEditableTapTitle = true;
+                    {
+                        auto* child = strip0->getChildComponent (c);
+                        if (auto* l = dynamic_cast<juce::Label*> (child))
+                        {
+                            if (l->getText().contains ("Empty"))
+                                titleLbl = l;
+                        }
+                        else if (auto* tt = dynamic_cast<juce::TooltipClient*> (child))
+                        {
+                            if (tt->getTooltip().contains ("CPU:") && tt->getTooltip().contains ("RAM:"))
+                                foundResourceMeter = child->isVisible() && child->getWidth() >= 58 && child->getHeight() >= 20;
+                        }
+                    }
+
+                    EXPECT_TRUE (titleLbl != nullptr);
+                    if (titleLbl != nullptr)
+                    {
+                        auto& desktop = juce::Desktop::getInstance();
+                        auto src = desktop.getMainMouseSource();
+                        const auto mods = juce::ModifierKeys::leftButtonModifier;
+                        const auto now = juce::Time::getCurrentTime();
+                        const auto pt = titleLbl->getBounds().getCentre().toFloat();
+
+                        // Single-clicking the tap title opens StripInlineEditor and live-saves on text change
+                        strip0->mouseDown (juce::MouseEvent (src, pt, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, strip0, strip0, now, pt, now, 1, false));
+                        strip0->mouseUp   (juce::MouseEvent (src, pt, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, strip0, strip0, now, pt, now, 1, false));
+
+                        juce::TextEditor* inlineEd = nullptr;
+                        for (int c = 0; c < strip0->getNumChildComponents(); ++c)
+                            if (auto* te = dynamic_cast<juce::TextEditor*> (strip0->getChildComponent (c)))
+                                inlineEd = te;
+
+                        EXPECT_TRUE (inlineEd != nullptr);
+                        if (inlineEd != nullptr)
+                        {
+                            inlineEd->setText ("Dub Echo", false);
+                            if (inlineEd->onTextChange)
+                                inlineEd->onTextChange();
+                            EXPECT_TRUE (proc.getTapCustomName (0) == "Dub Echo");
+                            if (inlineEd->onReturnKey)
+                                inlineEd->onReturnKey();
+                        }
+
+                        // Double-clicking an empty tap strip opens "Load"
+                        strip0->mouseDoubleClick (juce::MouseEvent (src, pt, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, strip0, strip0, now, pt, now, 2, false));
+                        EXPECT_TRUE (loadMenuOpenedForTap == 0);
+                    }
                 }
             }
         }
     }
-    EXPECT_TRUE (foundEditableTapTitle);
+    EXPECT_TRUE (foundResourceMeter);
 
     const int eightTapsH = ed.getHeight();
     EXPECT_TRUE (eightTapsH >= 600);
@@ -809,9 +861,21 @@ void testRoutingViewToggleSchematicCircularAndInteraction()
         tl->mouseUp   (juce::MouseEvent (src, h0, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, tl, tl, now, h0, now, 1, false));
         EXPECT_TRUE (tl->isEditingTapName());
         if (auto* tlEd = tl->getActiveNameEditor())
+        {
             tlEd->setText ("Lead Tap", false);
+            if (tlEd->onTextChange)
+                tlEd->onTextChange();
+        }
+        EXPECT_TRUE (proc.getTapCustomName (0) == "Lead Tap");
         tl->commitNameEdit();
         EXPECT_TRUE (proc.getTapCustomName (0) == "Lead Tap");
+
+        // Double-clicking an empty tap handle on timeline opens "Load" via MegaDelayEditor
+        int timelineLoadTap = -1;
+        ed.onShowLoadMenuForTest = [&] (int tapIdx) { timelineLoadTap = tapIdx; };
+        const auto h1 = tl->getTapHandlePosition (1);
+        tl->mouseDoubleClick (juce::MouseEvent (src, h1, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, tl, tl, now, h1, now, 2, false));
+        EXPECT_TRUE (timelineLoadTap == 1);
     }
 }
 } // namespace

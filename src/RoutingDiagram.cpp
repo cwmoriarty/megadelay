@@ -376,6 +376,35 @@ void drawTapBlockCard (juce::Graphics& g,
         g.drawFittedText (tapTitle, inner.toNearestInt(), juce::Justification::centredLeft, 1, 1.0f);
     }
 }
+class PlayheadInlineEditor : public juce::TextEditor
+{
+public:
+    PlayheadInlineEditor() : juce::TextEditor ("TapNameEditor") {}
+
+    std::function<void()> onQuickDoubleClick;
+    juce::uint32 openedMs = 0;
+    bool userTyped = false;
+
+    bool keyPressed (const juce::KeyPress& key) override
+    {
+        userTyped = true;
+        const bool handled = juce::TextEditor::keyPressed (key);
+        if (onTextChange != nullptr)
+            onTextChange();
+        return handled;
+    }
+
+    void mouseDoubleClick (const juce::MouseEvent& e) override
+    {
+        if (! userTyped && (juce::Time::getMillisecondCounter() - openedMs) < 420u && onQuickDoubleClick != nullptr)
+        {
+            auto cb = onQuickDoubleClick;
+            cb();
+            return;
+        }
+        juce::TextEditor::mouseDoubleClick (e);
+    }
+};
 } // namespace
 
 RoutingDiagram::RoutingDiagram (MegaDelayProcessor& processor)
@@ -425,12 +454,16 @@ void RoutingDiagram::beginNameEdit (int tapIndex)
 
     commitNameEdit();
     editingTap = tapIndex;
+    editingOriginalName = proc.getTapCustomName (tapIndex);
+    editingStartMs = juce::Time::getMillisecondCounter();
 
-    auto ed = std::make_unique<juce::TextEditor> ("TapNameEditor");
+    auto ed = std::make_unique<PlayheadInlineEditor>();
+    ed->openedMs = editingStartMs;
     ed->setMultiLine (false);
     ed->setReturnKeyStartsNewLine (false);
     ed->setScrollbarsShown (false);
     ed->setPopupMenuEnabled (true);
+    ed->setWantsKeyboardFocus (true);
     ed->setInputRestrictions (32);
     ed->setFont (juce::FontOptions ("Google Sans", 10.0f, juce::Font::bold));
     ed->setIndents (4, 1);
@@ -443,10 +476,15 @@ void RoutingDiagram::beginNameEdit (int tapIndex)
     ed->setColour (juce::TextEditor::focusedOutlineColourId, juce::Colour (0xff8fd4b2));
     ed->setTextToShowWhenEmpty ("Tap " + juce::String (tapIndex + 1).paddedLeft ('0', 2),
                                 juce::Colour (kRdTextMuted));
-    ed->setText (proc.getTapCustomName (tapIndex), false);
+    ed->setText (editingOriginalName, false);
     ed->selectAll();
 
     juce::Component::SafePointer<RoutingDiagram> safeThis (this);
+    ed->onTextChange = [safeThis]
+    {
+        if (safeThis != nullptr && safeThis->nameEditor != nullptr && safeThis->editingTap >= 0)
+            safeThis->proc.setTapCustomName (safeThis->editingTap, safeThis->nameEditor->getText());
+    };
     ed->onReturnKey = [safeThis]
     {
         if (safeThis != nullptr)
@@ -459,14 +497,40 @@ void RoutingDiagram::beginNameEdit (int tapIndex)
     };
     ed->onFocusLost = [safeThis]
     {
+        if (safeThis == nullptr || safeThis->nameEditor == nullptr)
+            return;
+
+        if ((juce::Time::getMillisecondCounter() - safeThis->editingStartMs) < 180u)
+        {
+            safeThis->nameEditor->grabKeyboardFocus();
+            return;
+        }
+        safeThis->commitNameEdit();
+    };
+    ed->onQuickDoubleClick = [safeThis, tapIndex]
+    {
         if (safeThis != nullptr)
-            safeThis->commitNameEdit();
+        {
+            safeThis->cancelNameEdit();
+            if (safeThis->onOpenTapGui != nullptr)
+                safeThis->onOpenTapGui (tapIndex);
+        }
     };
 
     nameEditor = std::move (ed);
     updateNameEditorBounds();
     addAndMakeVisible (*nameEditor);
-    nameEditor->grabKeyboardFocus();
+    nameEditor->toFront (true);
+
+    juce::Component::SafePointer<juce::TextEditor> safeEd (nameEditor.get());
+    juce::MessageManager::callAsync ([safeEd]
+    {
+        if (safeEd != nullptr && safeEd->isShowing())
+        {
+            safeEd->grabKeyboardFocus();
+            safeEd->selectAll();
+        }
+    });
     repaint();
 }
 
@@ -479,6 +543,7 @@ void RoutingDiagram::commitNameEdit()
     editingTap = -1;
 
     auto ed = std::move (nameEditor);
+    ed->onTextChange = nullptr;
     ed->onReturnKey = nullptr;
     ed->onEscapeKey = nullptr;
     ed->onFocusLost = nullptr;
@@ -495,11 +560,19 @@ void RoutingDiagram::cancelNameEdit()
     if (nameEditor == nullptr)
         return;
 
+    const int targetTap = editingTap;
+    const auto origName = editingOriginalName;
     editingTap = -1;
+
     auto ed = std::move (nameEditor);
+    ed->onTextChange = nullptr;
     ed->onReturnKey = nullptr;
     ed->onEscapeKey = nullptr;
     ed->onFocusLost = nullptr;
+
+    if (targetTap >= 0 && targetTap < kNumTaps)
+        proc.setTapCustomName (targetTap, origName);
+
     removeChildComponent (ed.get());
     repaint();
 }
@@ -799,8 +872,8 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
 
     const float startAng = -1.78f; // ~11:20
     const float endAng   =  2.76f; // ~8:15 (leaves left-side return arc back to REC head)
-    const float cardW = (outActiveCount > 10) ? 98.0f : 114.0f;
-    const float cardH = (outActiveCount > 10) ? 22.0f : 26.0f;
+    const float cardW = (outActiveCount > 10) ? 116.0f : 148.0f;
+    const float cardH = (outActiveCount > 10) ? 23.0f : 28.0f;
     const juce::Rectangle<float> safeZone (14.0f, 14.0f, juce::jmax (cardW + 16.0f, W - 126.0f), juce::jmax (cardH + 16.0f, H - 28.0f));
 
     float prevParallelDelay = 0.0f;
@@ -1259,7 +1332,7 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
         const auto title = custom.isNotEmpty() ? custom : (plug.isNotEmpty() ? plug : ("Tap " + juce::String (i + 1).paddedLeft ('0', 2)));
 
         drawTapBlockCard (g, info.box, i, title, info.gainLinear,
-                          info.cpuPercent, info.ramBytes, info.pulse, false,
+                          info.cpuPercent, info.ramBytes, info.pulse, true,
                           info.isSerial, info.audible, info.muted, info.soloed, info.hasPlugin,
                           (hoveredTap == i || activeTap == i));
     }

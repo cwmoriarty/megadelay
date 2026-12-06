@@ -19,6 +19,36 @@ juce::String tapId (int tapIndex, const char* suffix)
 {
     return "tap" + juce::String (tapIndex) + suffix;
 }
+
+class TimelineInlineEditor : public juce::TextEditor
+{
+public:
+    TimelineInlineEditor() : juce::TextEditor ("TimelineTapNameEditor") {}
+
+    std::function<void()> onQuickDoubleClick;
+    juce::uint32 openedMs = 0;
+    bool userTyped = false;
+
+    bool keyPressed (const juce::KeyPress& key) override
+    {
+        userTyped = true;
+        const bool handled = juce::TextEditor::keyPressed (key);
+        if (onTextChange != nullptr)
+            onTextChange();
+        return handled;
+    }
+
+    void mouseDoubleClick (const juce::MouseEvent& e) override
+    {
+        if (! userTyped && (juce::Time::getMillisecondCounter() - openedMs) < 420u && onQuickDoubleClick != nullptr)
+        {
+            auto cb = onQuickDoubleClick;
+            cb();
+            return;
+        }
+        juce::TextEditor::mouseDoubleClick (e);
+    }
+};
 } // namespace
 
 MultitapTimeline::MultitapTimeline (MegaDelayProcessor& processor)
@@ -53,12 +83,16 @@ void MultitapTimeline::beginNameEdit (int tapIndex)
 
     commitNameEdit();
     editingTap = tapIndex;
+    editingOriginalName = proc.getTapCustomName (tapIndex);
+    editingStartMs = juce::Time::getMillisecondCounter();
 
-    auto ed = std::make_unique<juce::TextEditor> ("TimelineTapNameEditor");
+    auto ed = std::make_unique<TimelineInlineEditor>();
+    ed->openedMs = editingStartMs;
     ed->setMultiLine (false);
     ed->setReturnKeyStartsNewLine (false);
     ed->setScrollbarsShown (false);
     ed->setPopupMenuEnabled (true);
+    ed->setWantsKeyboardFocus (true);
     ed->setInputRestrictions (32);
     ed->setFont (juce::FontOptions ("Google Sans", 10.0f, juce::Font::bold));
     ed->setIndents (4, 1);
@@ -71,10 +105,15 @@ void MultitapTimeline::beginNameEdit (int tapIndex)
     ed->setColour (juce::TextEditor::focusedOutlineColourId, juce::Colour (0xff8fd4b2));
     ed->setTextToShowWhenEmpty ("Tap " + juce::String (tapIndex + 1).paddedLeft ('0', 2),
                                 juce::Colour (kTlTextMuted));
-    ed->setText (proc.getTapCustomName (tapIndex), false);
+    ed->setText (editingOriginalName, false);
     ed->selectAll();
 
     juce::Component::SafePointer<MultitapTimeline> safeThis (this);
+    ed->onTextChange = [safeThis]
+    {
+        if (safeThis != nullptr && safeThis->nameEditor != nullptr && safeThis->editingTap >= 0)
+            safeThis->proc.setTapCustomName (safeThis->editingTap, safeThis->nameEditor->getText());
+    };
     ed->onReturnKey = [safeThis]
     {
         if (safeThis != nullptr)
@@ -87,14 +126,40 @@ void MultitapTimeline::beginNameEdit (int tapIndex)
     };
     ed->onFocusLost = [safeThis]
     {
+        if (safeThis == nullptr || safeThis->nameEditor == nullptr)
+            return;
+
+        if ((juce::Time::getMillisecondCounter() - safeThis->editingStartMs) < 180u)
+        {
+            safeThis->nameEditor->grabKeyboardFocus();
+            return;
+        }
+        safeThis->commitNameEdit();
+    };
+    ed->onQuickDoubleClick = [safeThis, tapIndex]
+    {
         if (safeThis != nullptr)
-            safeThis->commitNameEdit();
+        {
+            safeThis->cancelNameEdit();
+            if (safeThis->onOpenTapGui != nullptr)
+                safeThis->onOpenTapGui (tapIndex);
+        }
     };
 
     nameEditor = std::move (ed);
     updateNameEditorBounds();
     addAndMakeVisible (*nameEditor);
-    nameEditor->grabKeyboardFocus();
+    nameEditor->toFront (true);
+
+    juce::Component::SafePointer<juce::TextEditor> safeEd (nameEditor.get());
+    juce::MessageManager::callAsync ([safeEd]
+    {
+        if (safeEd != nullptr && safeEd->isShowing())
+        {
+            safeEd->grabKeyboardFocus();
+            safeEd->selectAll();
+        }
+    });
     repaint();
 }
 
@@ -107,6 +172,7 @@ void MultitapTimeline::commitNameEdit()
     editingTap = -1;
 
     auto ed = std::move (nameEditor);
+    ed->onTextChange = nullptr;
     ed->onReturnKey = nullptr;
     ed->onEscapeKey = nullptr;
     ed->onFocusLost = nullptr;
@@ -123,11 +189,19 @@ void MultitapTimeline::cancelNameEdit()
     if (nameEditor == nullptr)
         return;
 
+    const int targetTap = editingTap;
+    const auto origName = editingOriginalName;
     editingTap = -1;
+
     auto ed = std::move (nameEditor);
+    ed->onTextChange = nullptr;
     ed->onReturnKey = nullptr;
     ed->onEscapeKey = nullptr;
     ed->onFocusLost = nullptr;
+
+    if (targetTap >= 0 && targetTap < kNumTaps)
+        proc.setTapCustomName (targetTap, origName);
+
     removeChildComponent (ed.get());
     repaint();
 }

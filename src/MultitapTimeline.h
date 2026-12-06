@@ -46,6 +46,8 @@ private:
     MegaDelayProcessor& proc;
     std::unique_ptr<juce::TextEditor> nameEditor;
     int editingTap = -1;
+    juce::String editingOriginalName;
+    juce::uint32 editingStartMs = 0;
     int hoveredTap = -1;
     int draggedTap = -1;
     bool dragThresholdMet = false;

@@ -642,6 +642,128 @@ void MegaDelayEditor::LimiterLed::paint (juce::Graphics& g)
 }
 
 //==============================================================================
+// MegaDelayEditor::TapResourceMeter
+//==============================================================================
+namespace
+{
+juce::String formatStripRam (size_t bytes, bool compact)
+{
+    if (bytes < 102400u)
+    {
+        const int kb = juce::jmax (1, static_cast<int> ((bytes + 512u) / 1024u));
+        return juce::String (kb) + (compact ? "K" : " KB");
+    }
+
+    const double mb = static_cast<double> (bytes) / (1024.0 * 1024.0);
+    const int dec = (mb < 10.0 && ! compact) ? 2 : 1;
+    return juce::String (mb, dec) + (compact ? "M" : " MB");
+}
+
+class StripInlineEditor : public juce::TextEditor
+{
+public:
+    StripInlineEditor() : juce::TextEditor ("StripTapNameEditor") {}
+
+    std::function<void()> onQuickDoubleClick;
+    juce::uint32 openedMs = 0;
+    bool userTyped = false;
+
+    bool keyPressed (const juce::KeyPress& key) override
+    {
+        userTyped = true;
+        const bool handled = juce::TextEditor::keyPressed (key);
+        if (onTextChange != nullptr)
+            onTextChange();
+        return handled;
+    }
+
+    void mouseDoubleClick (const juce::MouseEvent& e) override
+    {
+        if (! userTyped && (juce::Time::getMillisecondCounter() - openedMs) < 420u && onQuickDoubleClick != nullptr)
+        {
+            auto cb = onQuickDoubleClick;
+            cb();
+            return;
+        }
+        juce::TextEditor::mouseDoubleClick (e);
+    }
+};
+} // namespace
+
+void MegaDelayEditor::TapResourceMeter::updateMetrics (int tapIndex, float newCpuPct, size_t newRamBytes)
+{
+    const float clampedCpu = juce::jlimit (0.0f, 999.0f, newCpuPct);
+    const bool changed = (std::abs (clampedCpu - cpuPct) >= 0.05f) || (newRamBytes != ramUsed);
+    cpuPct = clampedCpu;
+    ramUsed = newRamBytes;
+
+    setTooltip ("Tap " + juce::String (tapIndex + 1).paddedLeft ('0', 2)
+                + " - CPU: " + juce::String (cpuPct, 1) + "%, RAM: " + formatStripRam (ramUsed, false));
+
+    if (changed)
+        repaint();
+}
+
+void MegaDelayEditor::TapResourceMeter::paint (juce::Graphics& g)
+{
+    const auto b = getLocalBounds().toFloat();
+    if (b.isEmpty())
+        return;
+
+    g.setColour (juce::Colour (kBgVfdScreen));
+    g.fillRoundedRectangle (b, 1.5f);
+    g.setColour (juce::Colour (kVfdBezel));
+    g.drawRoundedRectangle (b.reduced (0.5f), 1.5f, 1.0f);
+
+    const bool showTags = b.getWidth() >= 70.0f;
+    const bool wide = b.getWidth() >= 96.0f;
+    auto inner = b.reduced (3.0f, 2.0f);
+    auto topRow = inner.removeFromTop (inner.getHeight() * 0.5f);
+    auto botRow = inner;
+
+    auto drawMeterRow = [&] (juce::Rectangle<float> row, const char* tag, float normFill, const juce::String& valText, bool warnHigh)
+    {
+        if (showTags)
+        {
+            const auto tagRect = row.removeFromLeft (wide ? 22.0f : 18.0f);
+            g.setFont (juce::FontOptions ("Google Sans", wide ? 7.5f : 7.0f, juce::Font::bold));
+            g.setColour (juce::Colour (kTextMuted));
+            g.drawText (tag, tagRect, juce::Justification::centredLeft, false);
+        }
+
+        const int segs = wide ? 5 : 3;
+        const float barAreaW = wide ? 24.0f : 12.0f;
+        auto barArea = row.removeFromLeft (barAreaW).reduced (0.0f, 1.8f);
+        const float gap = 1.2f;
+        const float segW = juce::jmax (2.0f, (barArea.getWidth() - gap * static_cast<float> (segs - 1)) / static_cast<float> (segs));
+        const int litCount = juce::roundToInt (juce::jlimit (0.0f, 1.0f, normFill) * static_cast<float> (segs));
+
+        for (int s = 0; s < segs; ++s)
+        {
+            const float sx = barArea.getX() + static_cast<float> (s) * (segW + gap);
+            const bool lit = s < litCount;
+            const auto col = (warnHigh && s == segs - 1) ? juce::Colour (kSoloAmber) : juce::Colour (kAccentGreen);
+            g.setColour (lit ? col : juce::Colour (0xff121916));
+            g.fillRect (sx, barArea.getY(), segW, juce::jmax (2.5f, barArea.getHeight()));
+        }
+
+        row.removeFromLeft (2.0f);
+        g.setFont (juce::FontOptions ("Google Sans", 8.0f, juce::Font::bold));
+        g.setColour (juce::Colour (0xffffffff));
+        g.drawFittedText (valText, row.toNearestInt(), juce::Justification::centredRight, 1, 1.0f);
+    };
+
+    const float cpuNorm = juce::jlimit (0.0f, 1.0f, cpuPct / 10.0f);
+    const double ramMb = static_cast<double> (ramUsed) / (1024.0 * 1024.0);
+    const float ramNorm = (ramUsed > 0)
+                              ? juce::jlimit (0.08f, 1.0f, static_cast<float> (std::log10 (juce::jmax (0.02, ramMb * 16.0)) / 3.0))
+                              : 0.0f;
+
+    drawMeterRow (topRow, "CPU", cpuNorm, juce::String (cpuPct, 1) + "%", cpuPct >= 7.5f);
+    drawMeterRow (botRow, "RAM", ramNorm, formatStripRam (ramUsed, ! wide), false);
+}
+
+//==============================================================================
 // MegaDelayEditor::TapStrip
 //==============================================================================
 MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProcessor& processor, int tapIndex)
@@ -652,29 +774,12 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
 
     titleLabel.setText ("Empty", juce::dontSendNotification);
     configureSmallLabel (titleLabel, juce::Justification::centredLeft, 11.5f, juce::Colour (kTextSecond));
-    titleLabel.setEditable (true, true, false);
-    titleLabel.setColour (juce::Label::backgroundWhenEditingColourId, juce::Colour (kBgVfdScreen));
-    titleLabel.setColour (juce::Label::textWhenEditingColourId, juce::Colour (kAccentGreen));
-    titleLabel.setColour (juce::Label::outlineWhenEditingColourId, juce::Colour (kAccentGreen));
-    titleLabel.onEditorShow = [this]
-    {
-        if (auto* ed = titleLabel.getCurrentTextEditor())
-        {
-            const auto custom = proc.getTapCustomName (index);
-            ed->setText (custom, false);
-            ed->selectAll();
-        }
-    };
-    titleLabel.onTextChange = [this]
-    {
-        proc.setTapCustomName (index, titleLabel.getText());
-        refreshDynamicState (editor.hostWindows[static_cast<size_t> (index)] != nullptr);
-    };
-    titleLabel.onEditorHide = [this]
-    {
-        refreshDynamicState (editor.hostWindows[static_cast<size_t> (index)] != nullptr);
-    };
+    titleLabel.setEditable (false, true, false);
+    titleLabel.setInterceptsMouseClicks (false, false);
     addAndMakeVisible (titleLabel);
+
+    resourceMeter.updateMetrics (index, 0.0f, proc.getTapMemoryBytes (index));
+    addAndMakeVisible (resourceMeter);
 
     configureToggleTextButton (sleepBtn);
     sleepBtn.setTooltip ("AutoSleep: suspends hosted plugin processing after 500 ms below -80 dB");
@@ -686,7 +791,7 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
         configureActionButton (sourceBtn);
         sourceBtn.setButtonText ("IN");
         sourceBtn.setEnabled (false);
-        sourceBtn.setTooltip ("Tap 1 reads directly from the master delay buffer");
+        sourceBtn.setTooltip ("Tap 1 reads directly from the input delay buffer");
     }
     else
     {
@@ -706,7 +811,7 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
     subdivBox.setColour (juce::ComboBox::backgroundColourId, juce::Colour (kBgVfdScreen));
     subdivBox.setColour (juce::ComboBox::textColourId, juce::Colour (kAccentGreen));
     subdivBox.setColour (juce::ComboBox::outlineColourId, juce::Colour (kVfdBezel));
-    subdivBox.setTooltip ("Tap delay multiplier relative to Master Time");
+    subdivBox.setTooltip ("Tap delay multiplier relative to Base Delay Time");
     addAndMakeVisible (subdivBox);
     subdivAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, paramId ("subdiv"), subdivBox);
 
@@ -800,6 +905,161 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
     gainSlider.updateText();
 
     setRowMode (true);
+}
+
+MegaDelayEditor::TapStrip::~TapStrip()
+{
+    cancelNameEdit();
+}
+
+void MegaDelayEditor::TapStrip::updateNameEditorBounds()
+{
+    if (nameEditor == nullptr)
+        return;
+
+    auto b = titleLabel.getBounds();
+    if (rowMode)
+        b.setWidth (juce::jmax (108, b.getWidth()));
+    b.setHeight (juce::jmax (18, b.getHeight()));
+    nameEditor->setBounds (b.constrainedWithin (getLocalBounds().reduced (2)));
+}
+
+void MegaDelayEditor::TapStrip::beginNameEdit()
+{
+    commitNameEdit();
+    editingOriginalName = proc.getTapCustomName (index);
+    editingStartMs = juce::Time::getMillisecondCounter();
+
+    auto ed = std::make_unique<StripInlineEditor>();
+    ed->openedMs = editingStartMs;
+    ed->setMultiLine (false);
+    ed->setReturnKeyStartsNewLine (false);
+    ed->setScrollbarsShown (false);
+    ed->setPopupMenuEnabled (true);
+    ed->setWantsKeyboardFocus (true);
+    ed->setInputRestrictions (32);
+    ed->setFont (juce::FontOptions ("Google Sans", 11.0f, juce::Font::bold));
+    ed->setIndents (4, 1);
+    ed->setBorder (juce::BorderSize<int> (1));
+    ed->setColour (juce::TextEditor::backgroundColourId, juce::Colour (kBgVfdScreen));
+    ed->setColour (juce::TextEditor::textColourId, juce::Colour (kAccentGreen));
+    ed->setColour (juce::TextEditor::highlightColourId, juce::Colour (0x4474c69d));
+    ed->setColour (juce::TextEditor::highlightedTextColourId, juce::Colour (0xffffffff));
+    ed->setColour (juce::TextEditor::outlineColourId, juce::Colour (kAccentGreen));
+    ed->setColour (juce::TextEditor::focusedOutlineColourId, juce::Colour (0xff8fd4b2));
+    ed->setTextToShowWhenEmpty ("Tap " + juce::String (index + 1).paddedLeft ('0', 2),
+                                juce::Colour (kTextMuted));
+    ed->setText (editingOriginalName, false);
+    ed->selectAll();
+
+    juce::Component::SafePointer<TapStrip> safeThis (this);
+    ed->onTextChange = [safeThis]
+    {
+        if (safeThis != nullptr && safeThis->nameEditor != nullptr)
+            safeThis->proc.setTapCustomName (safeThis->index, safeThis->nameEditor->getText());
+    };
+    ed->onReturnKey = [safeThis]
+    {
+        if (safeThis != nullptr)
+            safeThis->commitNameEdit();
+    };
+    ed->onEscapeKey = [safeThis]
+    {
+        if (safeThis != nullptr)
+            safeThis->cancelNameEdit();
+    };
+    ed->onFocusLost = [safeThis]
+    {
+        if (safeThis == nullptr || safeThis->nameEditor == nullptr)
+            return;
+
+        if ((juce::Time::getMillisecondCounter() - safeThis->editingStartMs) < 180u)
+        {
+            safeThis->nameEditor->grabKeyboardFocus();
+            return;
+        }
+        safeThis->commitNameEdit();
+    };
+    ed->onQuickDoubleClick = [safeThis]
+    {
+        if (safeThis != nullptr)
+        {
+            safeThis->cancelNameEdit();
+            safeThis->editor.openTapGuiOrLoadMenu (safeThis->index);
+        }
+    };
+
+    nameEditor = std::move (ed);
+    updateNameEditorBounds();
+    addAndMakeVisible (*nameEditor);
+    nameEditor->toFront (true);
+
+    juce::Component::SafePointer<juce::TextEditor> safeEd (nameEditor.get());
+    juce::MessageManager::callAsync ([safeEd]
+    {
+        if (safeEd != nullptr && safeEd->isShowing())
+        {
+            safeEd->grabKeyboardFocus();
+            safeEd->selectAll();
+        }
+    });
+    repaint();
+}
+
+void MegaDelayEditor::TapStrip::commitNameEdit()
+{
+    if (nameEditor == nullptr)
+        return;
+
+    auto ed = std::move (nameEditor);
+    ed->onTextChange = nullptr;
+    ed->onReturnKey = nullptr;
+    ed->onEscapeKey = nullptr;
+    ed->onFocusLost = nullptr;
+
+    proc.setTapCustomName (index, ed->getText());
+    removeChildComponent (ed.get());
+    refreshDynamicState (editor.hostWindows[static_cast<size_t> (index)] != nullptr);
+    repaint();
+}
+
+void MegaDelayEditor::TapStrip::cancelNameEdit()
+{
+    if (nameEditor == nullptr)
+        return;
+
+    auto ed = std::move (nameEditor);
+    ed->onTextChange = nullptr;
+    ed->onReturnKey = nullptr;
+    ed->onEscapeKey = nullptr;
+    ed->onFocusLost = nullptr;
+
+    proc.setTapCustomName (index, editingOriginalName);
+    removeChildComponent (ed.get());
+    refreshDynamicState (editor.hostWindows[static_cast<size_t> (index)] != nullptr);
+    repaint();
+}
+
+void MegaDelayEditor::TapStrip::mouseDown (const juce::MouseEvent&)
+{
+    if (nameEditor != nullptr)
+        commitNameEdit();
+}
+
+void MegaDelayEditor::TapStrip::mouseUp (const juce::MouseEvent& e)
+{
+    if (! e.mouseWasDraggedSinceMouseDown() && e.getNumberOfClicks() == 1)
+    {
+        const auto titleHit = titleLabel.getBounds().expanded (2).toFloat();
+        if (titleHit.contains (e.position) || badgeBounds.expanded (2.0f).contains (e.position))
+            beginNameEdit();
+    }
+}
+
+void MegaDelayEditor::TapStrip::mouseDoubleClick (const juce::MouseEvent&)
+{
+    cancelNameEdit();
+    editor.openTapGuiOrLoadMenu (index);
 }
 
 void MegaDelayEditor::TapStrip::setRowMode (bool isRowMode)
@@ -905,70 +1165,79 @@ void MegaDelayEditor::TapStrip::resized()
     if (rowMode)
     {
         auto r = getLocalBounds().reduced (8, 5);
+        const int extraFlex = juce::jmax (0, r.getWidth() - 1024);
         const float cy = static_cast<float> (getHeight()) * 0.5f;
 
-        const auto ledSlot = r.removeFromLeft (12);
+        const auto ledSlot = r.removeFromLeft (10);
         ledCentre = { static_cast<float> (ledSlot.getCentreX()), cy };
-        r.removeFromLeft (4);
+        r.removeFromLeft (3);
 
-        const auto badgeSlot = r.removeFromLeft (22);
-        badgeBounds = badgeSlot.toFloat().withSizeKeepingCentre (22.0f, 16.0f);
+        const auto badgeSlot = r.removeFromLeft (20);
+        badgeBounds = badgeSlot.toFloat().withSizeKeepingCentre (20.0f, 16.0f);
         r.removeFromLeft (4);
 
         const int btnH = juce::jmin (24, r.getHeight());
         auto placeV = [btnH] (juce::Rectangle<int> slot) { return slot.withSizeKeepingCentre (slot.getWidth(), btnH); };
 
-        titleLabel.setBounds (r.removeFromLeft (94));
-        r.removeFromLeft (4);
+        const int titleW = 80 + juce::jmin (42, extraFlex / 4);
+        titleLabel.setBounds (r.removeFromLeft (titleW));
+        r.removeFromLeft (3);
         sleepBtn.setBounds (placeV (r.removeFromLeft (62)));
-        r.removeFromLeft (4);
-        sourceBtn.setBounds (placeV (r.removeFromLeft (24)));
-
-        stageArrowPos[0] = static_cast<float> (r.removeFromLeft (8).getCentreX());
-
-        subdivBox.setBounds (placeV (r.removeFromLeft (54)));
-        r.removeFromLeft (4);
-        delayReadoutLabel.setBounds (placeV (r.removeFromLeft (64)).withSizeKeepingCentre (64, 18));
-
-        stageArrowPos[1] = static_cast<float> (r.removeFromLeft (8).getCentreX());
-
-        loadBtn.setBounds (placeV (r.removeFromLeft (38)));
         r.removeFromLeft (3);
-        clearBtn.setBounds (placeV (r.removeFromLeft (34)));
-        r.removeFromLeft (3);
-        guiBtn.setBounds (placeV (r.removeFromLeft (32)));
-        r.removeFromLeft (3);
-        bypassBtn.setBounds (placeV (r.removeFromLeft (32)));
+        sourceBtn.setBounds (placeV (r.removeFromLeft (22)));
 
-        stageArrowPos[2] = static_cast<float> (r.removeFromLeft (8).getCentreX());
+        stageArrowPos[0] = static_cast<float> (r.removeFromLeft (6).getCentreX());
 
-        phaseBtn.setBounds (placeV (r.removeFromLeft (24)));
+        subdivBox.setBounds (placeV (r.removeFromLeft (50)));
         r.removeFromLeft (3);
-        muteBtn.setBounds (placeV (r.removeFromLeft (22)));
-        r.removeFromLeft (3);
-        soloBtn.setBounds (placeV (r.removeFromLeft (22)));
+        delayReadoutLabel.setBounds (placeV (r.removeFromLeft (58)).withSizeKeepingCentre (58, 18));
 
-        stageArrowPos[3] = static_cast<float> (r.removeFromLeft (8).getCentreX());
+        stageArrowPos[1] = static_cast<float> (r.removeFromLeft (6).getCentreX());
+
+        loadBtn.setBounds (placeV (r.removeFromLeft (36)));
+        r.removeFromLeft (2);
+        clearBtn.setBounds (placeV (r.removeFromLeft (31)));
+        r.removeFromLeft (2);
+        guiBtn.setBounds (placeV (r.removeFromLeft (29)));
+        r.removeFromLeft (2);
+        bypassBtn.setBounds (placeV (r.removeFromLeft (30)));
+        r.removeFromLeft (3);
+
+        const int meterW = 72 + juce::jmin (14, extraFlex / 12);
+        const int meterH = juce::jmin (26, r.getHeight());
+        resourceMeter.setBounds (r.removeFromLeft (meterW).withSizeKeepingCentre (meterW, meterH));
+
+        stageArrowPos[2] = static_cast<float> (r.removeFromLeft (6).getCentreX());
+
+        phaseBtn.setBounds (placeV (r.removeFromLeft (22)));
+        r.removeFromLeft (2);
+        muteBtn.setBounds (placeV (r.removeFromLeft (21)));
+        r.removeFromLeft (2);
+        soloBtn.setBounds (placeV (r.removeFromLeft (21)));
+
+        stageArrowPos[3] = static_cast<float> (r.removeFromLeft (6).getCentreX());
 
         // Split remaining horizontal width evenly across LPF, HPF, PAN, and DB linear faders
-        constexpr int kLabelsAndGaps = 28 + 28 + 30 + 24 + 18;
+        constexpr int kLabelsAndGaps = 26 + 26 + 28 + 22 + 18;
         const int sliderTotal = juce::jmax (272, r.getWidth() - kLabelsAndGaps);
         const int sW = sliderTotal / 4;
 
-        lpLabel.setBounds (r.removeFromLeft (28));
+        lpLabel.setBounds (r.removeFromLeft (26));
         lpSlider.setBounds (r.removeFromLeft (sW));
         r.removeFromLeft (6);
 
-        hpLabel.setBounds (r.removeFromLeft (28));
+        hpLabel.setBounds (r.removeFromLeft (26));
         hpSlider.setBounds (r.removeFromLeft (sW));
         r.removeFromLeft (6);
 
-        pnLabel.setBounds (r.removeFromLeft (30));
+        pnLabel.setBounds (r.removeFromLeft (28));
         pnSlider.setBounds (r.removeFromLeft (sW));
         r.removeFromLeft (6);
 
-        gainLabel.setBounds (r.removeFromLeft (24));
+        gainLabel.setBounds (r.removeFromLeft (22));
         gainSlider.setBounds (r);
+
+        updateNameEditorBounds();
         return;
     }
 
@@ -985,33 +1254,36 @@ void MegaDelayEditor::TapStrip::resized()
     r.removeFromTop (3);
     titleLabel.setBounds (r.removeFromTop (16));
 
-    stageArrowPos[0] = static_cast<float> (r.removeFromTop (8).getCentreY());
+    stageArrowPos[0] = static_cast<float> (r.removeFromTop (7).getCentreY());
 
-    auto subdivRow = r.removeFromTop (22);
+    auto subdivRow = r.removeFromTop (21);
     sourceBtn.setBounds (subdivRow.removeFromLeft (26));
     subdivRow.removeFromLeft (4);
     subdivBox.setBounds (subdivRow);
 
-    r.removeFromTop (3);
-    delayReadoutLabel.setBounds (r.removeFromTop (18));
+    r.removeFromTop (2);
+    delayReadoutLabel.setBounds (r.removeFromTop (17));
 
-    stageArrowPos[1] = static_cast<float> (r.removeFromTop (8).getCentreY());
+    stageArrowPos[1] = static_cast<float> (r.removeFromTop (7).getCentreY());
 
     const int halfW = (r.getWidth() - 4) / 2;
-    auto vstRow1 = r.removeFromTop (22);
+    auto vstRow1 = r.removeFromTop (21);
     loadBtn.setBounds (vstRow1.removeFromLeft (halfW));
     vstRow1.removeFromLeft (4);
     clearBtn.setBounds (vstRow1);
 
-    r.removeFromTop (3);
-    auto vstRow2 = r.removeFromTop (22);
+    r.removeFromTop (2);
+    auto vstRow2 = r.removeFromTop (21);
     guiBtn.setBounds (vstRow2.removeFromLeft (halfW));
     vstRow2.removeFromLeft (4);
     bypassBtn.setBounds (vstRow2);
 
-    stageArrowPos[2] = static_cast<float> (r.removeFromTop (8).getCentreY());
+    r.removeFromTop (3);
+    resourceMeter.setBounds (r.removeFromTop (22));
 
-    auto pmsRow = r.removeFromTop (22);
+    stageArrowPos[2] = static_cast<float> (r.removeFromTop (7).getCentreY());
+
+    auto pmsRow = r.removeFromTop (21);
     const int thirdW = (pmsRow.getWidth() - 6) / 3;
     phaseBtn.setBounds (pmsRow.removeFromLeft (thirdW));
     pmsRow.removeFromLeft (3);
@@ -1041,6 +1313,8 @@ void MegaDelayEditor::TapStrip::resized()
     pnSlider.setBounds (r.removeFromLeft (halfW));
     r.removeFromLeft (4);
     gainSlider.setBounds (r);
+
+    updateNameEditorBounds();
 }
 
 void MegaDelayEditor::TapStrip::refreshDynamicState (bool guiWindowOpen)
@@ -1062,11 +1336,12 @@ void MegaDelayEditor::TapStrip::refreshDynamicState (bool guiWindowOpen)
 
     const float ms = proc.getTapEffectiveDelayMs (index);
     delayReadoutLabel.setText (juce::String (ms, 1) + " MS", juce::dontSendNotification);
+    resourceMeter.updateMetrics (index, proc.getTapCpuPercent (index), proc.getTapMemoryBytes (index));
 
     const auto name = slot.getPluginName();
     const auto custom = proc.getTapCustomName (index);
 
-    if (! titleLabel.isBeingEdited())
+    if (nameEditor == nullptr)
     {
         const auto slotStr = (hasPlugin && name.isNotEmpty()) ? name : juce::String ("Empty");
         const auto display = custom.isNotEmpty() ? (custom + juce::String::fromUTF8 (" \xc2\xb7 ") + slotStr) : slotStr;
@@ -1075,7 +1350,7 @@ void MegaDelayEditor::TapStrip::refreshDynamicState (bool guiWindowOpen)
                               (hasPlugin && name.isNotEmpty()) ? juce::Colour (kAccentGreen)
                                                                : (custom.isNotEmpty() ? juce::Colour (kTextPrimary)
                                                                                       : juce::Colour (kTextSecond)));
-        titleLabel.setTooltip ("Tap " + juce::String (index + 1).paddedLeft ('0', 2) + ": " + display + " (double-click to rename tap)");
+        titleLabel.setTooltip ("Tap " + juce::String (index + 1).paddedLeft ('0', 2) + ": " + display + " (click to rename, double-click empty to Load)");
     }
 
     guiBtn.setEnabled (hasPlugin);
@@ -1093,6 +1368,12 @@ void MegaDelayEditor::TapStrip::refreshDynamicState (bool guiWindowOpen)
 
 void MegaDelayEditor::TapStrip::showLoadMenu()
 {
+    if (editor.onShowLoadMenuForTest != nullptr)
+    {
+        editor.onShowLoadMenuForTest (index);
+        return;
+    }
+
     juce::PopupMenu menu;
     menu.addItem (1, "Scan Plugins...");
     menu.addItem (2, "Load VST3 / AU File...");
@@ -1115,7 +1396,18 @@ void MegaDelayEditor::TapStrip::showLoadMenu()
     const int tapIdx = index;
     juce::Component::SafePointer<MegaDelayEditor> safeEd (&editor);
 
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&loadBtn),
+    juce::PopupMenu::Options menuOpts;
+    if (loadBtn.isShowing())
+    {
+        menuOpts = menuOpts.withTargetComponent (&loadBtn);
+    }
+    else
+    {
+        const auto pt = juce::Desktop::getInstance().getMainMouseSource().getScreenPosition().roundToInt();
+        menuOpts = menuOpts.withTargetScreenArea (juce::Rectangle<int> (pt.x, pt.y, 2, 2));
+    }
+
+    menu.showMenuAsync (menuOpts,
                         [safeEd, tapIdx, types] (int result)
     {
         if (safeEd == nullptr || result == 0)
@@ -1164,6 +1456,7 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
     lookAndFeel.setColourScheme (scheme);
     lookAndFeel.setDefaultSansSerifTypefaceName ("Google Sans");
     setLookAndFeel (&lookAndFeel);
+    setWantsKeyboardFocus (true);
 
     auto& apvts = proc.getAPVTS();
 
@@ -1174,7 +1467,7 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
     configureSmallLabel (timeLabel, juce::Justification::centredLeft, 11.5f, juce::Colour (kTextSecond));
     addAndMakeVisible (timeLabel);
     configureLinearSlider (timeSlider, juce::Slider::LinearHorizontal, 68, 20);
-    timeSlider.setTooltip ("Master base delay time (1 to 4000 MS)");
+    timeSlider.setTooltip ("Base Delay Time");
     addAndMakeVisible (timeSlider);
     timeAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "timeMs", timeSlider);
     timeSlider.textFromValueFunction = [] (double val) { return juce::String (val, 1) + " MS"; };
@@ -1202,7 +1495,7 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
     configureSmallLabel (feedbackLabel, juce::Justification::centredLeft, 11.5f, juce::Colour (kTextSecond));
     addAndMakeVisible (feedbackLabel);
     configureLinearSlider (feedbackSlider, juce::Slider::LinearHorizontal, 48, 20);
-    feedbackSlider.setTooltip ("Global feedback recirculation (0% to 120%)");
+    feedbackSlider.setTooltip ("Feedback Percent");
     addAndMakeVisible (feedbackSlider);
     feedbackAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "feedback", feedbackSlider);
     feedbackSlider.textFromValueFunction = [] (double val) { return juce::String (juce::roundToInt (val * 100.0)) + "%"; };
@@ -1212,7 +1505,7 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
     configureSmallLabel (mixLabel, juce::Justification::centredLeft, 11.5f, juce::Colour (kTextSecond));
     addAndMakeVisible (mixLabel);
     configureLinearSlider (mixSlider, juce::Slider::LinearHorizontal, 48, 20);
-    mixSlider.setTooltip ("Wet tap mix level (0% to 100%)");
+    mixSlider.setTooltip ("Wet Mix Percent");
     addAndMakeVisible (mixSlider);
     mixAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "mix", mixSlider);
     mixSlider.textFromValueFunction = [] (double val) { return juce::String (juce::roundToInt (val * 100.0)) + "%"; };
@@ -1294,10 +1587,10 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
     panicBtn.onClick = [this] { proc.panic(); };
     addAndMakeVisible (panicBtn);
 
-    timeline.onOpenTapGui = [this] (int idx) { openHostWindow (idx); };
+    timeline.onOpenTapGui = [this] (int idx) { openTapGuiOrLoadMenu (idx); };
     addAndMakeVisible (timeline);
 
-    routingDiagram.onOpenTapGui = [this] (int idx) { openHostWindow (idx); };
+    routingDiagram.onOpenTapGui = [this] (int idx) { openTapGuiOrLoadMenu (idx); };
     addChildComponent (routingDiagram);
 
     tapViewport.setViewedComponent (&tapContainer, false);
@@ -1703,6 +1996,21 @@ void MegaDelayEditor::timerCallback()
             strip->refreshDynamicState (guiOpen);
         }
     }
+}
+
+void MegaDelayEditor::openTapGuiOrLoadMenu (int tapIndex)
+{
+    if (tapIndex < 0 || tapIndex >= kNumTaps)
+        return;
+
+    if (proc.getSlot (tapIndex).hasInstance())
+    {
+        openHostWindow (tapIndex);
+        return;
+    }
+
+    if (auto* strip = tapStrips[static_cast<size_t> (tapIndex)].get())
+        strip->showLoadMenu();
 }
 
 void MegaDelayEditor::openHostWindow (int tapIndex)
