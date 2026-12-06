@@ -63,7 +63,8 @@ public:
                      bool freezeEnabled = false,
                      bool momentaryRubber = false,
                      bool momentaryBrake = false,
-                     float freezeLoopSamples = 22050.0f);
+                     float freezeLoopSamples = 22050.0f,
+                     int stereoMode = 0);
 
     void pushFeedback (const float* fbL, const float* fbR, int numSamples, bool freezeEnabled = false);
     void readTapSample (int sampleIdxInBlock, int blockSamples, float delaySamples, float& outL, float& outR) const noexcept;
@@ -177,7 +178,10 @@ public:
                        int filterMode = 0,
                        float filterResonance = 0.0f,
                        float dispersionAmount = 0.0f,
-                       float attackAmount = 0.0f);
+                       float attackAmount = 0.0f,
+                       int xoverBand = 0,
+                       float xoverFreqHz = 350.0f,
+                       int chanMode = 0);
 
     HostedSlot& getSlot() noexcept { return slot; }
     const HostedSlot& getSlot() const noexcept { return slot; }
@@ -189,7 +193,8 @@ public:
         const size_t dryBytes   = static_cast<size_t> (drySlotBuffer.getNumChannels() * drySlotBuffer.getNumSamples()) * sizeof (float);
         const size_t grainBytes = static_cast<size_t> (grainBuffer.getNumChannels() * grainBuffer.getNumSamples()) * sizeof (float);
         const size_t apBytes    = static_cast<size_t> (allpassBuffer.getNumChannels() * allpassBuffer.getNumSamples()) * sizeof (float);
-        return dryBytes + grainBytes + apBytes + sizeof (Layer3TapStrip);
+        const size_t haasBytes  = static_cast<size_t> (haasBuffer.getNumChannels() * haasBuffer.getNumSamples()) * sizeof (float);
+        return dryBytes + grainBytes + apBytes + haasBytes + sizeof (Layer3TapStrip);
     }
 
 private:
@@ -197,12 +202,19 @@ private:
     void processPlayheadPitchAndReverse (juce::AudioBuffer<float>& buf, int numSamples, bool reverse, int pitchSemitones) noexcept;
     void processAllpassDispersion (juce::AudioBuffer<float>& buf, int numSamples, float amount) noexcept;
     void processAttackSoftener (juce::AudioBuffer<float>& buf, int numSamples, float attackAmt) noexcept;
+    void processHaasOffset (juce::AudioBuffer<float>& buf, int numSamples, bool lagRightChannel) noexcept;
 
     HostedSlot slot;
+    juce::dsp::LinkwitzRileyFilter<float> xoverFilter;
+    int lastXoverBand = 0;
     juce::dsp::StateVariableTPTFilter<float> loCutFilter;
     juce::dsp::StateVariableTPTFilter<float> hiCutFilter;
     juce::dsp::StateVariableTPTFilter<float> synthFilter2;
     juce::AudioBuffer<float> drySlotBuffer;
+
+    static constexpr int kHaasBufSize = 2048;
+    juce::AudioBuffer<float> haasBuffer;
+    int haasWritePos = 0;
 
     // Pre-allocated granular pitch/reverse buffer (zero audio-thread allocations)
     static constexpr int kGrainBufSize = 4096;
@@ -242,14 +254,17 @@ public:
     void processFeedbackReturn (juce::AudioBuffer<float>& fbBuffer,
                                 int numSamples,
                                 float feedbackAmount,
-                                bool fbCompressorEnabled = false);
+                                bool fbCompressorEnabled = false,
+                                int stereoMode = 0);
     void processMasterOutput (juce::AudioBuffer<float>& outBuffer,
                               const juce::AudioBuffer<float>& dryBuffer,
                               const juce::AudioBuffer<float>& wetBuffer,
                               int numSamples,
                               float mixAmount,
                               bool killDry,
-                              float duckAmount = 0.0f);
+                              float duckAmount = 0.0f,
+                              int stereoMode = 0,
+                              float stereoWidth = 1.0f);
 
     void triggerPanic() noexcept { panicFlag.store (true, std::memory_order_release); }
     bool consumePanic() noexcept { return panicFlag.exchange (false, std::memory_order_acq_rel); }
@@ -263,13 +278,23 @@ public:
     }
 
 private:
+    static constexpr int kDimBufSize = 2048;
+
     std::array<juce::dsp::IIR::Filter<float>, 2> dcBlockFb;
     std::array<juce::dsp::IIR::Filter<float>, 2> dcBlockOut;
     juce::dsp::Limiter<float> limiter;
 
+    juce::AudioBuffer<float> dimBuffer;
+    int dimWritePos = 0;
+    double dimPhaseA = 0.0;
+    double dimPhaseB = 0.25;
+    std::array<float, 2> dimCrossLp { 0.0f, 0.0f };
+    double currentSampleRate = 44100.0;
+
     juce::SmoothedValue<float> smoothFeedback;
     juce::SmoothedValue<float> smoothMix;
     juce::SmoothedValue<float> smoothDryGain;
+    juce::SmoothedValue<float> smoothStereoWidth;
 
     float fbCompEnv = 0.0f;
     float duckEnv = 0.0f;

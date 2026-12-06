@@ -86,7 +86,23 @@ public:
 
     void applyVstMacroEscalation (float macroNormalized);
     void pollVstMacroAutomation();
+    int getTapMacroParamIndex (int tapIndex) const noexcept;
+    void setTapMacroParamIndex (int tapIndex, int paramIndex) noexcept;
+    float getTapMacroMin (int tapIndex) const noexcept;
+    float getTapMacroMax (int tapIndex) const noexcept;
     bool hasActiveTapBucketBEffects (int tapIndex) const noexcept;
+
+    // User Presets (.mdpreset) on disk
+    juce::File getUserPresetsDirectory() const;
+    void setUserPresetsDirectoryForTest (const juce::File& dir);
+    juce::Array<juce::File> getUserPresetFiles() const;
+    bool saveUserPreset (const juce::String& presetName, juce::File* outFile = nullptr);
+    bool saveUserPresetToFile (const juce::File& file, const juce::String& displayNameOverride = {});
+    bool loadUserPresetFromFile (const juce::File& file);
+    bool deleteUserPreset (const juce::File& file);
+    bool isUserPresetActive() const;
+    juce::File getActiveUserPresetFile() const;
+    juce::String getActivePresetDisplayName() const;
 
     bool getStackVerticalPref() const noexcept { return stackVerticalPref.load (std::memory_order_acquire); }
     void setStackVerticalPref (bool vertical) noexcept { stackVerticalPref.store (vertical, std::memory_order_release); }
@@ -129,6 +145,10 @@ private:
         std::atomic<float>* freeze = nullptr;
         std::atomic<float>* delayOff = nullptr;
         std::atomic<float>* vstMacro = nullptr;
+        std::atomic<float>* xoverMode = nullptr;
+        std::atomic<float>* xoverFreq = nullptr;
+        std::atomic<float>* stereoMode = nullptr;
+        std::atomic<float>* stereoWidth = nullptr;
     };
 
     struct RawTapParams
@@ -154,6 +174,10 @@ private:
         std::atomic<float>* res = nullptr;
         std::atomic<float>* disp = nullptr;
         std::atomic<float>* attack = nullptr;
+        std::atomic<float>* band = nullptr;
+        std::atomic<float>* msMode = nullptr;
+        std::atomic<float>* macroMin = nullptr;
+        std::atomic<float>* macroMax = nullptr;
     };
 
     struct PendingTapRestore
@@ -167,6 +191,8 @@ private:
     void processInternal (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi, bool isBypassed);
     void processChunk (int chunkSamples, juce::AudioPlayHead* activePlayHead, bool isBypassed);
     void applyTapRestores (std::array<PendingTapRestore, kNumTaps> restores);
+    std::unique_ptr<juce::XmlElement> createStateXml (const juce::String& presetNameAttr = {}) const;
+    void loadStateFromXml (const juce::XmlElement& root);
     void startDefaultPluginScanIfEmpty();
 
     class AutoPluginScanner;
@@ -212,12 +238,18 @@ private:
     std::atomic<bool> momentaryBrake  { false };
     std::atomic<bool> momentaryWarp   { false };
     float lastAppliedVstMacro = 0.0f;
+    std::array<std::atomic<int>, kNumTaps> tapMacroParamIndices {};
 
     std::array<std::atomic<float>, kNumTaps> tapCpuPct {};
     std::array<float, kNumTaps> tapCpuSmoothed {};
 
     mutable juce::CriticalSection tapNamesLock;
     std::array<juce::String, kMaxTaps> customTapNames;
+
+    mutable juce::CriticalSection userPresetLock;
+    juce::File userPresetsDirOverride;
+    juce::File activeUserPresetFile;
+    juce::String activeUserPresetName;
 
     mutable juce::CriticalSection disabledPluginsLock;
     juce::StringArray disabledPluginIds;

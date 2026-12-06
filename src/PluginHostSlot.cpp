@@ -125,7 +125,6 @@ bool HostedSlot::loadPlugin (const juce::PluginDescription& desc,
 
     const double sr = sampleRate > 0.0 ? sampleRate : 44100.0;
     const int bs = juce::jmax (64, blockSize);
-    const size_t memBefore = queryProcessMemoryBytes();
 
     juce::String err;
     auto newInst = fm.createPluginInstance (desc, sr, bs, err);
@@ -135,6 +134,24 @@ bool HostedSlot::loadPlugin (const juce::PluginDescription& desc,
             *errorOut = err;
         return false;
     }
+
+    return loadPluginInstance (std::move (newInst), desc, sr, bs, deletionPool, initialState);
+}
+
+bool HostedSlot::loadPluginInstance (std::unique_ptr<juce::AudioPluginInstance> newInst,
+                                     const juce::PluginDescription& desc,
+                                     double sampleRate,
+                                     int blockSize,
+                                     DeletionPool* deletionPool,
+                                     const juce::MemoryBlock* initialState)
+{
+    jassert (juce::MessageManager::getInstance()->isThisTheMessageThread());
+    if (newInst == nullptr)
+        return false;
+
+    const double sr = sampleRate > 0.0 ? sampleRate : 44100.0;
+    const int bs = juce::jmax (64, blockSize);
+    const size_t memBefore = queryProcessMemoryBytes();
 
     newInst->enableAllBuses();
 
@@ -339,9 +356,9 @@ bool HostedSlot::getState (juce::PluginDescription& outDesc, juce::MemoryBlock& 
     return true;
 }
 
-void HostedSlot::applyMacroToPrimaryParameter (float normalizedValue)
+std::vector<HostedSlot::HostedParamInfo> HostedSlot::getAutomatableParameters() const
 {
-    const float clamped = juce::jlimit (0.0f, 1.0f, normalizedValue);
+    std::vector<HostedParamInfo> result;
     activeReaders.fetch_add (1, std::memory_order_acquire);
 
     if (auto* current = handle.load (std::memory_order_acquire))
@@ -349,16 +366,88 @@ void HostedSlot::applyMacroToPrimaryParameter (float normalizedValue)
         if (auto* inst = current->plugin.get())
         {
             const auto& params = inst->getParameters();
-            for (auto* p : params)
+            result.reserve (static_cast<size_t> (params.size()));
+            for (int idx = 0; idx < params.size(); ++idx)
             {
+                auto* p = params[idx];
                 if (p != nullptr && p->isAutomatable() && ! p->isMetaParameter())
                 {
-                    p->setValueNotifyingHost (clamped);
-                    break;
+                    auto label = p->getName (64).trim();
+                    if (label.isEmpty())
+                        label = "Param " + juce::String (idx + 1);
+                    result.push_back ({ idx, label });
                 }
             }
         }
     }
 
     activeReaders.fetch_sub (1, std::memory_order_release);
+    return result;
+}
+
+juce::String HostedSlot::getMacroTargetLabel (int targetParamIndex) const
+{
+    if (! hasInstance())
+        return "No Plugin";
+
+    const auto list = getAutomatableParameters();
+    if (list.empty())
+        return "None";
+
+    if (targetParamIndex < 0)
+        return "Auto (" + list.front().name + ")";
+
+    for (const auto& info : list)
+        if (info.index == targetParamIndex)
+            return info.name;
+
+    return "Auto (" + list.front().name + ")";
+}
+
+void HostedSlot::applyMacroToParameter (int targetParamIndex, float macroNormalized, float minRange, float maxRange)
+{
+    const float clampedMacro = juce::jlimit (0.0f, 1.0f, macroNormalized);
+    const float lo = juce::jlimit (0.0f, 1.0f, minRange);
+    const float hi = juce::jlimit (0.0f, 1.0f, maxRange);
+    const float outVal = juce::jlimit (0.0f, 1.0f, lo + clampedMacro * (hi - lo));
+
+    activeReaders.fetch_add (1, std::memory_order_acquire);
+
+    if (auto* current = handle.load (std::memory_order_acquire))
+    {
+        if (auto* inst = current->plugin.get())
+        {
+            const auto& params = inst->getParameters();
+            juce::AudioProcessorParameter* chosen = nullptr;
+
+            if (targetParamIndex >= 0 && targetParamIndex < params.size())
+            {
+                auto* cand = params[targetParamIndex];
+                if (cand != nullptr && cand->isAutomatable() && ! cand->isMetaParameter())
+                    chosen = cand;
+            }
+
+            if (chosen == nullptr)
+            {
+                for (auto* p : params)
+                {
+                    if (p != nullptr && p->isAutomatable() && ! p->isMetaParameter())
+                    {
+                        chosen = p;
+                        break;
+                    }
+                }
+            }
+
+            if (chosen != nullptr)
+                chosen->setValueNotifyingHost (outVal);
+        }
+    }
+
+    activeReaders.fetch_sub (1, std::memory_order_release);
+}
+
+void HostedSlot::applyMacroToPrimaryParameter (float normalizedValue)
+{
+    applyMacroToParameter (-1, normalizedValue, 0.0f, 1.0f);
 }

@@ -38,6 +38,12 @@ private:
 class HostedSlot
 {
 public:
+    struct HostedParamInfo
+    {
+        int index = 0;
+        juce::String name;
+    };
+
     HostedSlot() = default;
     ~HostedSlot();
 
@@ -48,6 +54,13 @@ public:
                      DeletionPool* deletionPool,
                      const juce::MemoryBlock* initialState = nullptr,
                      juce::String* errorOut = nullptr);
+
+    bool loadPluginInstance (std::unique_ptr<juce::AudioPluginInstance> newInst,
+                             const juce::PluginDescription& desc,
+                             double sampleRate,
+                             int blockSize,
+                             DeletionPool* deletionPool,
+                             const juce::MemoryBlock* initialState = nullptr);
 
     void unload (DeletionPool* deletionPool);
     void prepare (double sampleRate, int blockSize);
@@ -66,6 +79,9 @@ public:
     std::optional<juce::PluginDescription> getDescription() const;
 
     bool getState (juce::PluginDescription& outDesc, juce::MemoryBlock& outChunk) const;
+    std::vector<HostedParamInfo> getAutomatableParameters() const;
+    juce::String getMacroTargetLabel (int targetParamIndex) const;
+    void applyMacroToParameter (int targetParamIndex, float macroNormalized, float minRange = 0.0f, float maxRange = 1.0f);
     void applyMacroToPrimaryParameter (float normalizedValue);
 
 private:
@@ -73,7 +89,7 @@ private:
     std::optional<juce::PluginDescription> description;
 
     std::atomic<LoadedPluginHandle*> handle { nullptr };
-    std::atomic<int> activeReaders { 0 };
+    mutable std::atomic<int> activeReaders { 0 };
     std::atomic<int> latencySamples { 0 };
     std::atomic<size_t> estimatedRamBytes { 0 };
 

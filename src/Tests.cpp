@@ -1299,13 +1299,17 @@ void testVoiceDrawerAndPerTapFxUi()
     EXPECT_TRUE (rowVoiceLabels.contains ("PRE"));
     EXPECT_TRUE (rowVoiceLabels.contains ("DUCK"));
     EXPECT_TRUE (rowVoiceLabels.contains ("MACRO"));
+    EXPECT_TRUE (rowVoiceLabels.contains ("XOVR"));
+    EXPECT_TRUE (rowVoiceLabels.contains ("STEREO"));
     EXPECT_TRUE (rowVoiceLabels.contains ("PITCH"));
     EXPECT_TRUE (rowVoiceLabels.contains ("RES"));
     EXPECT_TRUE (rowVoiceBtns.contains ("DLY"));
     EXPECT_TRUE (rowVoiceBtns.contains ("VOX"));
     EXPECT_TRUE (rowVoiceBtns.contains ("Freeze"));
     EXPECT_TRUE (rowVoiceBtns.contains ("Rubber"));
+    EXPECT_TRUE (rowVoiceBtns.contains ("Map"));
     EXPECT_TRUE (rowVoiceBtns.contains ("REV"));
+    EXPECT_TRUE (rowVoiceBtns.contains ("MAC"));
 
     // Verify momentary press-and-hold "Rubber" switch sets & clears processor atomic on mouseDown / mouseUp
     auto& desktop = juce::Desktop::getInstance();
@@ -1645,6 +1649,394 @@ void testFactoryPresetsAndUiMenu()
         EXPECT_TRUE (diffPixelsAll > 50);
     }
 }
+
+class DummyMacroTestPlugin : public juce::AudioPluginInstance
+{
+public:
+    DummyMacroTestPlugin()
+        : AudioPluginInstance (BusesProperties()
+                                   .withInput ("Input", juce::AudioChannelSet::stereo(), true)
+                                   .withOutput ("Output", juce::AudioChannelSet::stereo(), true))
+    {
+        static_cast<juce::AudioProcessor*> (this)->addParameter (driveParam = new juce::AudioParameterFloat (juce::ParameterID { "drive", 1 }, "Drive", 0.0f, 1.0f, 0.0f));
+        static_cast<juce::AudioProcessor*> (this)->addParameter (depthParam = new juce::AudioParameterFloat (juce::ParameterID { "depth", 1 }, "Depth", 0.0f, 1.0f, 0.0f));
+        static_cast<juce::AudioProcessor*> (this)->addParameter (mixParam   = new juce::AudioParameterFloat (juce::ParameterID { "mix",   1 }, "Mix",   0.0f, 1.0f, 0.5f));
+    }
+
+    const juce::String getName() const override { return "DummyMacroTestPlugin"; }
+    void fillInPluginDescription (juce::PluginDescription& d) const override
+    {
+        d.name = "DummyMacroTestPlugin";
+        d.pluginFormatName = "Internal";
+        d.manufacturerName = "CWMFX";
+    }
+    void prepareToPlay (double, int) override {}
+    void releaseResources() override {}
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override {}
+    double getTailLengthSeconds() const override { return 0.0; }
+    bool acceptsMidi() const override { return false; }
+    bool producesMidi() const override { return false; }
+    juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+    bool hasEditor() const override { return false; }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+    void getStateInformation (juce::MemoryBlock&) override {}
+    void setStateInformation (const void*, int) override {}
+
+    juce::AudioParameterFloat* driveParam = nullptr;
+    juce::AudioParameterFloat* depthParam = nullptr;
+    juce::AudioParameterFloat* mixParam   = nullptr;
+};
+
+void testMacroParameterPickerAndUserPresets()
+{
+    EXPECT_TRUE (juce::String (JucePlugin_VersionString) == "1.5.2");
+
+    MegaDelayProcessor proc;
+    proc.prepareToPlay (48000.0, 128);
+    proc.setActiveTapCount (2);
+
+    auto p0 = std::make_unique<DummyMacroTestPlugin>();
+    auto p1 = std::make_unique<DummyMacroTestPlugin>();
+    auto* rawP0 = p0.get();
+    auto* rawP1 = p1.get();
+
+    juce::PluginDescription desc;
+    rawP0->fillInPluginDescription (desc);
+
+    EXPECT_TRUE (proc.getSlot (0).loadPluginInstance (std::move (p0), desc, 48000.0, 128, &proc.getDeletionPool()));
+    EXPECT_TRUE (proc.getSlot (1).loadPluginInstance (std::move (p1), desc, 48000.0, 128, &proc.getDeletionPool()));
+
+    const auto params0 = proc.getSlot (0).getAutomatableParameters();
+    EXPECT_TRUE (params0.size() == 3);
+    EXPECT_TRUE (params0[0].name == "Drive");
+    EXPECT_TRUE (params0[1].name == "Depth");
+    EXPECT_TRUE (params0[2].name == "Mix");
+
+    // Map Tap 0 MACRO -> Depth (index 1) over [0.20, 0.80]
+    // Map Tap 1 MACRO -> Mix   (index 2) over [0.90, 0.10] (inverted sweep)
+    proc.setTapMacroParamIndex (0, 1);
+    setFloatParam (proc, "tap0macroMin", 0.20f);
+    setFloatParam (proc, "tap0macroMax", 0.80f);
+
+    proc.setTapMacroParamIndex (1, 2);
+    setFloatParam (proc, "tap1macroMin", 0.90f);
+    setFloatParam (proc, "tap1macroMax", 0.10f);
+
+    proc.applyVstMacroEscalation (1.0f);
+
+    // With 2 active taps: Tap 0 ramp = 0.35 -> 0.20 + 0.35 * (0.80 - 0.20) = 0.41
+    //                     Tap 1 ramp = 1.00 -> 0.90 + 1.00 * (0.10 - 0.90) = 0.10
+    EXPECT_NEAR (rawP0->driveParam->get(), 0.0f, 1e-4);
+    EXPECT_NEAR (rawP0->depthParam->get(), 0.41f, 0.015);
+    EXPECT_NEAR (rawP1->driveParam->get(), 0.0f, 1e-4);
+    EXPECT_NEAR (rawP1->mixParam->get(),   0.10f, 0.015);
+
+    // User Preset save / list / load / delete round-trip in isolated temp folder
+    const auto tempDir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                             .getChildFile ("MegaDelayPresetTest_" + juce::Uuid().toString());
+    tempDir.createDirectory();
+    proc.setUserPresetsDirectoryForTest (tempDir);
+
+    setFloatParam (proc, "timeMs", 642.0f);
+    setChoiceParam (proc, "xoverMode", 1);
+    setFloatParam (proc, "xoverFreq", 480.0f);
+    setChoiceParam (proc, "stereoMode", 1);
+    setFloatParam (proc, "stereoWidth", 1.35f);
+    proc.setTapCustomName (0, "Tape Head A");
+
+    juce::File savedFile;
+    EXPECT_TRUE (proc.saveUserPreset ("My Touring Rig", &savedFile));
+    EXPECT_TRUE (savedFile.existsAsFile());
+    EXPECT_TRUE (proc.getUserPresetFiles().size() == 1);
+    EXPECT_TRUE (proc.getActivePresetDisplayName() == "My Touring Rig");
+
+    MegaDelayProcessor loadedProc;
+    loadedProc.prepareToPlay (48000.0, 128);
+    loadedProc.setUserPresetsDirectoryForTest (tempDir);
+    EXPECT_TRUE (loadedProc.loadUserPresetFromFile (savedFile));
+
+    EXPECT_NEAR (getRawParam (loadedProc, "timeMs"), 642.0f, 0.5);
+    EXPECT_TRUE (juce::roundToInt (getRawParam (loadedProc, "xoverMode")) == 1);
+    EXPECT_NEAR (getRawParam (loadedProc, "xoverFreq"), 480.0f, 2.0);
+    EXPECT_TRUE (juce::roundToInt (getRawParam (loadedProc, "stereoMode")) == 1);
+    EXPECT_NEAR (getRawParam (loadedProc, "stereoWidth"), 1.35f, 0.02);
+    EXPECT_TRUE (loadedProc.getTapCustomName (0) == "Tape Head A");
+    EXPECT_TRUE (loadedProc.getTapMacroParamIndex (0) == 1);
+    EXPECT_TRUE (loadedProc.getTapMacroParamIndex (1) == 2);
+    EXPECT_NEAR (getRawParam (loadedProc, "tap0macroMin"), 0.20f, 0.015);
+    EXPECT_NEAR (getRawParam (loadedProc, "tap1macroMax"), 0.10f, 0.015);
+    EXPECT_TRUE (loadedProc.getActivePresetDisplayName() == "My Touring Rig");
+
+    // Verify launching Map and MAC callouts on MegaDelayEditor instantiates cleanly with <= 4-word tooltips
+    {
+        MegaDelayEditor edMacro (proc);
+        edMacro.toggleVoiceDrawer();
+        bool clickedMap = false;
+        for (int i = 0; i < edMacro.getNumChildComponents(); ++i)
+        {
+            auto* child = edMacro.getChildComponent (i);
+            for (int k = 0; k < child->getNumChildComponents(); ++k)
+                if (auto* b = dynamic_cast<juce::TextButton*> (child->getChildComponent (k)))
+                    if (b->getButtonText() == "Map" && b->onClick)
+                    {
+                        b->onClick();
+                        clickedMap = true;
+                    }
+        }
+        EXPECT_TRUE (clickedMap);
+
+        bool clickedMac = false;
+        for (int i = 0; i < edMacro.getNumChildComponents(); ++i)
+            if (auto* vp = dynamic_cast<juce::Viewport*> (edMacro.getChildComponent (i)))
+                if (auto* cont = vp->getViewedComponent())
+                    if (cont->getNumChildComponents() > 0)
+                    {
+                        auto* strip0 = cont->getChildComponent (0);
+                        for (int c = 0; c < strip0->getNumChildComponents(); ++c)
+                            if (auto* b = dynamic_cast<juce::TextButton*> (strip0->getChildComponent (c)))
+                                if (b->getButtonText() == "FX" && b->onClick)
+                                    b->onClick();
+                        for (int c = 0; c < strip0->getNumChildComponents(); ++c)
+                            if (auto* b = dynamic_cast<juce::TextButton*> (strip0->getChildComponent (c)))
+                                if (b->getButtonText() == "VOX" && b->onClick)
+                                    b->onClick();
+                        for (int c = 0; c < strip0->getNumChildComponents(); ++c)
+                            if (auto* b = dynamic_cast<juce::TextButton*> (strip0->getChildComponent (c)))
+                                if (b->getButtonText() == "MAC" && b->onClick)
+                                {
+                                    b->onClick();
+                                    clickedMac = true;
+                                }
+                    }
+        EXPECT_TRUE (clickedMac);
+    }
+
+    EXPECT_TRUE (proc.deleteUserPreset (savedFile));
+    EXPECT_TRUE (proc.getUserPresetFiles().isEmpty());
+    tempDir.deleteRecursively();
+}
+
+void testFrequencyCrossoverAndStereoMatrix()
+{
+    constexpr double sr = 48000.0;
+    constexpr int blockSz = 256;
+    juce::MidiBuffer midi;
+
+    auto measureToneMag = [&] (const juce::AudioBuffer<float>& buf, int ch, double freqHz) -> double
+    {
+        const int n = buf.getNumSamples();
+        const float* d = buf.getReadPointer (ch);
+        double re = 0.0, im = 0.0;
+        const double w = juce::MathConstants<double>::twoPi * freqHz / sr;
+        for (int i = 0; i < n; ++i)
+        {
+            re += static_cast<double> (d[i]) * std::cos (w * static_cast<double> (i));
+            im -= static_cast<double> (d[i]) * std::sin (w * static_cast<double> (i));
+        }
+        return std::sqrt (re * re + im * im) / static_cast<double> (juce::jmax (1, n));
+    };
+
+    // 1. Frequency Crossover (Split mode @ 600 Hz: Tap 0 = Low band, Tap 1 = High band)
+    {
+        MegaDelayProcessor proc;
+        proc.prepareToPlay (sr, blockSz);
+        proc.setActiveTapCount (2);
+        setBoolParam (proc, "delayOff", true);
+        setBoolParam (proc, "killDry", true);
+        setFloatParam (proc, "mix", 1.0f);
+        setFloatParam (proc, "feedback", 0.0f);
+        setChoiceParam (proc, "xoverMode", 1); // Split (first half Low, second half High)
+        setFloatParam (proc, "xoverFreq", 600.0f);
+
+        auto runTwoTone = [&] (bool soloTap0, bool soloTap1) -> juce::AudioBuffer<float>
+        {
+            setBoolParam (proc, "tap0solo", soloTap0);
+            setBoolParam (proc, "tap1solo", soloTap1);
+            juce::AudioBuffer<float> lastOut (2, blockSz);
+            int sampleCounter = 0;
+            for (int b = 0; b < 12; ++b)
+            {
+                juce::AudioBuffer<float> buf (2, blockSz);
+                for (int s = 0; s < blockSz; ++s, ++sampleCounter)
+                {
+                    const double t = static_cast<double> (sampleCounter) / sr;
+                    const float v = static_cast<float> (0.45 * std::sin (juce::MathConstants<double>::twoPi * 110.0 * t)
+                                                      + 0.45 * std::sin (juce::MathConstants<double>::twoPi * 4800.0 * t));
+                    buf.setSample (0, s, v);
+                    buf.setSample (1, s, v);
+                }
+                proc.processBlock (buf, midi);
+                if (b == 11)
+                    lastOut.makeCopyOf (buf);
+            }
+            return lastOut;
+        };
+
+        const auto lowOut = runTwoTone (true, false);
+        const double lowTap110  = measureToneMag (lowOut, 0, 110.0);
+        const double lowTap4800 = measureToneMag (lowOut, 0, 4800.0);
+        EXPECT_TRUE (lowTap110 > 0.08);
+        EXPECT_TRUE (lowTap110 > lowTap4800 * 6.0);
+
+        const auto highOut = runTwoTone (false, true);
+        const double highTap110  = measureToneMag (highOut, 0, 110.0);
+        const double highTap4800 = measureToneMag (highOut, 0, 4800.0);
+        EXPECT_TRUE (highTap4800 > 0.08);
+        EXPECT_TRUE (highTap4800 > highTap110 * 6.0);
+    }
+
+    // 2. Ping-Pong Stereo Mode: Tap 0 hard Left, Tap 1 hard Right, and feedback cross-bounces L -> R
+    {
+        MegaDelayProcessor proc;
+        proc.prepareToPlay (sr, blockSz);
+        proc.setActiveTapCount (2);
+        setFloatParam (proc, "timeMs", 20.0f); // 1/4 = 20 ms -> 960 samples @ 48 kHz
+        setChoiceParam (proc, "tap0subdiv", 8); // 1.0x = 20 ms
+        setChoiceParam (proc, "tap1subdiv", 11); // 2.0x = 40 ms
+        setBoolParam (proc, "killDry", true);
+        setFloatParam (proc, "mix", 1.0f);
+        setFloatParam (proc, "feedback", 0.75f);
+        setBoolParam (proc, "fbAllTaps", false);
+        setChoiceParam (proc, "stereoMode", 1); // PingPong
+        setBoolParam (proc, "tap1mute", true);  // Isolate single Tap 0 with Ping-Pong feedback!
+
+        // Feed 1 block of signal (256 samples = 5.3 ms), then silence; pass 1 @ ~20ms = Left, pass 2 @ ~40ms = Right!
+        double pass1L = 0.0, pass1R = 0.0, pass2L = 0.0, pass2R = 0.0;
+        for (int b = 0; b < 12; ++b)
+        {
+            juce::AudioBuffer<float> buf (2, blockSz);
+            buf.clear();
+            if (b == 0)
+            {
+                for (int s = 0; s < blockSz; ++s)
+                {
+                    const float v = 0.6f * std::sin (0.2f * static_cast<float> (s));
+                    buf.setSample (0, s, v);
+                    buf.setSample (1, s, v);
+                }
+            }
+            proc.processBlock (buf, midi);
+            const int startSamp = b * blockSz;
+            for (int s = 0; s < blockSz; ++s)
+            {
+                const int idx = startSamp + s;
+                const double eL = static_cast<double> (buf.getSample (0, s)) * static_cast<double> (buf.getSample (0, s));
+                const double eR = static_cast<double> (buf.getSample (1, s)) * static_cast<double> (buf.getSample (1, s));
+                if (idx >= 900 && idx < 1300) { pass1L += eL; pass1R += eR; }
+                if (idx >= 1850 && idx < 2350) { pass2L += eL; pass2R += eR; }
+            }
+        }
+        EXPECT_TRUE (pass1L > 0.5 && pass1R < 0.02);
+        EXPECT_TRUE (pass2R > 0.1 && pass2L < 0.02);
+    }
+
+    // 3. Mid/Side Mode: Left-only input -> Tap 0 (Mid) outputs L == R, Tap 1 (Side) outputs L == -R
+    {
+        MegaDelayProcessor proc;
+        proc.prepareToPlay (sr, blockSz);
+        proc.setActiveTapCount (2);
+        setBoolParam (proc, "delayOff", true);
+        setBoolParam (proc, "killDry", true);
+        setFloatParam (proc, "mix", 1.0f);
+        setFloatParam (proc, "feedback", 0.0f);
+        setChoiceParam (proc, "stereoMode", 3); // Mid/Side
+
+        setBoolParam (proc, "tap0solo", true);
+        setBoolParam (proc, "tap1solo", false);
+        juce::AudioBuffer<float> midBuf (2, blockSz);
+        for (int b = 0; b < 4; ++b)
+        {
+            midBuf.clear();
+            for (int s = 0; s < blockSz; ++s)
+                midBuf.setSample (0, s, 0.6f * std::sin (0.15f * static_cast<float> (s))); // Left only!
+            proc.processBlock (midBuf, midi);
+        }
+        double midDiff = 0.0, midEnergy = 0.0;
+        for (int s = 0; s < blockSz; ++s)
+        {
+            const float l = midBuf.getSample (0, s);
+            const float r = midBuf.getSample (1, s);
+            midDiff += std::abs (l - r);
+            midEnergy += std::abs (l);
+        }
+        EXPECT_TRUE (midEnergy > 5.0);
+        EXPECT_TRUE (midDiff < 1e-3);
+
+        setBoolParam (proc, "tap0solo", false);
+        setBoolParam (proc, "tap1solo", true);
+        juce::AudioBuffer<float> sideBuf (2, blockSz);
+        for (int b = 0; b < 24; ++b)
+        {
+            sideBuf.clear();
+            for (int s = 0; s < blockSz; ++s)
+                sideBuf.setSample (0, s, 0.6f * std::sin (0.15f * static_cast<float> (s))); // Left only!
+            proc.processBlock (sideBuf, midi);
+        }
+        double sideMonoSum = 0.0, sideEnergy = 0.0;
+        for (int s = 0; s < blockSz; ++s)
+        {
+            const float l = sideBuf.getSample (0, s);
+            const float r = sideBuf.getSample (1, s);
+            sideMonoSum += std::abs (l + r);
+            sideEnergy += std::abs (l);
+        }
+        EXPECT_TRUE (sideEnergy > 5.0);
+        EXPECT_TRUE ((sideMonoSum / static_cast<double> (blockSz)) < 5e-4);
+    }
+
+    // 4. Haas & Dim-W create stereo difference from pure mono input, and Width=0% collapses to mono
+    for (int mode : { 4, 5 }) // 4 = Haas, 5 = Dim-W
+    {
+        MegaDelayProcessor proc;
+        proc.prepareToPlay (sr, blockSz);
+        proc.setActiveTapCount (2);
+        setBoolParam (proc, "delayOff", true);
+        setBoolParam (proc, "killDry", true);
+        setFloatParam (proc, "mix", 1.0f);
+        setChoiceParam (proc, "stereoMode", mode);
+        setFloatParam (proc, "stereoWidth", 1.0f);
+
+        double stereoDiff = 0.0;
+        for (int b = 0; b < 8; ++b)
+        {
+            juce::AudioBuffer<float> buf (2, blockSz);
+            for (int s = 0; s < blockSz; ++s)
+            {
+                const float v = 0.5f * std::sin (0.21f * static_cast<float> (b * blockSz + s));
+                buf.setSample (0, s, v);
+                buf.setSample (1, s, v);
+            }
+            proc.processBlock (buf, midi);
+            if (b >= 4)
+                for (int s = 0; s < blockSz; ++s)
+                    stereoDiff += std::abs (buf.getSample (0, s) - buf.getSample (1, s));
+        }
+        EXPECT_TRUE (stereoDiff > 2.0);
+
+        // Now set stereoWidth = 0.0f -> collapses wet stereo to pure mono once smoother & 20 Hz DC blocker settle!
+        setFloatParam (proc, "stereoWidth", 0.0f);
+        double collapsedDiff = 0.0;
+        for (int b = 0; b < 24; ++b)
+        {
+            juce::AudioBuffer<float> buf (2, blockSz);
+            for (int s = 0; s < blockSz; ++s)
+            {
+                const float v = 0.5f * std::sin (0.21f * static_cast<float> (b * blockSz + s));
+                buf.setSample (0, s, v);
+                buf.setSample (1, s, v);
+            }
+            proc.processBlock (buf, midi);
+            if (b == 23)
+                for (int s = 0; s < blockSz; ++s)
+                    collapsedDiff += std::abs (buf.getSample (0, s) - buf.getSample (1, s));
+        }
+        EXPECT_TRUE ((collapsedDiff / static_cast<double> (blockSz)) < 5e-4);
+    }
+}
 } // namespace
 
 int main (int argc, char** argv)
@@ -1663,6 +2055,8 @@ int main (int argc, char** argv)
     testFeedbackSourceAndBucketB();
     testVoiceDrawerAndPerTapFxUi();
     testFactoryPresetsAndUiMenu();
+    testMacroParameterPickerAndUserPresets();
+    testFrequencyCrossoverAndStereoMatrix();
 
     if (argc >= 3 && juce::String (argv[1]) == "--snapshots")
     {

@@ -180,12 +180,30 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
         juce::ParameterID { "vstMacro", 1 }, "VST Macro Escalation",
         juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
 
+    layout.add (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "xoverMode", 1 }, "Crossover Mode",
+        juce::StringArray { "Off", "Split", "Odd/Ev" }, 0));
+
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "xoverFreq", 1 }, "Crossover Frequency",
+        juce::NormalisableRange<float> (60.0f, 4000.0f, 1.0f, 0.38f), 350.0f));
+
+    layout.add (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "stereoMode", 1 }, "Stereo Matrix",
+        juce::StringArray { "Normal", "PingPong", "CrissX", "Mid/Side", "Haas", "Dim-W" }, 0));
+
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "stereoWidth", 1 }, "Stereo Width",
+        juce::NormalisableRange<float> (0.0f, 2.0f, 0.01f), 1.0f));
+
     juce::StringArray subdivChoices;
     for (const auto& entry : kSubdivTable)
         subdivChoices.add (entry.label);
 
-    const juce::StringArray pitchChoices { "-12", "-7", "-5", "0", "+5", "+7", "+12" };
+    const juce::StringArray pitchChoices   { "-12", "-7", "-5", "0", "+5", "+7", "+12" };
     const juce::StringArray fltModeChoices { "12DB", "24LP", "24BP", "24HP" };
+    const juce::StringArray bandChoices    { "Auto", "Full", "Low", "High" };
+    const juce::StringArray msModeChoices  { "Auto", "L/R", "Mid", "Side", "Ping" };
 
     for (int i = 0; i < kNumTaps; ++i)
     {
@@ -259,6 +277,22 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
         layout.add (std::make_unique<juce::AudioParameterFloat> (
             juce::ParameterID { tapParamId (i, "attack"), 1 }, tapParamName (i, "Attack Swell"),
             juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
+
+        layout.add (std::make_unique<juce::AudioParameterChoice> (
+            juce::ParameterID { tapParamId (i, "band"), 1 }, tapParamName (i, "Crossover Band"),
+            bandChoices, 0));
+
+        layout.add (std::make_unique<juce::AudioParameterChoice> (
+            juce::ParameterID { tapParamId (i, "msMode"), 1 }, tapParamName (i, "Channel Mode"),
+            msModeChoices, 0));
+
+        layout.add (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { tapParamId (i, "macroMin"), 1 }, tapParamName (i, "Macro Min"),
+            juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
+
+        layout.add (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { tapParamId (i, "macroMax"), 1 }, tapParamName (i, "Macro Max"),
+            juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 1.0f));
     }
 
     return layout;
@@ -290,9 +324,14 @@ MegaDelayProcessor::MegaDelayProcessor()
     rawGlobal.freeze      = apvts.getRawParameterValue ("freeze");
     rawGlobal.delayOff    = apvts.getRawParameterValue ("delayOff");
     rawGlobal.vstMacro    = apvts.getRawParameterValue ("vstMacro");
+    rawGlobal.xoverMode   = apvts.getRawParameterValue ("xoverMode");
+    rawGlobal.xoverFreq   = apvts.getRawParameterValue ("xoverFreq");
+    rawGlobal.stereoMode  = apvts.getRawParameterValue ("stereoMode");
+    rawGlobal.stereoWidth = apvts.getRawParameterValue ("stereoWidth");
 
     for (int i = 0; i < kNumTaps; ++i)
     {
+        tapMacroParamIndices[static_cast<size_t> (i)].store (-1, std::memory_order_relaxed);
         auto& rt = rawTaps[static_cast<size_t> (i)];
         rt.subdiv    = apvts.getRawParameterValue (tapParamId (i, "subdiv"));
         rt.freeTime  = apvts.getRawParameterValue (tapParamId (i, "freeTime"));
@@ -313,6 +352,10 @@ MegaDelayProcessor::MegaDelayProcessor()
         rt.res       = apvts.getRawParameterValue (tapParamId (i, "res"));
         rt.disp      = apvts.getRawParameterValue (tapParamId (i, "disp"));
         rt.attack    = apvts.getRawParameterValue (tapParamId (i, "attack"));
+        rt.band      = apvts.getRawParameterValue (tapParamId (i, "band"));
+        rt.msMode    = apvts.getRawParameterValue (tapParamId (i, "msMode"));
+        rt.macroMin  = apvts.getRawParameterValue (tapParamId (i, "macroMin"));
+        rt.macroMax  = apvts.getRawParameterValue (tapParamId (i, "macroMax"));
     }
 
     juce::addDefaultFormatsToManager (formatManager);
@@ -538,6 +581,15 @@ void MegaDelayProcessor::setCurrentProgram (int index)
 {
     const int idx = juce::jlimit (0, kNumFactoryPresets - 1, index);
     currentProgramIndex.store (idx, std::memory_order_release);
+
+    {
+        const juce::ScopedLock sl (userPresetLock);
+        activeUserPresetFile = juce::File();
+        activeUserPresetName.clear();
+    }
+
+    for (auto& idxAtom : tapMacroParamIndices)
+        idxAtom.store (-1, std::memory_order_release);
 
     // Reset all APVTS parameters cleanly to factory defaults while preserving hosted VST3/AU instances
     for (auto* param : getParameters())
@@ -890,6 +942,10 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
     const bool fbComp         = rawGlobal.fbComp != nullptr && rawGlobal.fbComp->load (std::memory_order_relaxed) > 0.5f;
     const bool freezeEnabled  = rawGlobal.freeze != nullptr && rawGlobal.freeze->load (std::memory_order_relaxed) > 0.5f;
     const bool delayOff       = rawGlobal.delayOff != nullptr && rawGlobal.delayOff->load (std::memory_order_relaxed) > 0.5f;
+    const int xoverMode       = rawGlobal.xoverMode != nullptr ? juce::roundToInt (rawGlobal.xoverMode->load (std::memory_order_relaxed)) : 0;
+    const float xoverFreqHz   = rawGlobal.xoverFreq != nullptr ? rawGlobal.xoverFreq->load (std::memory_order_relaxed) : 350.0f;
+    const int stereoMode      = rawGlobal.stereoMode != nullptr ? juce::roundToInt (rawGlobal.stereoMode->load (std::memory_order_relaxed)) : 0;
+    const float stereoWidth   = rawGlobal.stereoWidth != nullptr ? rawGlobal.stereoWidth->load (std::memory_order_relaxed) : 1.0f;
 
     const bool rubHeld   = momentaryRubber.load (std::memory_order_relaxed);
     const bool brakeHeld = momentaryBrake.load (std::memory_order_relaxed);
@@ -944,14 +1000,14 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
             sendR[i] = dryR[i] * s;
         }
         clock.beginBlock (sendL, sendR, n, 1.0f, preampModel, preampDrive, inputSwell,
-                          dacModel, clockMult, freezeEnabled, rubHeld, brakeHeld, freezeLoopSamples);
+                          dacModel, clockMult, freezeEnabled, rubHeld, brakeHeld, freezeLoopSamples, stereoMode);
     }
     else
     {
         const float sendGain = inputSendSmoother.getCurrentValue();
         inputSendSmoother.skip (n);
         clock.beginBlock (dryL, dryR, n, sendGain, preampModel, preampDrive, inputSwell,
-                          dacModel, clockMult, freezeEnabled, rubHeld, brakeHeld, freezeLoopSamples);
+                          dacModel, clockMult, freezeEnabled, rubHeld, brakeHeld, freezeLoopSamples, stereoMode);
     }
 
     juce::AudioBuffer<float> tapView (tapBuf.getArrayOfWritePointers(), 2, n);
@@ -1007,6 +1063,36 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
         const float fltRes    = rp.res != nullptr ? rp.res->load (std::memory_order_relaxed) : 0.0f;
         const float dispAmt   = rp.disp != nullptr ? rp.disp->load (std::memory_order_relaxed) : 0.0f;
         const float atkAmt    = rp.attack != nullptr ? rp.attack->load (std::memory_order_relaxed) : 0.0f;
+        const int bandChoice  = rp.band != nullptr ? juce::roundToInt (rp.band->load (std::memory_order_relaxed)) : 0;
+        const int msChoice    = rp.msMode != nullptr ? juce::roundToInt (rp.msMode->load (std::memory_order_relaxed)) : 0;
+
+        int effXoverBand = 0; // 0 = Full, 1 = Low, 2 = High
+        if (bandChoice == 1)
+            effXoverBand = 0;
+        else if (bandChoice == 2)
+            effXoverBand = 1;
+        else if (bandChoice == 3)
+            effXoverBand = 2;
+        else if (xoverMode == 1) // Split: first half Low, second half High
+            effXoverBand = (i < juce::jmax (1, activeTaps / 2)) ? 1 : 2;
+        else if (xoverMode == 2) // Odd/Ev: odd taps Low, even taps High
+            effXoverBand = (i % 2 == 0) ? 1 : 2;
+
+        int effChanMode = 0; // 0 = Normal, 1 = Swap L/R, 2 = Mid, 3 = Side, 4 = Haas Lag-R, 5 = Haas Lag-L
+        if (msChoice == 1)
+            effChanMode = 0;
+        else if (msChoice == 2)
+            effChanMode = 2;
+        else if (msChoice == 3)
+            effChanMode = 3;
+        else if (msChoice == 4)
+            effChanMode = 1;
+        else if (stereoMode == 1 || stereoMode == 2) // PingPong / CrissX
+            effChanMode = (i % 2 == 1) ? 1 : 0;
+        else if (stereoMode == 3) // Mid/Side
+            effChanMode = (i % 2 == 0) ? 2 : 3;
+        else if (stereoMode == 4) // Haas
+            effChanMode = (i % 2 == 0) ? 4 : 5;
 
         const float taperedGain = juce::jlimit (0.0f, 2.0f, rawGain * Layer2Routing::computeTaperGain (taperAmt, i, activeTaps));
 
@@ -1027,7 +1113,8 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
 
         tap.processBlock (tapView, scratchMidi, activePlayHead, hostBypass,
                           loCutHz, hiCutHz, phaseFlip, pan, taperedGain, muted, autoSleep,
-                          revPlay, pitchSemi, fltMode, fltRes, dispAmt, atkAmt);
+                          revPlay, pitchSemi, fltMode, fltRes, dispAmt, atkAmt,
+                          effXoverBand, xoverFreqHz, effChanMode);
 
         serialView.copyFrom (0, 0, tapView, 0, 0, n);
         serialView.copyFrom (1, 0, tapView, 1, 0, n);
@@ -1062,10 +1149,10 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
     const auto& fbSrc = fbAllTaps ? wetView : lastView;
     fbView.copyFrom (0, 0, fbSrc, 0, 0, n);
     fbView.copyFrom (1, 0, fbSrc, 1, 0, n);
-    safety.processFeedbackReturn (fbView, n, feedbackAmt, fbComp);
+    safety.processFeedbackReturn (fbView, n, feedbackAmt, fbComp, stereoMode);
     clock.pushFeedback (fbView.getReadPointer (0), fbView.getReadPointer (1), n, freezeEnabled);
 
-    safety.processMasterOutput (outView, dryView, wetView, n, mixAmt, killDry, duckAmt);
+    safety.processMasterOutput (outView, dryView, wetView, n, mixAmt, killDry, duckAmt, stereoMode, stereoWidth);
 }
 
 bool MegaDelayProcessor::loadPluginOnTap (int tapIndex, const juce::PluginDescription& desc, juce::String* errorOut)
@@ -1073,6 +1160,7 @@ bool MegaDelayProcessor::loadPluginOnTap (int tapIndex, const juce::PluginDescri
     if (tapIndex < 0 || tapIndex >= kNumTaps)
         return false;
 
+    tapMacroParamIndices[static_cast<size_t> (tapIndex)].store (-1, std::memory_order_release);
     return taps[static_cast<size_t> (tapIndex)].getSlot().loadPlugin (
         desc, formatManager, getPreparedSampleRate(), getPreparedBlockSize(),
         &deletionPool, nullptr, errorOut);
@@ -1083,6 +1171,7 @@ void MegaDelayProcessor::clearPluginOnTap (int tapIndex)
     if (tapIndex < 0 || tapIndex >= kNumTaps)
         return;
 
+    tapMacroParamIndices[static_cast<size_t> (tapIndex)].store (-1, std::memory_order_release);
     taps[static_cast<size_t> (tapIndex)].getSlot().unload (&deletionPool);
 }
 
@@ -1180,7 +1269,11 @@ void MegaDelayProcessor::applyVstMacroEscalation (float macroNormalized)
         const float ramp = (active > 1)
                                ? (0.35f + 0.65f * (static_cast<float> (i) / static_cast<float> (active - 1)))
                                : 1.0f;
-        taps[static_cast<size_t> (i)].getSlot().applyMacroToPrimaryParameter (clamped * ramp);
+        taps[static_cast<size_t> (i)].getSlot().applyMacroToParameter (
+            getTapMacroParamIndex (i),
+            clamped * ramp,
+            getTapMacroMin (i),
+            getTapMacroMax (i));
     }
 }
 
@@ -1194,6 +1287,36 @@ void MegaDelayProcessor::pollVstMacroAutomation()
         applyVstMacroEscalation (val);
 }
 
+int MegaDelayProcessor::getTapMacroParamIndex (int tapIndex) const noexcept
+{
+    if (tapIndex < 0 || tapIndex >= kNumTaps)
+        return -1;
+    return tapMacroParamIndices[static_cast<size_t> (tapIndex)].load (std::memory_order_acquire);
+}
+
+void MegaDelayProcessor::setTapMacroParamIndex (int tapIndex, int paramIndex) noexcept
+{
+    if (tapIndex < 0 || tapIndex >= kNumTaps)
+        return;
+    tapMacroParamIndices[static_cast<size_t> (tapIndex)].store (juce::jmax (-1, paramIndex), std::memory_order_release);
+}
+
+float MegaDelayProcessor::getTapMacroMin (int tapIndex) const noexcept
+{
+    if (tapIndex < 0 || tapIndex >= kNumTaps)
+        return 0.0f;
+    const auto* ptr = rawTaps[static_cast<size_t> (tapIndex)].macroMin;
+    return ptr != nullptr ? juce::jlimit (0.0f, 1.0f, ptr->load (std::memory_order_relaxed)) : 0.0f;
+}
+
+float MegaDelayProcessor::getTapMacroMax (int tapIndex) const noexcept
+{
+    if (tapIndex < 0 || tapIndex >= kNumTaps)
+        return 1.0f;
+    const auto* ptr = rawTaps[static_cast<size_t> (tapIndex)].macroMax;
+    return ptr != nullptr ? juce::jlimit (0.0f, 1.0f, ptr->load (std::memory_order_relaxed)) : 1.0f;
+}
+
 bool MegaDelayProcessor::hasActiveTapBucketBEffects (int tapIndex) const noexcept
 {
     if (tapIndex < 0 || tapIndex >= kNumTaps)
@@ -1205,8 +1328,11 @@ bool MegaDelayProcessor::hasActiveTapBucketBEffects (int tapIndex) const noexcep
     const int flt    = rp.fltMode != nullptr ? juce::roundToInt (rp.fltMode->load (std::memory_order_relaxed)) : 0;
     const float disp = rp.disp != nullptr ? rp.disp->load (std::memory_order_relaxed) : 0.0f;
     const float atk  = rp.attack != nullptr ? rp.attack->load (std::memory_order_relaxed) : 0.0f;
+    const int band   = rp.band != nullptr ? juce::roundToInt (rp.band->load (std::memory_order_relaxed)) : 0;
+    const int msMode = rp.msMode != nullptr ? juce::roundToInt (rp.msMode->load (std::memory_order_relaxed)) : 0;
 
-    return rev || (pitch != 3) || (flt != 0) || (disp > 0.01f) || (atk > 0.01f);
+    return rev || (pitch != 3) || (flt != 0) || (disp > 0.01f) || (atk > 0.01f)
+        || (band != 0) || (msMode != 0) || (getTapMacroParamIndex (tapIndex) >= 0);
 }
 
 juce::String MegaDelayProcessor::getTapCustomName (int tapIndex) const
@@ -1336,21 +1462,30 @@ size_t MegaDelayProcessor::getTapMemoryBytes (int index) const noexcept
     return tap.getBufferBytes() + tap.getSlot().getEstimatedRamBytes() + delayWindowBytes;
 }
 
-void MegaDelayProcessor::getStateInformation (juce::MemoryBlock& destData)
+std::unique_ptr<juce::XmlElement> MegaDelayProcessor::createStateXml (const juce::String& presetNameAttr) const
 {
-    juce::XmlElement root ("MegaDelayState");
-    root.setAttribute ("version", 2);
+    auto root = std::make_unique<juce::XmlElement> ("MegaDelayState");
+    root->setAttribute ("version", 2);
 
-    if (auto paramsXml = apvts.copyState().createXml())
-        root.addChildElement (paramsXml.release());
+    juce::String effectivePresetName = presetNameAttr.trim();
+    if (effectivePresetName.isEmpty())
+    {
+        const juce::ScopedLock sl (userPresetLock);
+        effectivePresetName = activeUserPresetName;
+    }
+    if (effectivePresetName.isNotEmpty())
+        root->setAttribute ("presetName", effectivePresetName);
 
-    auto* metaElem = root.createNewChildElement ("EngineMeta");
+    if (auto paramsXml = const_cast<juce::AudioProcessorValueTreeState&> (apvts).copyState().createXml())
+        root->addChildElement (paramsXml.release());
+
+    auto* metaElem = root->createNewChildElement ("EngineMeta");
     metaElem->setAttribute ("stackVertical", stackVerticalPref.load (std::memory_order_acquire) ? 1 : 0);
     metaElem->setAttribute ("programIndex", currentProgramIndex.load (std::memory_order_acquire));
 
     {
         const juce::ScopedLock sl (tapNamesLock);
-        auto* namesElem = root.createNewChildElement ("TapNames");
+        auto* namesElem = root->createNewChildElement ("TapNames");
         for (int i = 0; i < kNumTaps; ++i)
         {
             const auto& custom = customTapNames[static_cast<size_t> (i)];
@@ -1363,7 +1498,21 @@ void MegaDelayProcessor::getStateInformation (juce::MemoryBlock& destData)
         }
     }
 
-    auto* pluginsElem = root.createNewChildElement ("HostedPlugins");
+    {
+        auto* macrosElem = root->createNewChildElement ("TapMacros");
+        for (int i = 0; i < kNumTaps; ++i)
+        {
+            const int pIdx = getTapMacroParamIndex (i);
+            if (pIdx >= 0)
+            {
+                auto* t = macrosElem->createNewChildElement ("Tap");
+                t->setAttribute ("index", i);
+                t->setAttribute ("paramIndex", pIdx);
+            }
+        }
+    }
+
+    auto* pluginsElem = root->createNewChildElement ("HostedPlugins");
     for (int i = 0; i < kNumTaps; ++i)
     {
         juce::PluginDescription desc;
@@ -1384,7 +1533,13 @@ void MegaDelayProcessor::getStateInformation (juce::MemoryBlock& destData)
         }
     }
 
-    copyXmlToBinary (root, destData);
+    return root;
+}
+
+void MegaDelayProcessor::getStateInformation (juce::MemoryBlock& destData)
+{
+    if (auto root = createStateXml())
+        copyXmlToBinary (*root, destData);
 }
 
 void MegaDelayProcessor::applyTapRestores (std::array<PendingTapRestore, kNumTaps> restores)
@@ -1409,30 +1564,27 @@ void MegaDelayProcessor::applyTapRestores (std::array<PendingTapRestore, kNumTap
     }
 }
 
-void MegaDelayProcessor::setStateInformation (const void* data, int sizeInBytes)
+void MegaDelayProcessor::loadStateFromXml (const juce::XmlElement& root)
 {
-    auto root = getXmlFromBinary (data, sizeInBytes);
-    if (root == nullptr)
-        return;
-
-    if (root->hasTagName (apvts.state.getType()))
+    if (root.hasTagName (apvts.state.getType()))
     {
-        apvts.replaceState (juce::ValueTree::fromXml (*root));
+        apvts.replaceState (juce::ValueTree::fromXml (root));
         return;
     }
 
-    if (! root->hasTagName ("MegaDelayState"))
+    if (! root.hasTagName ("MegaDelayState"))
         return;
 
-    const int stateVersion = root->getIntAttribute ("version", 1);
+    const int stateVersion = root.getIntAttribute ("version", 1);
 
-    if (auto* paramsXml = root->getChildByName (apvts.state.getType()))
+    if (const auto* paramsOrig = root.getChildByName (apvts.state.getType()))
     {
+        juce::XmlElement paramsCopy (*paramsOrig);
         if (stateVersion <= 1)
         {
             bool hasPerTapSerialInXml = false;
             bool legacySerial = false;
-            for (auto* child : paramsXml->getChildIterator())
+            for (auto* child : paramsCopy.getChildIterator())
             {
                 const auto id = child->getStringAttribute ("id");
                 if (id.endsWith ("serial") && id != "parallelSerial")
@@ -1445,17 +1597,17 @@ void MegaDelayProcessor::setStateInformation (const void* data, int sizeInBytes)
             {
                 for (int i = 0; i < kNumTaps; ++i)
                 {
-                    auto* pElem = paramsXml->createNewChildElement ("PARAM");
+                    auto* pElem = paramsCopy.createNewChildElement ("PARAM");
                     pElem->setAttribute ("id", tapParamId (i, "serial"));
                     pElem->setAttribute ("value", (i > 0 && legacySerial) ? 1.0 : 0.0);
                 }
             }
         }
 
-        apvts.replaceState (juce::ValueTree::fromXml (*paramsXml));
+        apvts.replaceState (juce::ValueTree::fromXml (paramsCopy));
     }
 
-    if (auto* metaElem = root->getChildByName ("EngineMeta"))
+    if (const auto* metaElem = root.getChildByName ("EngineMeta"))
     {
         stackVerticalPref.store (metaElem->getIntAttribute ("stackVertical", 1) != 0, std::memory_order_release);
         currentProgramIndex.store (juce::jlimit (0, kNumFactoryPresets - 1, metaElem->getIntAttribute ("programIndex", 0)),
@@ -1463,11 +1615,18 @@ void MegaDelayProcessor::setStateInformation (const void* data, int sizeInBytes)
     }
 
     {
+        const juce::ScopedLock sl (userPresetLock);
+        activeUserPresetName = root.getStringAttribute ("presetName").trim();
+        if (activeUserPresetName.isEmpty())
+            activeUserPresetFile = juce::File();
+    }
+
+    {
         const juce::ScopedLock sl (tapNamesLock);
         for (auto& n : customTapNames)
             n.clear();
 
-        if (auto* namesElem = root->getChildByName ("TapNames"))
+        if (const auto* namesElem = root.getChildByName ("TapNames"))
         {
             for (auto* t : namesElem->getChildWithTagNameIterator ("Tap"))
             {
@@ -1478,8 +1637,22 @@ void MegaDelayProcessor::setStateInformation (const void* data, int sizeInBytes)
         }
     }
 
+    for (auto& idxAtom : tapMacroParamIndices)
+        idxAtom.store (-1, std::memory_order_release);
+
+    if (const auto* macrosElem = root.getChildByName ("TapMacros"))
+    {
+        for (auto* t : macrosElem->getChildWithTagNameIterator ("Tap"))
+        {
+            const int idx = t->getIntAttribute ("index", -1);
+            if (idx >= 0 && idx < kNumTaps)
+                tapMacroParamIndices[static_cast<size_t> (idx)].store (juce::jmax (-1, t->getIntAttribute ("paramIndex", -1)),
+                                                                        std::memory_order_release);
+        }
+    }
+
     std::array<PendingTapRestore, kNumTaps> restores;
-    if (auto* pluginsElem = root->getChildByName ("HostedPlugins"))
+    if (const auto* pluginsElem = root.getChildByName ("HostedPlugins"))
     {
         for (auto* tapElem : pluginsElem->getChildWithTagNameIterator ("Tap"))
         {
@@ -1520,6 +1693,153 @@ void MegaDelayProcessor::setStateInformation (const void* data, int sizeInBytes)
                 safeThis->applyTapRestores (std::move (r));
         });
     }
+}
+
+void MegaDelayProcessor::setStateInformation (const void* data, int sizeInBytes)
+{
+    if (auto root = getXmlFromBinary (data, sizeInBytes))
+        loadStateFromXml (*root);
+}
+
+juce::File MegaDelayProcessor::getUserPresetsDirectory() const
+{
+    juce::File dir;
+    {
+        const juce::ScopedLock sl (userPresetLock);
+        dir = userPresetsDirOverride.getFullPathName().isNotEmpty()
+                  ? userPresetsDirOverride
+                  : appDataDir.getChildFile ("Presets");
+    }
+    if (! dir.exists())
+        dir.createDirectory();
+    return dir;
+}
+
+void MegaDelayProcessor::setUserPresetsDirectoryForTest (const juce::File& dir)
+{
+    const juce::ScopedLock sl (userPresetLock);
+    userPresetsDirOverride = dir;
+}
+
+juce::Array<juce::File> MegaDelayProcessor::getUserPresetFiles() const
+{
+    const auto dir = getUserPresetsDirectory();
+    auto files = dir.findChildFiles (juce::File::findFiles, false, "*.mdpreset");
+    std::sort (files.begin(), files.end(), [] (const juce::File& a, const juce::File& b)
+    {
+        return a.getFileNameWithoutExtension().compareIgnoreCase (b.getFileNameWithoutExtension()) < 0;
+    });
+    return files;
+}
+
+bool MegaDelayProcessor::saveUserPresetToFile (const juce::File& file, const juce::String& displayNameOverride)
+{
+    if (file == juce::File())
+        return false;
+
+    file.getParentDirectory().createDirectory();
+    const auto dispName = displayNameOverride.trim().isNotEmpty()
+                              ? displayNameOverride.trim()
+                              : file.getFileNameWithoutExtension().trim();
+
+    auto xml = createStateXml (dispName);
+    if (xml == nullptr || ! xml->writeTo (file))
+        return false;
+
+    {
+        const juce::ScopedLock sl (userPresetLock);
+        activeUserPresetFile = file;
+        activeUserPresetName = dispName;
+    }
+    return true;
+}
+
+bool MegaDelayProcessor::saveUserPreset (const juce::String& presetName, juce::File* outFile)
+{
+    auto cleanName = presetName.trim().substring (0, 64);
+    if (cleanName.isEmpty())
+        return false;
+
+    const auto safeStem = juce::File::createLegalFileName (cleanName).trim();
+    if (safeStem.isEmpty())
+        return false;
+
+    const auto target = getUserPresetsDirectory().getChildFile (safeStem + ".mdpreset");
+    if (! saveUserPresetToFile (target, cleanName))
+        return false;
+
+    if (outFile != nullptr)
+        *outFile = target;
+    return true;
+}
+
+bool MegaDelayProcessor::loadUserPresetFromFile (const juce::File& file)
+{
+    if (! file.existsAsFile())
+        return false;
+
+    auto xml = juce::parseXML (file);
+    if (xml == nullptr)
+    {
+        juce::MemoryBlock mb;
+        if (file.loadFileAsData (mb) && mb.getSize() > 0)
+            xml = getXmlFromBinary (mb.getData(), static_cast<int> (mb.getSize()));
+    }
+    if (xml == nullptr)
+        return false;
+
+    loadStateFromXml (*xml);
+
+    {
+        const juce::ScopedLock sl (userPresetLock);
+        activeUserPresetFile = file;
+        const auto attrName = xml->getStringAttribute ("presetName").trim();
+        activeUserPresetName = attrName.isNotEmpty() ? attrName : file.getFileNameWithoutExtension();
+    }
+
+    updateHostDisplay (ChangeDetails().withProgramChanged (true));
+    return true;
+}
+
+bool MegaDelayProcessor::deleteUserPreset (const juce::File& file)
+{
+    if (! file.existsAsFile())
+        return false;
+
+    const bool ok = file.deleteFile();
+    if (ok)
+    {
+        const juce::ScopedLock sl (userPresetLock);
+        if (activeUserPresetFile == file)
+        {
+            activeUserPresetFile = juce::File();
+            activeUserPresetName.clear();
+        }
+    }
+    return ok;
+}
+
+bool MegaDelayProcessor::isUserPresetActive() const
+{
+    const juce::ScopedLock sl (userPresetLock);
+    return activeUserPresetName.isNotEmpty();
+}
+
+juce::File MegaDelayProcessor::getActiveUserPresetFile() const
+{
+    const juce::ScopedLock sl (userPresetLock);
+    return activeUserPresetFile;
+}
+
+juce::String MegaDelayProcessor::getActivePresetDisplayName() const
+{
+    {
+        const juce::ScopedLock sl (userPresetLock);
+        if (activeUserPresetName.isNotEmpty())
+            return activeUserPresetName;
+    }
+    const int idx = juce::jlimit (0, kNumFactoryPresets - 1, currentProgramIndex.load (std::memory_order_acquire));
+    return kFactoryPresetNames[idx];
 }
 
 juce::AudioProcessorEditor* MegaDelayProcessor::createEditor()

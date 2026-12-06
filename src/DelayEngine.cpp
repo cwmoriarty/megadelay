@@ -139,7 +139,8 @@ void Layer1Clock::beginBlock (const float* dryL,
                               bool freezeEnabled,
                               bool momentaryRubber,
                               bool momentaryBrake,
-                              float freezeLoopSamples)
+                              float freezeLoopSamples,
+                              int stereoMode)
 {
     if (totalSize <= 0 || numSamples <= 0)
         return;
@@ -249,8 +250,16 @@ void Layer1Clock::beginBlock (const float* dryL,
             sR = processDacSample (sR, 1, dacModel);
         }
 
-        dL[pos] = sL;
-        dR[pos] = sR;
+        if (stereoMode == 1) // PingPong: sum dry input into Left channel so odd/even taps & feedback alternate L <-> R
+        {
+            dL[pos] = (sL + sR) * 0.70710678f;
+            dR[pos] = 0.0f;
+        }
+        else
+        {
+            dL[pos] = sL;
+            dR[pos] = sR;
+        }
         fL[pos] = 0.0f;
         fR[pos] = 0.0f;
         if (++pos >= totalSize)
@@ -548,6 +557,10 @@ void Layer3TapStrip::prepare (double sr, int maxBlock)
     const int safeMaxBlock = juce::jmax (64, maxBlock);
 
     juce::dsp::ProcessSpec spec { sampleRate, static_cast<juce::uint32> (safeMaxBlock), 2 };
+    xoverFilter.prepare (spec);
+    xoverFilter.setType (juce::dsp::LinkwitzRileyFilterType::lowpass);
+    xoverFilter.setCutoffFrequency (350.0f);
+    lastXoverBand = 0;
     loCutFilter.prepare (spec);
     hiCutFilter.prepare (spec);
     synthFilter2.prepare (spec);
@@ -560,6 +573,7 @@ void Layer3TapStrip::prepare (double sr, int maxBlock)
 
     drySlotBuffer.setSize (2, safeMaxBlock, false, true, false);
     grainBuffer.setSize (2, kGrainBufSize, false, true, false);
+    haasBuffer.setSize (1, kHaasBufSize, false, true, false);
 
     // Prime-length stereo all-pass stages for Tera-style transient dispersion
     constexpr std::array<int, kNumAllpassStages> kBasePrimeLens { 113, 197, 337, 541 };
@@ -585,12 +599,16 @@ void Layer3TapStrip::prepare (double sr, int maxBlock)
 
 void Layer3TapStrip::reset()
 {
+    xoverFilter.reset();
+    lastXoverBand = 0;
     loCutFilter.reset();
     hiCutFilter.reset();
     synthFilter2.reset();
     drySlotBuffer.clear();
     grainBuffer.clear();
     allpassBuffer.clear();
+    haasBuffer.clear();
+    haasWritePos = 0;
     grainWritePos = 0;
     grainPhase = 0.0;
     apWriteIdx = { 0, 0, 0, 0 };
@@ -759,6 +777,28 @@ void Layer3TapStrip::processAttackSoftener (juce::AudioBuffer<float>& buf, int n
     }
 }
 
+void Layer3TapStrip::processHaasOffset (juce::AudioBuffer<float>& buf, int numSamples, bool lagRightChannel) noexcept
+{
+    if (haasBuffer.getNumSamples() < kHaasBufSize)
+        return;
+
+    float* ring = haasBuffer.getWritePointer (0);
+    float* lagCh = buf.getWritePointer (lagRightChannel ? 1 : 0);
+    const double targetMs = lagRightChannel ? 9.5 : 13.5;
+    const int lagSamples = juce::jlimit (8, kHaasBufSize - 8, static_cast<int> (std::round (sampleRate * targetMs * 0.001)));
+
+    for (int i = 0; i < numSamples; ++i)
+    {
+        ring[haasWritePos] = Layer4Safety::sanitizeSample (lagCh[i]);
+        int rd = haasWritePos - lagSamples;
+        if (rd < 0)
+            rd += kHaasBufSize;
+        lagCh[i] = ring[rd];
+        if (++haasWritePos >= kHaasBufSize)
+            haasWritePos = 0;
+    }
+}
+
 void Layer3TapStrip::processBlock (juce::AudioBuffer<float>& stereoBuffer,
                                    juce::MidiBuffer& scratchMidi,
                                    juce::AudioPlayHead* playHead,
@@ -775,7 +815,10 @@ void Layer3TapStrip::processBlock (juce::AudioBuffer<float>& stereoBuffer,
                                    int filterMode,
                                    float filterResonance,
                                    float dispersionAmount,
-                                   float attackAmount)
+                                   float attackAmount,
+                                   int xoverBand,
+                                   float xoverFreqHz,
+                                   int chanMode)
 {
     const int n = stereoBuffer.getNumSamples();
     if (n <= 0)
@@ -816,6 +859,54 @@ void Layer3TapStrip::processBlock (juce::AudioBuffer<float>& stereoBuffer,
         smoothGain.skip (n);
         smoothPan.skip (n);
         return;
+    }
+
+    // 0a. Pre-tap Frequency Crossover (Linkwitz-Riley 24 dB/oct Low or High band)
+    if (xoverBand != lastXoverBand)
+    {
+        xoverFilter.reset();
+        lastXoverBand = xoverBand;
+    }
+    if (xoverBand == 1 || xoverBand == 2)
+    {
+        const float maxXover = static_cast<float> (sampleRate * 0.42);
+        xoverFilter.setType (xoverBand == 1 ? juce::dsp::LinkwitzRileyFilterType::lowpass
+                                            : juce::dsp::LinkwitzRileyFilterType::highpass);
+        xoverFilter.setCutoffFrequency (juce::jlimit (40.0f, maxXover, xoverFreqHz));
+        juce::dsp::AudioBlock<float> xBlock (stereoBuffer);
+        juce::dsp::ProcessContextReplacing<float> xCtx (xBlock);
+        xoverFilter.process (xCtx);
+    }
+
+    // 0b. Pre-tap Channel / M-S / Ping-Pong Input Matrix (so hosted VST processes the selected stereo component)
+    if (chanMode == 1) // Swap L <-> R
+    {
+        float* cL = stereoBuffer.getWritePointer (0);
+        float* cR = stereoBuffer.getWritePointer (1);
+        for (int i = 0; i < n; ++i)
+            std::swap (cL[i], cR[i]);
+    }
+    else if (chanMode == 2) // Mid-Only
+    {
+        float* cL = stereoBuffer.getWritePointer (0);
+        float* cR = stereoBuffer.getWritePointer (1);
+        for (int i = 0; i < n; ++i)
+        {
+            const float m = 0.5f * (Layer4Safety::sanitizeSample (cL[i]) + Layer4Safety::sanitizeSample (cR[i]));
+            cL[i] = m;
+            cR[i] = m;
+        }
+    }
+    else if (chanMode == 3) // Side-Only
+    {
+        float* cL = stereoBuffer.getWritePointer (0);
+        float* cR = stereoBuffer.getWritePointer (1);
+        for (int i = 0; i < n; ++i)
+        {
+            const float s = 0.5f * (Layer4Safety::sanitizeSample (cL[i]) - Layer4Safety::sanitizeSample (cR[i]));
+            cL[i] = s;
+            cR[i] = -s;
+        }
     }
 
     // 1. Per-tap Playhead Reverse & Quantized Pitch Shifter
@@ -902,6 +993,34 @@ void Layer3TapStrip::processBlock (juce::AudioBuffer<float>& stereoBuffer,
     // 5. Per-tap Attack Envelope Softener
     processAttackSoftener (stereoBuffer, n, attackAmount);
 
+    // 5b. Post-slot M/S purity & Haas micro-delay stereo placement
+    if (chanMode == 2) // Lock output to Mid-Only
+    {
+        float* cL = stereoBuffer.getWritePointer (0);
+        float* cR = stereoBuffer.getWritePointer (1);
+        for (int i = 0; i < n; ++i)
+        {
+            const float m = 0.5f * (Layer4Safety::sanitizeSample (cL[i]) + Layer4Safety::sanitizeSample (cR[i]));
+            cL[i] = m;
+            cR[i] = m;
+        }
+    }
+    else if (chanMode == 3) // Lock output to Side-Only (+S, -S)
+    {
+        float* cL = stereoBuffer.getWritePointer (0);
+        float* cR = stereoBuffer.getWritePointer (1);
+        for (int i = 0; i < n; ++i)
+        {
+            const float s = 0.5f * (Layer4Safety::sanitizeSample (cL[i]) - Layer4Safety::sanitizeSample (cR[i]));
+            cL[i] = s;
+            cR[i] = -s;
+        }
+    }
+    else if (chanMode == 4 || chanMode == 5) // Haas micro-delay (4 = lag R, 5 = lag L)
+    {
+        processHaasOffset (stereoBuffer, n, chanMode == 4);
+    }
+
     // 6. Auto-sleep check (in + out < -80dB for 500ms)
     const float outRms = computeRms (stereoBuffer, n);
     if (autoSleepEnabled)
@@ -951,6 +1070,7 @@ void Layer3TapStrip::processBlock (juce::AudioBuffer<float>& stereoBuffer,
 void Layer4Safety::prepare (double sampleRate, int maxBlock)
 {
     const double sr = sampleRate > 0.0 ? sampleRate : 44100.0;
+    currentSampleRate = sr;
     const int safeMaxBlock = juce::jmax (64, maxBlock);
 
     auto dcCoeffs = juce::dsp::IIR::Coefficients<float>::makeHighPass (sr, 20.0);
@@ -968,11 +1088,13 @@ void Layer4Safety::prepare (double sampleRate, int maxBlock)
     limiter.setThreshold (-0.3f);
     limiter.setRelease (50.0f);
 
+    dimBuffer.setSize (2, kDimBufSize, false, true, false);
     brickwallCeiling = juce::Decibels::decibelsToGain (-0.3f);
 
     smoothFeedback.reset (sr, 0.02);
     smoothMix.reset (sr, 0.02);
     smoothDryGain.reset (sr, 0.02);
+    smoothStereoWidth.reset (sr, 0.02);
 
     reset();
 }
@@ -985,6 +1107,11 @@ void Layer4Safety::reset()
         dcBlockOut[ch].reset();
     }
     limiter.reset();
+    dimBuffer.clear();
+    dimWritePos = 0;
+    dimPhaseA = 0.0;
+    dimPhaseB = 0.25;
+    dimCrossLp = { 0.0f, 0.0f };
     fbCompEnv = 0.0f;
     duckEnv = 0.0f;
     needsFeedbackSnap = true;
@@ -997,7 +1124,8 @@ void Layer4Safety::reset()
 void Layer4Safety::processFeedbackReturn (juce::AudioBuffer<float>& fbBuffer,
                                           int numSamples,
                                           float feedbackAmount,
-                                          bool fbCompressorEnabled)
+                                          bool fbCompressorEnabled,
+                                          int stereoMode)
 {
     const float targetFb = juce::jlimit (0.0f, 1.2f, feedbackAmount);
     if (needsFeedbackSnap)
@@ -1016,8 +1144,23 @@ void Layer4Safety::processFeedbackReturn (juce::AudioBuffer<float>& fbBuffer,
     for (int i = 0; i < numSamples; ++i)
     {
         const float fb = smoothFeedback.getNextValue();
-        float inL = sanitizeSample (l[i]) * fb;
-        float inR = sanitizeSample (r[i]) * fb;
+        float rawL = sanitizeSample (l[i]);
+        float rawR = sanitizeSample (r[i]);
+
+        if (stereoMode == 1) // PingPong: swap L <-> R on every recirculation pass
+        {
+            std::swap (rawL, rawR);
+        }
+        else if (stereoMode == 2) // CrissX: stereo cross-coupled ping-pong
+        {
+            const float nextL = 0.88f * rawR + 0.22f * rawL;
+            const float nextR = 0.88f * rawL + 0.22f * rawR;
+            rawL = nextL;
+            rawR = nextR;
+        }
+
+        float inL = rawL * fb;
+        float inR = rawR * fb;
 
         if (fbCompressorEnabled)
         {
@@ -1047,22 +1190,27 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
                                         int numSamples,
                                         float mixAmount,
                                         bool killDry,
-                                        float duckAmount)
+                                        float duckAmount,
+                                        int stereoMode,
+                                        float stereoWidth)
 {
-    const float targetMix = juce::jlimit (0.0f, 1.0f, mixAmount);
-    const float targetDry = killDry ? 0.0f : 1.0f;
-    const float safeDuck  = juce::jlimit (0.0f, 1.0f, duckAmount);
+    const float targetMix   = juce::jlimit (0.0f, 1.0f, mixAmount);
+    const float targetDry   = killDry ? 0.0f : 1.0f;
+    const float safeDuck    = juce::jlimit (0.0f, 1.0f, duckAmount);
+    const float targetWidth = juce::jlimit (0.0f, 2.0f, stereoWidth);
 
     if (needsOutputSnap)
     {
         smoothMix.setCurrentAndTargetValue (targetMix);
         smoothDryGain.setCurrentAndTargetValue (targetDry);
+        smoothStereoWidth.setCurrentAndTargetValue (targetWidth);
         needsOutputSnap = false;
     }
     else
     {
         smoothMix.setTargetValue (targetMix);
         smoothDryGain.setTargetValue (targetDry);
+        smoothStereoWidth.setTargetValue (targetWidth);
     }
 
     float* outL = outBuffer.getWritePointer (0);
@@ -1071,6 +1219,27 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
     const float* dryR = dryBuffer.getReadPointer (1);
     const float* wetL = wetBuffer.getReadPointer (0);
     const float* wetR = wetBuffer.getReadPointer (1);
+
+    const bool useDimWidener = (stereoMode == 5) && (dimBuffer.getNumSamples() >= kDimBufSize);
+    float* dimL = useDimWidener ? dimBuffer.getWritePointer (0) : nullptr;
+    float* dimR = useDimWidener ? dimBuffer.getWritePointer (1) : nullptr;
+    const double sr = currentSampleRate > 0.0 ? currentSampleRate : 44100.0;
+    const double dimIncA = 0.43 / sr;
+    const double dimIncB = 0.57 / sr;
+    const float dimBaseSamp = static_cast<float> (sr * 0.0068);
+    const float dimDepthSamp = static_cast<float> (sr * 0.0019);
+    const float hpCrossCoeff = static_cast<float> (1.0 - std::exp (-juce::MathConstants<double>::twoPi * 280.0 / sr));
+
+    auto readDimInterp = [] (const float* ring, int wPos, float dSamp) noexcept -> float
+    {
+        const float clamped = juce::jlimit (1.0f, static_cast<float> (kDimBufSize - 4), dSamp);
+        const int d0 = static_cast<int> (std::floor (clamped));
+        const float frac = clamped - static_cast<float> (d0);
+        int i0 = wPos - d0;
+        while (i0 < 0) i0 += kDimBufSize;
+        int i1 = (i0 == 0) ? (kDimBufSize - 1) : (i0 - 1);
+        return ring[i0] * (1.0f - frac) + ring[i1] * frac;
+    };
 
     float prePeak = 0.0f;
 
@@ -1090,9 +1259,50 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
 
         const float wetG = smoothMix.getNextValue() * duckGain;
         const float dryG = smoothDryGain.getNextValue();
+        const float widthG = smoothStereoWidth.getNextValue();
 
-        const float mixedL = dL * dryG + sanitizeSample (wetL[i]) * wetG;
-        const float mixedR = dR * dryG + sanitizeSample (wetR[i]) * wetG;
+        float wL = sanitizeSample (wetL[i]);
+        float wR = sanitizeSample (wetR[i]);
+
+        if (useDimWidener)
+        {
+            dimPhaseA += dimIncA;
+            if (dimPhaseA >= 1.0) dimPhaseA -= 1.0;
+            dimPhaseB += dimIncB;
+            if (dimPhaseB >= 1.0) dimPhaseB -= 1.0;
+
+            const float triA = static_cast<float> (4.0 * std::abs (dimPhaseA - 0.5) - 1.0);
+            const float triB = static_cast<float> (4.0 * std::abs (dimPhaseB - 0.5) - 1.0);
+            const float mod = 0.72f * triA + 0.28f * triB;
+
+            dimL[dimWritePos] = wL;
+            dimR[dimWritePos] = wR;
+
+            const float modL = readDimInterp (dimL, dimWritePos, dimBaseSamp + dimDepthSamp * mod);
+            const float modR = readDimInterp (dimR, dimWritePos, dimBaseSamp - dimDepthSamp * mod);
+
+            dimCrossLp[0] += hpCrossCoeff * (modL - dimCrossLp[0]);
+            dimCrossLp[1] += hpCrossCoeff * (modR - dimCrossLp[1]);
+            const float hpL = modL - dimCrossLp[0];
+            const float hpR = modR - dimCrossLp[1];
+
+            wL = 0.72f * wL + 0.45f * modL - 0.24f * hpR;
+            wR = 0.72f * wR + 0.45f * modR - 0.24f * hpL;
+
+            if (++dimWritePos >= kDimBufSize)
+                dimWritePos = 0;
+        }
+
+        if (std::abs (widthG - 1.0f) > 1.0e-5f)
+        {
+            const float mid  = 0.5f * (wL + wR);
+            const float side = 0.5f * (wL - wR) * widthG;
+            wL = mid + side;
+            wR = mid - side;
+        }
+
+        const float mixedL = dL * dryG + wL * wetG;
+        const float mixedR = dR * dryG + wR * wetG;
 
         const float dcL = sanitizeSample (dcBlockOut[0].processSample (sanitizeSample (mixedL)));
         const float dcR = sanitizeSample (dcBlockOut[1].processSample (sanitizeSample (mixedR)));

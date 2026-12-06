@@ -132,14 +132,17 @@ private:
     class BucketBDrawer : public juce::Component
     {
     public:
-        explicit BucketBDrawer (MegaDelayProcessor& processor);
+        BucketBDrawer (MegaDelayEditor& ownerEditor, MegaDelayProcessor& processor);
         ~BucketBDrawer() override;
 
         void paint (juce::Graphics& g) override;
         void resized() override;
         void releaseMomentarySwitches();
+        void refreshMacroMapState();
+        void showGlobalMacroMap();
 
     private:
+        MegaDelayEditor& editor;
         MegaDelayProcessor& proc;
 
         juce::Label spacingLabel { {}, "GRID" };
@@ -174,6 +177,16 @@ private:
 
         juce::Label macroLabel { {}, "MACRO" };
         juce::Slider vstMacroSlider;
+        juce::TextButton macroMapBtn { "Map" };
+
+        juce::Label xoverLabel { {}, "XOVR" };
+        juce::ComboBox xoverBox;
+        juce::Label xoverFreqLabel { {}, "XHZ" };
+        juce::Slider xoverFreqSlider;
+        juce::Label stereoLabel { {}, "STEREO" };
+        juce::ComboBox stereoBox;
+        juce::Label widthLabel { {}, "WIDTH" };
+        juce::Slider widthSlider;
 
         std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> spacingAtt;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> taperAtt;
@@ -188,9 +201,13 @@ private:
         std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> freezeAtt;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> delayOffAtt;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> vstMacroAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> xoverModeAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> xoverFreqAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> stereoModeAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> stereoWidthAtt;
 
-        std::array<float, 4> vertDividers { 0.0f, 0.0f, 0.0f, 0.0f };
-        int numRows = 2;
+        std::array<float, 6> vertDividers { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+        int numRows = 3;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BucketBDrawer)
     };
@@ -218,6 +235,7 @@ private:
         void setFxExpanded (bool expanded);
         void refreshDynamicState (bool guiWindowOpen);
         void showLoadMenu();
+        void showMacroPicker();
         void triggerLoadOrClear();
         juce::Rectangle<float> getBadgeBounds() const noexcept { return badgeBounds; }
 
@@ -282,6 +300,11 @@ private:
         juce::ComboBox pitchBox;
         juce::Label fltLabel { {}, "FLT" };
         juce::ComboBox fltModeBox;
+        juce::Label bandLabel { {}, "BAND" };
+        juce::ComboBox bandBox;
+        juce::Label msLabel { {}, "CH" };
+        juce::ComboBox msBox;
+        juce::TextButton macBtn { "MAC" };
         juce::Label resLabel { {}, "RES" };
         juce::Slider resSlider;
         juce::Label dispLabel { {}, "DISP" };
@@ -303,6 +326,8 @@ private:
         std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> revAtt;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> pitchAtt;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> fltModeAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> bandAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> msAtt;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> resAtt;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> dispAtt;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> atkAtt;
@@ -328,6 +353,8 @@ private:
     void onTapFxExpansionChanged();
     void applyDynamicWindowLimits (bool snapToIdealSize);
     void layoutTaps();
+    void refreshAfterPresetLoaded();
+    void showSavePresetCallout();
     void openTapGuiOrLoadMenu (int tapIndex);
     void openHostWindow (int tapIndex);
     void closeHostWindow (int tapIndex);

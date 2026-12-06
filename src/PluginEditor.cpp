@@ -227,6 +227,18 @@ void configurePercentSliderFormatting (juce::Slider& s)
     };
 }
 
+void configureWidthPercentSliderFormatting (juce::Slider& s)
+{
+    s.textFromValueFunction = [] (double val)
+    {
+        return juce::String (juce::roundToInt (val * 100.0)) + "%";
+    };
+    s.valueFromTextFunction = [] (const juce::String& text)
+    {
+        return juce::jlimit (0.0, 2.0, text.trim().trimCharactersAtEnd ("%").getDoubleValue() * 0.01);
+    };
+}
+
 void configureSignedPercentSliderFormatting (juce::Slider& s)
 {
     s.textFromValueFunction = [] (double val)
@@ -957,8 +969,8 @@ void MegaDelayEditor::MomentaryChickletButton::visibilityChanged()
         setHeld (false);
 }
 
-MegaDelayEditor::BucketBDrawer::BucketBDrawer (MegaDelayProcessor& processor)
-    : proc (processor)
+MegaDelayEditor::BucketBDrawer::BucketBDrawer (MegaDelayEditor& ownerEditor, MegaDelayProcessor& processor)
+    : editor (ownerEditor), proc (processor)
 {
     auto& apvts = proc.getAPVTS();
 
@@ -1073,6 +1085,45 @@ MegaDelayEditor::BucketBDrawer::BucketBDrawer (MegaDelayProcessor& processor)
     {
         proc.applyVstMacroEscalation (static_cast<float> (vstMacroSlider.getValue()));
     };
+
+    configureActionButton (macroMapBtn);
+    macroMapBtn.getProperties().set ("chickletHasLed", true);
+    macroMapBtn.getProperties().set ("chickletLedColour", static_cast<int> (kAccentGreen));
+    macroMapBtn.getProperties().set ("chickletLedOn", false);
+    macroMapBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (kTextSecond));
+    macroMapBtn.setTooltip ("Map macro parameters");
+    macroMapBtn.onClick = [this] { showGlobalMacroMap(); };
+    addAndMakeVisible (macroMapBtn);
+
+    configureSmallLabel (xoverLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
+    addAndMakeVisible (xoverLabel);
+    configureVfdComboBox (xoverBox, { "Off", "Split", "Odd/Ev" }, "Frequency crossover mode");
+    addAndMakeVisible (xoverBox);
+    xoverModeAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, "xoverMode", xoverBox);
+
+    configureSmallLabel (xoverFreqLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
+    addAndMakeVisible (xoverFreqLabel);
+    configureLinearSlider (xoverFreqSlider, juce::Slider::LinearHorizontal, 46, 18);
+    xoverFreqSlider.setTooltip ("Crossover split frequency");
+    addAndMakeVisible (xoverFreqSlider);
+    xoverFreqAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "xoverFreq", xoverFreqSlider);
+    configureFreqSliderFormatting (xoverFreqSlider);
+    xoverFreqSlider.updateText();
+
+    configureSmallLabel (stereoLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
+    addAndMakeVisible (stereoLabel);
+    configureVfdComboBox (stereoBox, { "Normal", "PingPong", "CrissX", "Mid/Side", "Haas", "Dim-W" }, "Stereo routing matrix");
+    addAndMakeVisible (stereoBox);
+    stereoModeAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, "stereoMode", stereoBox);
+
+    configureSmallLabel (widthLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
+    addAndMakeVisible (widthLabel);
+    configureLinearSlider (widthSlider, juce::Slider::LinearHorizontal, 46, 18);
+    widthSlider.setTooltip ("Wet stereo width");
+    addAndMakeVisible (widthSlider);
+    stereoWidthAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "stereoWidth", widthSlider);
+    configureWidthPercentSliderFormatting (widthSlider);
+    widthSlider.updateText();
 }
 
 MegaDelayEditor::BucketBDrawer::~BucketBDrawer()
@@ -1090,6 +1141,28 @@ void MegaDelayEditor::BucketBDrawer::releaseMomentarySwitches()
     proc.setMomentaryWarp (false);
 }
 
+void MegaDelayEditor::BucketBDrawer::refreshMacroMapState()
+{
+    bool anyCustom = false;
+    const int active = proc.getActiveTapCount();
+    for (int i = 0; i < active; ++i)
+    {
+        if (proc.getTapMacroParamIndex (i) >= 0
+            || proc.getTapMacroMin (i) > 0.005f
+            || proc.getTapMacroMax (i) < 0.995f)
+        {
+            anyCustom = true;
+            break;
+        }
+    }
+
+    if (static_cast<bool> (macroMapBtn.getProperties()["chickletLedOn"]) != anyCustom)
+    {
+        macroMapBtn.getProperties().set ("chickletLedOn", anyCustom);
+        macroMapBtn.repaint();
+    }
+}
+
 void MegaDelayEditor::BucketBDrawer::paint (juce::Graphics& g)
 {
     const auto bounds = getLocalBounds().toFloat();
@@ -1104,25 +1177,29 @@ void MegaDelayEditor::BucketBDrawer::paint (juce::Graphics& g)
     g.setColour (juce::Colour (kBorderHair));
     g.drawRoundedRectangle (face.reduced (0.5f), 1.5f, 1.0f);
 
-    if (numRows == 2)
+    if (numRows == 3)
     {
-        const int midY = juce::roundToInt (bounds.getCentreY());
-        g.drawHorizontalLine (midY, face.getX() + 8.0f, face.getRight() - 8.0f);
+        const float y1 = bounds.getHeight() / 3.0f;
+        const float y2 = y1 * 2.0f;
+        g.drawHorizontalLine (juce::roundToInt (y1), face.getX() + 8.0f, face.getRight() - 8.0f);
+        g.drawHorizontalLine (juce::roundToInt (y2), face.getX() + 8.0f, face.getRight() - 8.0f);
 
         if (vertDividers[0] > 0.0f)
-            g.drawVerticalLine (juce::roundToInt (vertDividers[0]), face.getY() + 6.0f, static_cast<float> (midY - 3));
+            g.drawVerticalLine (juce::roundToInt (vertDividers[0]), face.getY() + 5.0f, y1 - 3.0f);
         if (vertDividers[1] > 0.0f)
-            g.drawVerticalLine (juce::roundToInt (vertDividers[1]), face.getY() + 6.0f, static_cast<float> (midY - 3));
+            g.drawVerticalLine (juce::roundToInt (vertDividers[1]), face.getY() + 5.0f, y1 - 3.0f);
         if (vertDividers[2] > 0.0f)
-            g.drawVerticalLine (juce::roundToInt (vertDividers[2]), static_cast<float> (midY + 3), face.getBottom() - 6.0f);
+            g.drawVerticalLine (juce::roundToInt (vertDividers[2]), y1 + 3.0f, y2 - 3.0f);
         if (vertDividers[3] > 0.0f)
-            g.drawVerticalLine (juce::roundToInt (vertDividers[3]), static_cast<float> (midY + 3), face.getBottom() - 6.0f);
+            g.drawVerticalLine (juce::roundToInt (vertDividers[3]), y1 + 3.0f, y2 - 3.0f);
+        if (vertDividers[4] > 0.0f)
+            g.drawVerticalLine (juce::roundToInt (vertDividers[4]), y2 + 3.0f, face.getBottom() - 5.0f);
     }
     else
     {
-        const float third = bounds.getHeight() / 3.0f;
-        g.drawHorizontalLine (juce::roundToInt (third), face.getX() + 8.0f, face.getRight() - 8.0f);
-        g.drawHorizontalLine (juce::roundToInt (third * 2.0f), face.getX() + 8.0f, face.getRight() - 8.0f);
+        const float step = bounds.getHeight() / 4.0f;
+        for (int i = 1; i < 4; ++i)
+            g.drawHorizontalLine (juce::roundToInt (step * static_cast<float> (i)), face.getX() + 8.0f, face.getRight() - 8.0f);
     }
 }
 
@@ -1132,16 +1209,18 @@ void MegaDelayEditor::BucketBDrawer::resized()
     if (r.isEmpty())
         return;
 
-    vertDividers = { 0.0f, 0.0f, 0.0f, 0.0f };
+    vertDividers = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
 
     if (getWidth() >= 900)
     {
-        numRows = 2;
+        numRows = 3;
         holdLabel.setVisible (true);
-        const int rowH = (r.getHeight() - 6) / 2;
+        const int rowH = (r.getHeight() - 10) / 3;
         auto row1 = r.removeFromTop (rowH);
-        r.removeFromTop (6);
-        auto row2 = r;
+        r.removeFromTop (5);
+        auto row2 = r.removeFromTop (rowH);
+        r.removeFromTop (5);
+        auto row3 = r;
 
         auto place1 = [&] (juce::Rectangle<int> slot, int h = 24) { return slot.withSizeKeepingCentre (slot.getWidth(), juce::jmin (h, slot.getHeight())); };
 
@@ -1179,8 +1258,8 @@ void MegaDelayEditor::BucketBDrawer::resized()
         clockLabel.setBounds (row1.removeFromLeft (28));
         clockBox.setBounds (place1 (row1.removeFromLeft (juce::jmax (48, row1.getWidth()))));
 
-        constexpr int kFixedRow2 = 36 + 8 + 58 + 5 + 52 + 5 + 52 + 12 + 34 + 54 + 5 + 48 + 5 + 46 + 12 + 46;
-        const int flexRow2 = juce::jmax (180, row2.getWidth() - kFixedRow2);
+        constexpr int kFixedRow2 = 36 + 8 + 58 + 5 + 52 + 5 + 52 + 12 + 34 + 54 + 5 + 48 + 5 + 46 + 12 + 46 + 5 + 40;
+        const int flexRow2 = juce::jmax (160, row2.getWidth() - kFixedRow2);
         const int duckW = flexRow2 / 2;
 
         duckLabel.setBounds (row2.removeFromLeft (36));
@@ -1203,19 +1282,40 @@ void MegaDelayEditor::BucketBDrawer::resized()
         vertDividers[3] = static_cast<float> (row2.removeFromLeft (12).getCentreX());
 
         macroLabel.setBounds (row2.removeFromLeft (46));
+        macroMapBtn.setBounds (place1 (row2.removeFromRight (40), 24));
+        row2.removeFromRight (5);
         vstMacroSlider.setBounds (row2);
+
+        constexpr int kFixedRow3 = 38 + 72 + 8 + 30 + 14 + 48 + 86 + 8 + 44;
+        const int flexRow3 = juce::jmax (180, row3.getWidth() - kFixedRow3);
+        const int xoverFreqW = flexRow3 / 2;
+
+        xoverLabel.setBounds (row3.removeFromLeft (38));
+        xoverBox.setBounds (place1 (row3.removeFromLeft (72)));
+        row3.removeFromLeft (8);
+        xoverFreqLabel.setBounds (row3.removeFromLeft (30));
+        xoverFreqSlider.setBounds (row3.removeFromLeft (xoverFreqW));
+        vertDividers[4] = static_cast<float> (row3.removeFromLeft (14).getCentreX());
+
+        stereoLabel.setBounds (row3.removeFromLeft (48));
+        stereoBox.setBounds (place1 (row3.removeFromLeft (86)));
+        row3.removeFromLeft (8);
+        widthLabel.setBounds (row3.removeFromLeft (44));
+        widthSlider.setBounds (row3);
         return;
     }
 
-    // Compact 3-row layout for narrow Column-mode windows (down to 580 px)
-    numRows = 3;
+    // Compact 4-row layout for narrow Column-mode windows (down to 580 px)
+    numRows = 4;
     holdLabel.setVisible (false);
-    const int rowH = (r.getHeight() - 8) / 3;
+    const int rowH = (r.getHeight() - 12) / 4;
     auto row1 = r.removeFromTop (rowH);
     r.removeFromTop (4);
     auto row2 = r.removeFromTop (rowH);
     r.removeFromTop (4);
-    auto row3 = r;
+    auto row3 = r.removeFromTop (rowH);
+    r.removeFromTop (4);
+    auto row4 = r;
 
     auto placeC = [&] (juce::Rectangle<int> slot, int h = 22) { return slot.withSizeKeepingCentre (slot.getWidth(), juce::jmin (h, slot.getHeight())); };
 
@@ -1251,18 +1351,34 @@ void MegaDelayEditor::BucketBDrawer::resized()
     swellLabel.setBounds (row2.removeFromLeft (38));
     swellSlider.setBounds (row2);
 
-    const int flexC3 = juce::jmax (176, row3.getWidth() - (34 + 6 + 52 + 4 + 46 + 4 + 44 + 6 + 44));
-    duckLabel.setBounds (row3.removeFromLeft (34));
-    duckSlider.setBounds (row3.removeFromLeft (flexC3 / 2));
-    row3.removeFromLeft (6);
-    rubberBtn.setBounds (placeC (row3.removeFromLeft (52)));
+    constexpr int kFixedC3 = 36 + 62 + 4 + 28 + 6 + 46 + 76 + 4 + 40;
+    const int flexC3 = juce::jmax (150, row3.getWidth() - kFixedC3);
+    xoverLabel.setBounds (row3.removeFromLeft (36));
+    xoverBox.setBounds (placeC (row3.removeFromLeft (62)));
     row3.removeFromLeft (4);
-    brakeBtn.setBounds (placeC (row3.removeFromLeft (46)));
-    row3.removeFromLeft (4);
-    warpBtn.setBounds (placeC (row3.removeFromLeft (44)));
+    xoverFreqLabel.setBounds (row3.removeFromLeft (28));
+    xoverFreqSlider.setBounds (row3.removeFromLeft (flexC3 / 2));
     row3.removeFromLeft (6);
-    macroLabel.setBounds (row3.removeFromLeft (44));
-    vstMacroSlider.setBounds (row3);
+    stereoLabel.setBounds (row3.removeFromLeft (46));
+    stereoBox.setBounds (placeC (row3.removeFromLeft (76)));
+    row3.removeFromLeft (4);
+    widthLabel.setBounds (row3.removeFromLeft (40));
+    widthSlider.setBounds (row3);
+
+    const int flexC4 = juce::jmax (150, row4.getWidth() - (34 + 5 + 52 + 3 + 46 + 3 + 44 + 5 + 44 + 4 + 38));
+    duckLabel.setBounds (row4.removeFromLeft (34));
+    duckSlider.setBounds (row4.removeFromLeft (flexC4 / 2));
+    row4.removeFromLeft (5);
+    rubberBtn.setBounds (placeC (row4.removeFromLeft (52)));
+    row4.removeFromLeft (3);
+    brakeBtn.setBounds (placeC (row4.removeFromLeft (46)));
+    row4.removeFromLeft (3);
+    warpBtn.setBounds (placeC (row4.removeFromLeft (44)));
+    row4.removeFromLeft (5);
+    macroLabel.setBounds (row4.removeFromLeft (44));
+    macroMapBtn.setBounds (placeC (row4.removeFromRight (38)));
+    row4.removeFromRight (4);
+    vstMacroSlider.setBounds (row4);
 }
 
 //==============================================================================
@@ -1448,6 +1564,27 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
     configureVfdComboBox (fltModeBox, { "12DB", "24LP", "24BP", "24HP" }, "Tap filter slope");
     addChildComponent (fltModeBox);
     fltModeAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, paramId ("fltMode"), fltModeBox);
+
+    configureSmallLabel (bandLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
+    addChildComponent (bandLabel);
+    configureVfdComboBox (bandBox, { "Auto", "Full", "Low", "High" }, "Tap crossover band");
+    addChildComponent (bandBox);
+    bandAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, paramId ("band"), bandBox);
+
+    configureSmallLabel (msLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
+    addChildComponent (msLabel);
+    configureVfdComboBox (msBox, { "Auto", "L/R", "Mid", "Side", "Ping" }, "Tap stereo channel");
+    addChildComponent (msBox);
+    msAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, paramId ("msMode"), msBox);
+
+    configureActionButton (macBtn);
+    macBtn.getProperties().set ("chickletHasLed", true);
+    macBtn.getProperties().set ("chickletLedColour", static_cast<int> (kAccentGreen));
+    macBtn.getProperties().set ("chickletLedOn", false);
+    macBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (kTextSecond));
+    macBtn.setTooltip ("Pick macro parameter");
+    macBtn.onClick = [this] { showMacroPicker(); };
+    addChildComponent (macBtn);
 
     configureSmallLabel (resLabel, juce::Justification::centredLeft, 11.0f, juce::Colour (kTextSecond));
     addAndMakeVisible (resLabel);
@@ -1875,6 +2012,11 @@ void MegaDelayEditor::TapStrip::setFxExpanded (bool expanded)
     pitchBox.setVisible (fxExpanded);
     fltLabel.setVisible (fxExpanded);
     fltModeBox.setVisible (fxExpanded);
+    bandLabel.setVisible (fxExpanded && rowMode);
+    bandBox.setVisible (fxExpanded);
+    msLabel.setVisible (fxExpanded && rowMode);
+    msBox.setVisible (fxExpanded);
+    macBtn.setVisible (fxExpanded);
     dispLabel.setVisible (fxExpanded);
     dispSlider.setVisible (fxExpanded);
     atkLabel.setVisible (fxExpanded);
@@ -1891,6 +2033,8 @@ void MegaDelayEditor::TapStrip::setRowMode (bool isRowMode)
     rowMode = isRowMode;
     pluginNameLabel.setVisible (false);
     pitchLabel.setVisible (fxExpanded && rowMode);
+    bandLabel.setVisible (fxExpanded && rowMode);
+    msLabel.setVisible (fxExpanded && rowMode);
     dspBtn.setButtonText ("VOX");
 
     if (rowMode)
@@ -2118,21 +2262,29 @@ void MegaDelayEditor::TapStrip::resized()
             auto placeFx = [fxBtnH] (juce::Rectangle<int> slot) { return slot.withSizeKeepingCentre (slot.getWidth(), fxBtnH); };
 
             revBtn.setBounds (placeFx (fxRow.removeFromLeft (38)));
+            fxRow.removeFromLeft (8);
+            pitchLabel.setBounds (fxRow.removeFromLeft (36));
+            pitchBox.setBounds (placeFx (fxRow.removeFromLeft (52)));
+            fxRow.removeFromLeft (8);
+            fltLabel.setBounds (fxRow.removeFromLeft (24));
+            fltModeBox.setBounds (placeFx (fxRow.removeFromLeft (58)));
+            fxRow.removeFromLeft (8);
+            bandLabel.setBounds (fxRow.removeFromLeft (34));
+            bandBox.setBounds (placeFx (fxRow.removeFromLeft (56)));
+            fxRow.removeFromLeft (8);
+            msLabel.setBounds (fxRow.removeFromLeft (20));
+            msBox.setBounds (placeFx (fxRow.removeFromLeft (56)));
+            fxRow.removeFromLeft (8);
+            macBtn.setBounds (placeFx (fxRow.removeFromLeft (42)));
             fxRow.removeFromLeft (10);
-            pitchLabel.setBounds (fxRow.removeFromLeft (38));
-            pitchBox.setBounds (placeFx (fxRow.removeFromLeft (56)));
-            fxRow.removeFromLeft (12);
-            fltLabel.setBounds (fxRow.removeFromLeft (26));
-            fltModeBox.setBounds (placeFx (fxRow.removeFromLeft (62)));
-            fxRow.removeFromLeft (14);
 
-            constexpr int kFxLabelsAndGaps = 32 + 12 + 28;
-            const int fxSlidersW = juce::jmax (200, fxRow.getWidth() - kFxLabelsAndGaps);
+            constexpr int kFxLabelsAndGaps = 32 + 10 + 28;
+            const int fxSlidersW = juce::jmax (160, fxRow.getWidth() - kFxLabelsAndGaps);
             const int sFxW = fxSlidersW / 2;
 
             dispLabel.setBounds (fxRow.removeFromLeft (32));
             dispSlider.setBounds (fxRow.removeFromLeft (sFxW));
-            fxRow.removeFromLeft (12);
+            fxRow.removeFromLeft (10);
 
             atkLabel.setBounds (fxRow.removeFromLeft (28));
             atkSlider.setBounds (fxRow);
@@ -2220,6 +2372,15 @@ void MegaDelayEditor::TapStrip::resized()
         auto fxRow2 = r.removeFromTop (20);
         fltLabel.setBounds (fxRow2.removeFromLeft (26));
         fltModeBox.setBounds (fxRow2);
+
+        r.removeFromTop (2);
+        auto fxRow3 = r.removeFromTop (20);
+        bandBox.setBounds (fxRow3.removeFromLeft (halfW));
+        fxRow3.removeFromLeft (4);
+        msBox.setBounds (fxRow3);
+
+        r.removeFromTop (2);
+        macBtn.setBounds (r.removeFromTop (20));
 
         r.removeFromTop (3);
         auto dispRow = r.removeFromTop (18);
@@ -2313,6 +2474,15 @@ void MegaDelayEditor::TapStrip::refreshDynamicState (bool guiWindowOpen)
     {
         dspBtn.getProperties().set ("chickletLedOn", dspLit);
         dspBtn.repaint();
+    }
+
+    const bool macLit = proc.getTapMacroParamIndex (index) >= 0
+                        || proc.getTapMacroMin (index) > 0.005f
+                        || proc.getTapMacroMax (index) < 0.995f;
+    if (static_cast<bool> (macBtn.getProperties()["chickletLedOn"]) != macLit)
+    {
+        macBtn.getProperties().set ("chickletLedOn", macLit);
+        macBtn.repaint();
     }
 
     if (index > 0)
@@ -2588,7 +2758,566 @@ private:
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PluginQuickLoader)
 };
+
+class TapMacroPickerCallout : public juce::Component,
+                              private juce::ListBoxModel
+{
+public:
+    TapMacroPickerCallout (MegaDelayProcessor& processor, int tapIndex, std::function<void()> onChanged)
+        : proc (processor), tapIdx (tapIndex), changedCallback (std::move (onChanged))
+    {
+        auto& apvts = proc.getAPVTS();
+        const auto& slot = proc.getSlot (tapIdx);
+        const auto headerText = "Tap " + juce::String (tapIdx + 1).paddedLeft ('0', 2) + " \xc2\xb7 "
+                              + (slot.hasInstance() ? slot.getPluginName() : juce::String ("No plugin loaded"));
+        headerLabel.setText (headerText, juce::dontSendNotification);
+        configureSmallLabel (headerLabel, juce::Justification::centredLeft, 11.5f,
+                             slot.hasInstance() ? juce::Colour (kAccentGreen) : juce::Colour (kTextSecond));
+        addAndMakeVisible (headerLabel);
+
+        searchBox.setMultiLine (false);
+        searchBox.setReturnKeyStartsNewLine (false);
+        searchBox.setScrollbarsShown (false);
+        searchBox.setWantsKeyboardFocus (true);
+        searchBox.setFont (juce::FontOptions ("Google Sans", 11.5f, juce::Font::plain));
+        searchBox.setIndents (6, 4);
+        searchBox.setBorder (juce::BorderSize<int> (1));
+        searchBox.setColour (juce::TextEditor::backgroundColourId, juce::Colour (kBgVfdScreen));
+        searchBox.setColour (juce::TextEditor::textColourId, juce::Colour (kAccentGreen));
+        searchBox.setColour (juce::TextEditor::highlightColourId, juce::Colour (0x4474c69d));
+        searchBox.setColour (juce::TextEditor::highlightedTextColourId, juce::Colour (0xffffffff));
+        searchBox.setColour (juce::TextEditor::outlineColourId, juce::Colour (kVfdBezel));
+        searchBox.setColour (juce::TextEditor::focusedOutlineColourId, juce::Colour (kAccentGreen));
+        searchBox.setTextToShowWhenEmpty ("Type to filter parameters...", juce::Colour (kTextMuted));
+        searchBox.setTooltip ("Filter plugin parameters");
+        searchBox.onTextChange = [this] { rebuildList(); };
+        searchBox.onNavigationKey = [this] (const juce::KeyPress& key) -> bool
+        {
+            if (key == juce::KeyPress::downKey)
+            {
+                if (! entries.isEmpty())
+                    listBox.selectRow (juce::jlimit (0, entries.size() - 1, listBox.getSelectedRow() + 1));
+                return true;
+            }
+            if (key == juce::KeyPress::upKey)
+            {
+                if (! entries.isEmpty())
+                    listBox.selectRow (juce::jlimit (0, entries.size() - 1, listBox.getSelectedRow() - 1));
+                return true;
+            }
+            if (key == juce::KeyPress::returnKey)
+            {
+                const int sel = listBox.getSelectedRow();
+                if (juce::isPositiveAndBelow (sel, entries.size()))
+                    chooseRow (sel);
+                return true;
+            }
+            if (key == juce::KeyPress::escapeKey)
+            {
+                if (auto* callOut = findParentComponentOfClass<juce::CallOutBox>())
+                    callOut->dismiss();
+                return true;
+            }
+            return false;
+        };
+        addAndMakeVisible (searchBox);
+
+        listBox.setModel (this);
+        listBox.setRowHeight (24);
+        listBox.setColour (juce::ListBox::backgroundColourId, juce::Colour (kBgVfdScreen));
+        listBox.setColour (juce::ListBox::outlineColourId, juce::Colour (kBorderHair));
+        listBox.setOutlineThickness (1);
+        addAndMakeVisible (listBox);
+
+        const auto prefix = "tap" + juce::String (tapIdx);
+        configureSmallLabel (minLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
+        addAndMakeVisible (minLabel);
+        configureLinearSlider (minSlider, juce::Slider::LinearHorizontal, 44, 18);
+        minSlider.setTooltip ("Macro minimum range");
+        addAndMakeVisible (minSlider);
+        minAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, prefix + "macroMin", minSlider);
+        configurePercentSliderFormatting (minSlider);
+        minSlider.updateText();
+        minSlider.onValueChange = [this] { reapplyMacroNow(); };
+
+        configureSmallLabel (maxLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
+        addAndMakeVisible (maxLabel);
+        configureLinearSlider (maxSlider, juce::Slider::LinearHorizontal, 44, 18);
+        maxSlider.setTooltip ("Macro maximum range");
+        addAndMakeVisible (maxSlider);
+        maxAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, prefix + "macroMax", maxSlider);
+        configurePercentSliderFormatting (maxSlider);
+        maxSlider.updateText();
+        maxSlider.onValueChange = [this] { reapplyMacroNow(); };
+
+        setSize (332, 308);
+        rebuildList();
+
+        juce::Component::SafePointer<juce::TextEditor> safeSearch (&searchBox);
+        juce::MessageManager::callAsync ([safeSearch]
+        {
+            if (safeSearch != nullptr && safeSearch->isShowing())
+                safeSearch->grabKeyboardFocus();
+        });
+    }
+
+    ~TapMacroPickerCallout() override
+    {
+        listBox.setModel (nullptr);
+        setLookAndFeel (nullptr);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colour (kBgSurface));
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (8);
+        headerLabel.setBounds (r.removeFromTop (18));
+        r.removeFromTop (4);
+        searchBox.setBounds (r.removeFromTop (26));
+        r.removeFromTop (6);
+
+        auto rangeArea = r.removeFromBottom (48);
+        auto rowMin = rangeArea.removeFromTop (22);
+        minLabel.setBounds (rowMin.removeFromLeft (32));
+        minSlider.setBounds (rowMin);
+        rangeArea.removeFromTop (4);
+        auto rowMax = rangeArea;
+        maxLabel.setBounds (rowMax.removeFromLeft (32));
+        maxSlider.setBounds (rowMax);
+
+        r.removeFromBottom (6);
+        listBox.setBounds (r);
+    }
+
+    int getNumRows() override { return entries.size(); }
+
+    void paintListBoxItem (int rowNumber, juce::Graphics& g, int width, int height, bool rowIsSelected) override
+    {
+        if (! juce::isPositiveAndBelow (rowNumber, entries.size()))
+            return;
+
+        const auto& item = entries.getReference (rowNumber);
+        const bool isActiveTarget = (item.index == proc.getTapMacroParamIndex (tapIdx));
+        const auto rowRect = juce::Rectangle<float> (0.0f, 0.0f, static_cast<float> (width), static_cast<float> (height));
+
+        if (isActiveTarget)
+        {
+            g.setColour (juce::Colour (kAccentGreen));
+            g.fillRect (rowRect.reduced (1.0f, 0.5f));
+        }
+        else if (rowIsSelected)
+        {
+            g.setColour (juce::Colour (kBgControlHi));
+            g.fillRect (rowRect.reduced (1.0f, 0.5f));
+        }
+
+        g.setFont (juce::FontOptions ("Google Sans", 11.5f, isActiveTarget ? juce::Font::bold : juce::Font::plain));
+        g.setColour (isActiveTarget ? juce::Colour (kAccentInk) : juce::Colour (kTextPrimary));
+        g.drawFittedText (item.name, 8, 0, juce::jmax (24, width - 16), height, juce::Justification::centredLeft, 1, 1.0f);
+    }
+
+    void listBoxItemClicked (int row, const juce::MouseEvent&) override
+    {
+        if (juce::isPositiveAndBelow (row, entries.size()))
+            chooseRow (row);
+    }
+
+    void returnKeyPressed (int lastRowSelected) override
+    {
+        if (juce::isPositiveAndBelow (lastRowSelected, entries.size()))
+            chooseRow (lastRowSelected);
+    }
+
+private:
+    void rebuildList()
+    {
+        entries.clear();
+        const auto q = searchBox.getText().trim();
+        if (q.isEmpty() || juce::String ("Auto (First Parameter)").containsIgnoreCase (q))
+            entries.add ({ -1, "Auto (First Parameter)" });
+
+        const auto allParams = proc.getSlot (tapIdx).getAutomatableParameters();
+        for (const auto& p : allParams)
+        {
+            if (q.isEmpty() || p.name.containsIgnoreCase (q))
+                entries.add (p);
+        }
+
+        listBox.updateContent();
+        const int activeIdx = proc.getTapMacroParamIndex (tapIdx);
+        int rowToSelect = 0;
+        for (int i = 0; i < entries.size(); ++i)
+        {
+            if (entries[i].index == activeIdx)
+            {
+                rowToSelect = i;
+                break;
+            }
+        }
+        if (! entries.isEmpty())
+            listBox.selectRow (rowToSelect);
+        listBox.repaint();
+    }
+
+    void chooseRow (int row)
+    {
+        if (! juce::isPositiveAndBelow (row, entries.size()))
+            return;
+
+        proc.setTapMacroParamIndex (tapIdx, entries[row].index);
+        reapplyMacroNow();
+        listBox.repaint();
+    }
+
+    void reapplyMacroNow()
+    {
+        if (const auto* macroPtr = proc.getAPVTS().getRawParameterValue ("vstMacro"))
+            proc.applyVstMacroEscalation (macroPtr->load (std::memory_order_relaxed));
+        if (changedCallback != nullptr)
+            changedCallback();
+    }
+
+    MegaDelayProcessor& proc;
+    int tapIdx = 0;
+    std::function<void()> changedCallback;
+
+    juce::Label headerLabel;
+    QuickFilterSearchBox searchBox { "MacroParamFilter" };
+    juce::ListBox listBox { "MacroParamList" };
+    juce::Label minLabel { {}, "MIN" };
+    juce::Slider minSlider;
+    juce::Label maxLabel { {}, "MAX" };
+    juce::Slider maxSlider;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> minAtt;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> maxAtt;
+    juce::Array<HostedSlot::HostedParamInfo> entries;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TapMacroPickerCallout)
+};
+
+class GlobalMacroMapCallout : public juce::Component
+{
+public:
+    GlobalMacroMapCallout (MegaDelayProcessor& processor, std::function<void()> onChanged)
+        : proc (processor), changedCallback (std::move (onChanged))
+    {
+        headerLabel.setText ("MACRO PARAMETER MAPPING", juce::dontSendNotification);
+        configureSmallLabel (headerLabel, juce::Justification::centredLeft, 11.0f, juce::Colour (kTextSecond));
+        addAndMakeVisible (headerLabel);
+
+        viewport.setViewedComponent (&container, false);
+        viewport.setScrollBarsShown (true, false);
+        addAndMakeVisible (viewport);
+
+        auto& apvts = proc.getAPVTS();
+        const int activeTaps = proc.getActiveTapCount();
+        for (int i = 0; i < activeTaps; ++i)
+        {
+            auto row = std::make_unique<TapMapRow>();
+            const auto& slot = proc.getSlot (i);
+            const auto plugStr = slot.hasInstance() ? slot.getPluginName() : juce::String ("Empty");
+            row->tapLabel.setText (juce::String (i + 1).paddedLeft ('0', 2) + " \xc2\xb7 " + plugStr, juce::dontSendNotification);
+            configureSmallLabel (row->tapLabel, juce::Justification::centredLeft, 11.0f,
+                                 slot.hasInstance() ? juce::Colour (kAccentGreen) : juce::Colour (kTextMuted));
+            container.addAndMakeVisible (row->tapLabel);
+
+            configureActionButton (row->targetBtn);
+            row->targetBtn.setButtonText (slot.getMacroTargetLabel (proc.getTapMacroParamIndex (i)));
+            row->targetBtn.setTooltip ("Choose macro parameter");
+            const int capturedTap = i;
+            auto* rawBtn = &row->targetBtn;
+            row->targetBtn.onClick = [this, capturedTap, rawBtn]
+            {
+                showParamMenuForTap (capturedTap, *rawBtn);
+            };
+            container.addAndMakeVisible (row->targetBtn);
+
+            const auto prefix = "tap" + juce::String (i);
+            configureSmallLabel (row->minLabel, juce::Justification::centredRight, 10.0f, juce::Colour (kTextSecond));
+            container.addAndMakeVisible (row->minLabel);
+            configureLinearSlider (row->minSlider, juce::Slider::LinearHorizontal, 38, 18);
+            row->minSlider.setTooltip ("Macro minimum range");
+            container.addAndMakeVisible (row->minSlider);
+            row->minAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, prefix + "macroMin", row->minSlider);
+            configurePercentSliderFormatting (row->minSlider);
+            row->minSlider.updateText();
+            row->minSlider.onValueChange = [this] { notifyChanged(); };
+
+            configureSmallLabel (row->maxLabel, juce::Justification::centredRight, 10.0f, juce::Colour (kTextSecond));
+            container.addAndMakeVisible (row->maxLabel);
+            configureLinearSlider (row->maxSlider, juce::Slider::LinearHorizontal, 38, 18);
+            row->maxSlider.setTooltip ("Macro maximum range");
+            container.addAndMakeVisible (row->maxSlider);
+            row->maxAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, prefix + "macroMax", row->maxSlider);
+            configurePercentSliderFormatting (row->maxSlider);
+            row->maxSlider.updateText();
+            row->maxSlider.onValueChange = [this] { notifyChanged(); };
+
+            rows.push_back (std::move (row));
+        }
+
+        const int idealH = juce::jlimit (140, 340, 42 + activeTaps * 30);
+        setSize (476, idealH);
+    }
+
+    ~GlobalMacroMapCallout() override
+    {
+        setLookAndFeel (nullptr);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colour (kBgSurface));
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (8);
+        headerLabel.setBounds (r.removeFromTop (18));
+        r.removeFromTop (6);
+        viewport.setBounds (r);
+
+        const int rowH = 26;
+        const int gap = 4;
+        const int totalH = static_cast<int> (rows.size()) * rowH + juce::jmax (0, static_cast<int> (rows.size()) - 1) * gap;
+        const int scrollW = totalH > r.getHeight() ? viewport.getScrollBarThickness() : 0;
+        const int contentW = juce::jmax (380, r.getWidth() - scrollW);
+        container.setSize (contentW, juce::jmax (r.getHeight(), totalH));
+
+        int y = 0;
+        for (auto& row : rows)
+        {
+            auto line = juce::Rectangle<int> (0, y, contentW, rowH);
+            row->tapLabel.setBounds (line.removeFromLeft (98));
+            line.removeFromLeft (4);
+            row->targetBtn.setBounds (line.removeFromLeft (126).withSizeKeepingCentre (126, 22));
+            line.removeFromLeft (6);
+
+            const int sliderW = juce::jmax (72, (line.getWidth() - 26 - 6 - 28) / 2);
+            row->minLabel.setBounds (line.removeFromLeft (26));
+            row->minSlider.setBounds (line.removeFromLeft (sliderW));
+            line.removeFromLeft (6);
+            row->maxLabel.setBounds (line.removeFromLeft (28));
+            row->maxSlider.setBounds (line);
+            y += rowH + gap;
+        }
+    }
+
+private:
+    struct TapMapRow
+    {
+        juce::Label tapLabel;
+        juce::TextButton targetBtn;
+        juce::Label minLabel { {}, "MIN" };
+        juce::Slider minSlider;
+        juce::Label maxLabel { {}, "MAX" };
+        juce::Slider maxSlider;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> minAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> maxAtt;
+    };
+
+    void showParamMenuForTap (int tapIdx, juce::TextButton& btn)
+    {
+        juce::PopupMenu menu;
+        const int cur = proc.getTapMacroParamIndex (tapIdx);
+        menu.addItem (1, "Auto (First Parameter)", true, cur < 0);
+
+        const auto params = proc.getSlot (tapIdx).getAutomatableParameters();
+        if (! params.empty())
+        {
+            menu.addSeparator();
+            for (const auto& p : params)
+                menu.addItem (100 + p.index, p.name, true, p.index == cur);
+        }
+
+        juce::Component::SafePointer<GlobalMacroMapCallout> safeThis (this);
+        juce::Component::SafePointer<juce::TextButton> safeBtn (&btn);
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&btn),
+                            [safeThis, safeBtn, tapIdx] (int chosenId)
+                            {
+                                if (safeThis == nullptr || chosenId <= 0)
+                                    return;
+
+                                const int newIdx = (chosenId == 1) ? -1 : (chosenId - 100);
+                                safeThis->proc.setTapMacroParamIndex (tapIdx, newIdx);
+                                if (safeBtn != nullptr)
+                                    safeBtn->setButtonText (safeThis->proc.getSlot (tapIdx).getMacroTargetLabel (newIdx));
+                                safeThis->notifyChanged();
+                            });
+    }
+
+    void notifyChanged()
+    {
+        if (const auto* macroPtr = proc.getAPVTS().getRawParameterValue ("vstMacro"))
+            proc.applyVstMacroEscalation (macroPtr->load (std::memory_order_relaxed));
+        if (changedCallback != nullptr)
+            changedCallback();
+    }
+
+    MegaDelayProcessor& proc;
+    std::function<void()> changedCallback;
+    juce::Label headerLabel;
+    juce::Viewport viewport;
+    juce::Component container;
+    std::vector<std::unique_ptr<TapMapRow>> rows;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GlobalMacroMapCallout)
+};
+
+class PresetSaveCallout : public juce::Component
+{
+public:
+    PresetSaveCallout (MegaDelayProcessor& processor, std::function<void()> onSaved)
+        : proc (processor), savedCallback (std::move (onSaved))
+    {
+        headerLabel.setText ("Save User Preset", juce::dontSendNotification);
+        configureSmallLabel (headerLabel, juce::Justification::centredLeft, 11.5f, juce::Colour (kTextSecond));
+        addAndMakeVisible (headerLabel);
+
+        nameBox.setMultiLine (false);
+        nameBox.setReturnKeyStartsNewLine (false);
+        nameBox.setScrollbarsShown (false);
+        nameBox.setWantsKeyboardFocus (true);
+        nameBox.setInputRestrictions (64);
+        nameBox.setFont (juce::FontOptions ("Google Sans", 12.0f, juce::Font::plain));
+        nameBox.setIndents (6, 4);
+        nameBox.setBorder (juce::BorderSize<int> (1));
+        nameBox.setColour (juce::TextEditor::backgroundColourId, juce::Colour (kBgVfdScreen));
+        nameBox.setColour (juce::TextEditor::textColourId, juce::Colour (kAccentGreen));
+        nameBox.setColour (juce::TextEditor::highlightColourId, juce::Colour (0x4474c69d));
+        nameBox.setColour (juce::TextEditor::highlightedTextColourId, juce::Colour (0xffffffff));
+        nameBox.setColour (juce::TextEditor::outlineColourId, juce::Colour (kVfdBezel));
+        nameBox.setColour (juce::TextEditor::focusedOutlineColourId, juce::Colour (kAccentGreen));
+        nameBox.setTooltip ("Enter preset name");
+        const auto initial = proc.isUserPresetActive() ? proc.getActivePresetDisplayName() : juce::String ("Custom Preset");
+        nameBox.setText (initial, false);
+        nameBox.selectAll();
+        nameBox.onNavigationKey = [this] (const juce::KeyPress& key) -> bool
+        {
+            if (key == juce::KeyPress::returnKey)
+            {
+                commitSave();
+                return true;
+            }
+            if (key == juce::KeyPress::escapeKey)
+            {
+                if (auto* callOut = findParentComponentOfClass<juce::CallOutBox>())
+                    callOut->dismiss();
+                return true;
+            }
+            return false;
+        };
+        addAndMakeVisible (nameBox);
+
+        configureActionButton (saveBtn);
+        saveBtn.setTooltip ("Save user preset");
+        saveBtn.onClick = [this] { commitSave(); };
+        addAndMakeVisible (saveBtn);
+
+        setSize (296, 72);
+
+        juce::Component::SafePointer<juce::TextEditor> safeName (&nameBox);
+        juce::MessageManager::callAsync ([safeName]
+        {
+            if (safeName != nullptr && safeName->isShowing())
+            {
+                safeName->grabKeyboardFocus();
+                safeName->selectAll();
+            }
+        });
+    }
+
+    ~PresetSaveCallout() override
+    {
+        setLookAndFeel (nullptr);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colour (kBgSurface));
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (8);
+        headerLabel.setBounds (r.removeFromTop (18));
+        r.removeFromTop (6);
+        saveBtn.setBounds (r.removeFromRight (56));
+        r.removeFromRight (6);
+        nameBox.setBounds (r);
+    }
+
+private:
+    void commitSave()
+    {
+        const auto trimmed = nameBox.getText().trim();
+        if (trimmed.isEmpty())
+            return;
+
+        if (proc.saveUserPreset (trimmed))
+        {
+            auto cb = savedCallback;
+            if (auto* callOut = findParentComponentOfClass<juce::CallOutBox>())
+                callOut->dismiss();
+            if (cb != nullptr)
+                cb();
+        }
+    }
+
+    MegaDelayProcessor& proc;
+    std::function<void()> savedCallback;
+    juce::Label headerLabel;
+    QuickFilterSearchBox nameBox { "PresetSaveName" };
+    juce::TextButton saveBtn { "Save" };
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PresetSaveCallout)
+};
 } // namespace
+
+void MegaDelayEditor::BucketBDrawer::showGlobalMacroMap()
+{
+    juce::Component::SafePointer<MegaDelayEditor> safeEd (&editor);
+    auto mapper = std::make_unique<GlobalMacroMapCallout> (proc, [safeEd]
+    {
+        if (safeEd != nullptr)
+            safeEd->voiceDrawer.refreshMacroMapState();
+    });
+    mapper->setLookAndFeel (&editor.lookAndFeel);
+
+    const auto targetInEditor = macroMapBtn.isShowing()
+                                    ? editor.getLocalArea (&macroMapBtn, macroMapBtn.getLocalBounds())
+                                    : juce::Rectangle<int> (editor.getWidth() / 2 - 4, 80, 8, 8);
+    auto& box = juce::CallOutBox::launchAsynchronously (std::move (mapper), targetInEditor, &editor);
+    box.setDismissalMouseClicksAreAlwaysConsumed (true);
+}
+
+void MegaDelayEditor::TapStrip::showMacroPicker()
+{
+    const int tapIdx = index;
+    juce::Component::SafePointer<MegaDelayEditor> safeEd (&editor);
+    juce::Component::SafePointer<TapStrip> safeStrip (this);
+
+    auto picker = std::make_unique<TapMacroPickerCallout> (proc, tapIdx, [safeEd, safeStrip, tapIdx]
+    {
+        if (safeEd != nullptr)
+        {
+            safeEd->voiceDrawer.refreshMacroMapState();
+            if (safeStrip != nullptr)
+                safeStrip->refreshDynamicState (safeEd->hostWindows[static_cast<size_t> (tapIdx)] != nullptr);
+        }
+    });
+    picker->setLookAndFeel (&editor.lookAndFeel);
+
+    const auto targetInEditor = macBtn.isShowing()
+                                    ? editor.getLocalArea (&macBtn, macBtn.getLocalBounds())
+                                    : juce::Rectangle<int> (editor.getWidth() / 2 - 4, editor.getHeight() / 2 - 4, 8, 8);
+    auto& box = juce::CallOutBox::launchAsynchronously (std::move (picker), targetInEditor, &editor);
+    box.setDismissalMouseClicksAreAlwaysConsumed (true);
+}
 
 void MegaDelayEditor::TapStrip::showLoadMenu()
 {
@@ -2644,7 +3373,7 @@ void MegaDelayEditor::TapStrip::showLoadMenu()
 MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
     : AudioProcessorEditor (ownerProcessor),
       proc (ownerProcessor),
-      voiceDrawer (ownerProcessor),
+      voiceDrawer (*this, ownerProcessor),
       timeline (ownerProcessor),
       routingDiagram (ownerProcessor)
 {
@@ -2817,9 +3546,9 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
     configureActionButton (presetBtn);
     presetBtn.getProperties().set ("chickletHasLed", true);
     presetBtn.getProperties().set ("chickletLedColour", static_cast<int> (kAccentGreen));
-    presetBtn.getProperties().set ("chickletLedOn", proc.getCurrentProgram() > 0);
+    presetBtn.getProperties().set ("chickletLedOn", proc.getCurrentProgram() > 0 || proc.isUserPresetActive());
     presetBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (kTextSecond));
-    presetBtn.setTooltip ("Select factory preset");
+    presetBtn.setTooltip ("Factory or user presets");
     presetBtn.onClick = [this] { showPresetMenu(); };
     addAndMakeVisible (presetBtn);
 
@@ -2931,7 +3660,7 @@ int MegaDelayEditor::getTopBarHeight() const noexcept
 
 int MegaDelayEditor::getVoiceDrawerHeight() const noexcept
 {
-    return (getWidth() > 0 && getWidth() < 900) ? 116 : 82;
+    return (getWidth() > 0 && getWidth() < 900) ? 148 : 114;
 }
 
 void MegaDelayEditor::onTapFxExpansionChanged()
@@ -3014,7 +3743,7 @@ void MegaDelayEditor::applyDynamicWindowLimits (bool snapToIdealSize)
         const int minColsW = visibleCap * kMinColW + (visibleCap - 1) * gap;
         const int idealColsW = activeTaps * kIdealColW + (activeTaps - 1) * gap;
         const int maxColsW = activeTaps * kMaxColW + (activeTaps - 1) * gap;
-        const int fxColExtraH = numFxExpanded > 0 ? 92 : 0;
+        const int fxColExtraH = numFxExpanded > 0 ? 136 : 0;
 
         const int minW = juce::jlimit (580, 960, 24 + minColsW);
         const int maxW = juce::jlimit (minW, 1920, 24 + maxColsW);
@@ -3265,7 +3994,7 @@ void MegaDelayEditor::layoutTaps()
         const int colW = juce::jlimit (kMinColW, kMaxColW, naturalColW);
         const int totalW = activeTaps * colW + gap * (activeTaps - 1);
         const int scrollH = totalW > availW ? tapViewport.getScrollBarThickness() : 0;
-        const int minContentH = numFxExpanded > 0 ? 448 : 356;
+        const int minContentH = numFxExpanded > 0 ? 492 : 356;
         const int contentH = juce::jmax (minContentH, vpBounds.getHeight() - scrollH);
 
         tapContainer.setSize (totalW, contentH);
@@ -3306,7 +4035,7 @@ void MegaDelayEditor::timerCallback()
         fbSourceBtn.repaint();
     }
 
-    const bool presetLed = proc.getCurrentProgram() > 0;
+    const bool presetLed = proc.getCurrentProgram() > 0 || proc.isUserPresetActive();
     if (static_cast<bool> (presetBtn.getProperties()["chickletLedOn"]) != presetLed)
     {
         presetBtn.getProperties().set ("chickletLedOn", presetLed);
@@ -3314,6 +4043,7 @@ void MegaDelayEditor::timerCallback()
     }
 
     proc.pollVstMacroAutomation();
+    voiceDrawer.refreshMacroMapState();
 
     const bool prefVertical = proc.getStackVerticalPref();
     if (prefVertical != stackVertical)
@@ -3425,6 +4155,36 @@ void MegaDelayEditor::closeAllHostWindows()
         win.reset();
 }
 
+void MegaDelayEditor::refreshAfterPresetLoaded()
+{
+    presetBtn.getProperties().set ("chickletLedOn", proc.getCurrentProgram() > 0 || proc.isUserPresetActive());
+    presetBtn.repaint();
+    voiceDrawer.refreshMacroMapState();
+    applyDynamicWindowLimits (true);
+    resized();
+    layoutTaps();
+    timeline.refresh();
+    routingDiagram.refresh();
+    repaint();
+}
+
+void MegaDelayEditor::showSavePresetCallout()
+{
+    juce::Component::SafePointer<MegaDelayEditor> safeEd (this);
+    auto saver = std::make_unique<PresetSaveCallout> (proc, [safeEd]
+    {
+        if (safeEd != nullptr)
+            safeEd->refreshAfterPresetLoaded();
+    });
+    saver->setLookAndFeel (&lookAndFeel);
+
+    const auto target = presetBtn.isShowing()
+                            ? getLocalArea (&presetBtn, presetBtn.getLocalBounds())
+                            : juce::Rectangle<int> (getWidth() - 120, 24, 46, 28);
+    auto& box = juce::CallOutBox::launchAsynchronously (std::move (saver), target, this);
+    box.setDismissalMouseClicksAreAlwaysConsumed (true);
+}
+
 void MegaDelayEditor::showPresetMenu()
 {
     const int count = proc.getNumPrograms();
@@ -3435,29 +4195,126 @@ void MegaDelayEditor::showPresetMenu()
     }
 
     juce::PopupMenu menu;
+    menu.addSectionHeader ("Factory Presets");
     const int current = proc.getCurrentProgram();
+    const bool userActive = proc.isUserPresetActive();
     for (int i = 0; i < count; ++i)
     {
         const auto label = juce::String (i + 1) + ". " + proc.getProgramName (i);
-        menu.addItem (i + 1, label, true, i == current);
+        menu.addItem (i + 1, label, true, (! userActive) && (i == current));
     }
+
+    menu.addSeparator();
+    menu.addSectionHeader ("User Presets");
+    const auto userFiles = proc.getUserPresetFiles();
+    const auto activeUserFile = proc.getActiveUserPresetFile();
+    if (userFiles.isEmpty())
+    {
+        menu.addItem (999, "(No user presets saved)", false, false);
+    }
+    else
+    {
+        for (int i = 0; i < userFiles.size(); ++i)
+        {
+            const auto& f = userFiles.getReference (i);
+            menu.addItem (1000 + i, f.getFileNameWithoutExtension(), true, userActive && f == activeUserFile);
+        }
+    }
+
+    menu.addSeparator();
+    menu.addItem (2001, "Save Preset...");
+    menu.addItem (2002, "Save Preset As File...");
+    menu.addItem (2003, "Load Preset File...");
+    menu.addItem (2004, "Delete Current User Preset", userActive && activeUserFile.existsAsFile());
+    menu.addItem (2005, "Reveal Presets Folder");
 
     juce::Component::SafePointer<MegaDelayEditor> safeEd (this);
     auto opts = juce::PopupMenu::Options().withTargetComponent (&presetBtn);
-    menu.showMenuAsync (opts, [safeEd] (int chosenId)
+    menu.showMenuAsync (opts, [safeEd, count, userFiles, activeUserFile] (int chosenId)
     {
         if (safeEd == nullptr || chosenId <= 0)
             return;
 
-        safeEd->proc.setCurrentProgram (chosenId - 1);
-        safeEd->presetBtn.getProperties().set ("chickletLedOn", safeEd->proc.getCurrentProgram() > 0);
-        safeEd->presetBtn.repaint();
-        safeEd->applyDynamicWindowLimits (true);
-        safeEd->resized();
-        safeEd->layoutTaps();
-        safeEd->timeline.refresh();
-        safeEd->routingDiagram.refresh();
-        safeEd->repaint();
+        if (chosenId >= 1 && chosenId <= count)
+        {
+            safeEd->closeAllHostWindows();
+            safeEd->proc.setCurrentProgram (chosenId - 1);
+            safeEd->refreshAfterPresetLoaded();
+            return;
+        }
+
+        if (chosenId >= 1000 && (chosenId - 1000) < userFiles.size())
+        {
+            safeEd->closeAllHostWindows();
+            if (safeEd->proc.loadUserPresetFromFile (userFiles[chosenId - 1000]))
+                safeEd->refreshAfterPresetLoaded();
+            return;
+        }
+
+        if (chosenId == 2001)
+        {
+            safeEd->showSavePresetCallout();
+            return;
+        }
+
+        if (chosenId == 2002)
+        {
+            const auto startDir = safeEd->proc.getUserPresetsDirectory();
+            const auto suggested = startDir.getChildFile (safeEd->proc.getActivePresetDisplayName() + ".mdpreset");
+            safeEd->activeFileChooser = std::make_unique<juce::FileChooser> (
+                "Save MegaDelay Preset", suggested, "*.mdpreset");
+            constexpr int flags = juce::FileBrowserComponent::saveMode
+                                | juce::FileBrowserComponent::canSelectFiles
+                                | juce::FileBrowserComponent::warnAboutOverwriting;
+            safeEd->activeFileChooser->launchAsync (flags, [safeEd] (const juce::FileChooser& fc)
+            {
+                if (safeEd == nullptr)
+                    return;
+                auto dest = fc.getResult();
+                if (dest != juce::File())
+                {
+                    if (! dest.hasFileExtension (".mdpreset"))
+                        dest = dest.withFileExtension (".mdpreset");
+                    if (safeEd->proc.saveUserPresetToFile (dest))
+                        safeEd->refreshAfterPresetLoaded();
+                }
+            });
+            return;
+        }
+
+        if (chosenId == 2003)
+        {
+            const auto startDir = safeEd->proc.getUserPresetsDirectory();
+            safeEd->activeFileChooser = std::make_unique<juce::FileChooser> (
+                "Load MegaDelay Preset", startDir, "*.mdpreset");
+            constexpr int flags = juce::FileBrowserComponent::openMode
+                                | juce::FileBrowserComponent::canSelectFiles;
+            safeEd->activeFileChooser->launchAsync (flags, [safeEd] (const juce::FileChooser& fc)
+            {
+                if (safeEd == nullptr)
+                    return;
+                const auto src = fc.getResult();
+                if (src.existsAsFile())
+                {
+                    safeEd->closeAllHostWindows();
+                    if (safeEd->proc.loadUserPresetFromFile (src))
+                        safeEd->refreshAfterPresetLoaded();
+                }
+            });
+            return;
+        }
+
+        if (chosenId == 2004)
+        {
+            if (activeUserFile.existsAsFile() && safeEd->proc.deleteUserPreset (activeUserFile))
+                safeEd->refreshAfterPresetLoaded();
+            return;
+        }
+
+        if (chosenId == 2005)
+        {
+            safeEd->proc.getUserPresetsDirectory().revealToUser();
+        }
     });
 }
 
