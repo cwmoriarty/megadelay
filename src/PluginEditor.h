@@ -23,8 +23,10 @@ public:
     bool isVoiceDrawerVisible() const noexcept { return voiceDrawerOpen && ! routingViewOpen; }
     void toggleRoutingView();
     void toggleVoiceDrawer();
+    void showPresetMenu();
 
     std::function<void (int tapIndex)> onShowLoadMenuForTest;
+    std::function<void (int presetCount)> onShowPresetMenuForTest;
 
 private:
     class MegaDelayLookAndFeel : public juce::LookAndFeel_V4
@@ -346,6 +348,7 @@ private:
     juce::Label tapCountLabel { {}, "8 Taps" };
     juce::TextButton addTapBtn { "+" };
     LayoutModeButton layoutToggleBtn;
+    juce::TextButton presetBtn { "Preset" };
     juce::TextButton scanBtn { "Plugins" };
     LimiterLed limiterLed;
     juce::TextButton panicBtn { "Panic" };

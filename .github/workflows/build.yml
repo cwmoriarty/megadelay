@@ -45,18 +45,28 @@ jobs:
             ./build/MegaDelayTests_artefacts/MegaDelayTests
           fi
 
-      - name: Package macos_arm64 zip
+      - name: Package macos_arm64 zip (signed & notarized if secrets present)
+        env:
+          DEVELOPER_ID_CERT_BASE64: ${{ secrets.DEVELOPER_ID_CERT_BASE64 }}
+          DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.DEVELOPER_ID_CERT_PASSWORD }}
+          APPLE_NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
         run: |
           if [ -d build/MegaDelay_artefacts/Release ]; then
             ART="build/MegaDelay_artefacts/Release"
           else
             ART="build/MegaDelay_artefacts"
           fi
-          mkdir -p stage_mac
-          cp -R "$ART/VST3" stage_mac/
-          cp -R "$ART/AU" stage_mac/
-          cp -R "$ART/Standalone" stage_mac/
-          ditto -c -k stage_mac "MegaDelay-${{ inputs.version }}-macos_arm64.zip"
+          if [ -n "$DEVELOPER_ID_CERT_BASE64" ] && [ -n "$DEVELOPER_ID_CERT_PASSWORD" ] && [ -n "$APPLE_NOTARY_KEY_BASE64" ]; then
+            ./repo/scripts/sign-macos-release.sh "$ART" "MegaDelay-${{ inputs.version }}-macos_arm64.zip"
+          else
+            mkdir -p stage_mac
+            cp -R "$ART/VST3" stage_mac/
+            cp -R "$ART/AU" stage_mac/
+            cp -R "$ART/Standalone" stage_mac/
+            ditto -c -k stage_mac "MegaDelay-${{ inputs.version }}-macos_arm64.zip"
+          fi
 
       - name: Upload macos_arm64 artifact
         uses: actions/upload-artifact@v4

@@ -31,11 +31,11 @@ public:
     bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override;
 
-    int getNumPrograms() override { return 1; }
-    int getCurrentProgram() override { return 0; }
-    void setCurrentProgram (int) override {}
-    const juce::String getProgramName (int) override { return {}; }
-    void changeProgramName (int, const juce::String&) override {}
+    int getNumPrograms() override;
+    int getCurrentProgram() override;
+    void setCurrentProgram (int index) override;
+    const juce::String getProgramName (int index) override;
+    void changeProgramName (int index, const juce::String& newName) override;
 
     void getStateInformation (juce::MemoryBlock& destData) override;
     void setStateInformation (const void* data, int sizeInBytes) override;
@@ -200,6 +200,7 @@ private:
     std::atomic<double> preparedSampleRate { 44100.0 };
     std::atomic<int> preparedBlockSize { 512 };
     std::atomic<bool> stackVerticalPref { true };
+    std::atomic<int> currentProgramIndex { 0 };
 
     std::atomic<bool> momentaryRubber { false };
     std::atomic<bool> momentaryBrake  { false };

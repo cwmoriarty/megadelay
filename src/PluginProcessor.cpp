@@ -384,6 +384,260 @@ double MegaDelayProcessor::getTailLengthSeconds() const
     return trailsEnabled ? kMaxDelaySec : 0.0;
 }
 
+namespace
+{
+constexpr int kNumFactoryPresets = 10;
+
+const char* const kFactoryPresetNames[kNumFactoryPresets] =
+{
+    "Clean 8-Tap",
+    "Tape Slap & Echo",
+    "Echorec 4-Head",
+    "Golden Wash",
+    "Bouncing Ball",
+    "12-Bit Rack",
+    "Reverse Shimmer",
+    "Ducked Lead",
+    "Resonant Cluster",
+    "4-Slot FX Rack"
+};
+
+void setPresetFloat (juce::AudioProcessorValueTreeState& apvts, const juce::String& id, float plainVal)
+{
+    if (auto* p = apvts.getParameter (id))
+        p->setValueNotifyingHost (p->convertTo0to1 (plainVal));
+}
+
+void setPresetBool (juce::AudioProcessorValueTreeState& apvts, const juce::String& id, bool val)
+{
+    if (auto* p = apvts.getParameter (id))
+        p->setValueNotifyingHost (val ? 1.0f : 0.0f);
+}
+
+void setPresetInt (juce::AudioProcessorValueTreeState& apvts, const juce::String& id, int val)
+{
+    if (auto* p = apvts.getParameter (id))
+        p->setValueNotifyingHost (p->convertTo0to1 (static_cast<float> (val)));
+}
+} // namespace
+
+int MegaDelayProcessor::getNumPrograms()
+{
+    return kNumFactoryPresets;
+}
+
+int MegaDelayProcessor::getCurrentProgram()
+{
+    return juce::jlimit (0, kNumFactoryPresets - 1, currentProgramIndex.load (std::memory_order_acquire));
+}
+
+const juce::String MegaDelayProcessor::getProgramName (int index)
+{
+    if (index < 0 || index >= kNumFactoryPresets)
+        return {};
+    return kFactoryPresetNames[index];
+}
+
+void MegaDelayProcessor::changeProgramName (int, const juce::String&)
+{
+}
+
+void MegaDelayProcessor::setCurrentProgram (int index)
+{
+    const int idx = juce::jlimit (0, kNumFactoryPresets - 1, index);
+    currentProgramIndex.store (idx, std::memory_order_release);
+
+    // Reset all APVTS parameters cleanly to factory defaults while preserving hosted VST3/AU instances
+    for (auto* param : getParameters())
+    {
+        if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (param))
+            ranged->setValueNotifyingHost (ranged->getDefaultValue());
+    }
+
+    switch (idx)
+    {
+        case 0: // Clean 8-Tap (default rhythmic spread)
+            break;
+
+        case 1: // Tape Slap & Echo (3-head EP-3 tape machine)
+            setPresetInt   (apvts, "numTaps", 3);
+            setPresetFloat (apvts, "timeMs", 380.0f);
+            setPresetFloat (apvts, "feedback", 0.42f);
+            setPresetFloat (apvts, "mix", 0.38f);
+            setPresetBool  (apvts, "fbAllTaps", false);
+            setPresetInt   (apvts, "preampModel", 1); // EP-3
+            setPresetFloat (apvts, "preampDrive", 0.45f);
+            setPresetInt   (apvts, "dacModel", 1);    // Tape
+            setPresetInt   (apvts, "tap0subdiv", 5);  // 1/8
+            setPresetInt   (apvts, "tap1subdiv", 8);  // 1/4
+            setPresetInt   (apvts, "tap2subdiv", 10); // 1/4.
+            setPresetFloat (apvts, "tap0hiCut", 5200.0f);
+            setPresetFloat (apvts, "tap1hiCut", 3800.0f);
+            setPresetFloat (apvts, "tap2hiCut", 2600.0f);
+            setPresetFloat (apvts, "tap0loCut", 95.0f);
+            setPresetFloat (apvts, "tap1loCut", 120.0f);
+            setPresetFloat (apvts, "tap2loCut", 150.0f);
+            setPresetFloat (apvts, "tap0pan", -0.25f);
+            setPresetFloat (apvts, "tap1pan",  0.0f);
+            setPresetFloat (apvts, "tap2pan",  0.25f);
+            break;
+
+        case 2: // Echorec 4-Head (magnetic drum multi-head swell)
+            setPresetInt   (apvts, "numTaps", 4);
+            setPresetFloat (apvts, "timeMs", 420.0f);
+            setPresetFloat (apvts, "feedback", 0.62f);
+            setPresetFloat (apvts, "mix", 0.44f);
+            setPresetBool  (apvts, "fbAllTaps", true);
+            setPresetBool  (apvts, "fbComp", true);
+            setPresetFloat (apvts, "taper", -0.22f);
+            setPresetInt   (apvts, "preampModel", 3); // Tube
+            setPresetFloat (apvts, "preampDrive", 0.35f);
+            setPresetInt   (apvts, "dacModel", 1);    // Tape
+            setPresetInt   (apvts, "tap0subdiv", 2);  // 1/16
+            setPresetInt   (apvts, "tap1subdiv", 5);  // 1/8
+            setPresetInt   (apvts, "tap2subdiv", 7);  // 1/8.
+            setPresetInt   (apvts, "tap3subdiv", 8);  // 1/4
+            for (int t = 0; t < 4; ++t)
+            {
+                setPresetFloat (apvts, tapParamId (t, "loCut"), 115.0f);
+                setPresetFloat (apvts, tapParamId (t, "hiCut"), 4400.0f - static_cast<float> (t) * 450.0f);
+                setPresetFloat (apvts, tapParamId (t, "pan"), (t % 2 == 0 ? -0.32f : 0.32f));
+            }
+            break;
+
+        case 3: // Golden Wash (non-periodic diffused ambient pad)
+            setPresetInt   (apvts, "numTaps", 8);
+            setPresetInt   (apvts, "spacingMode", 1); // Golden
+            setPresetFloat (apvts, "timeMs", 720.0f);
+            setPresetFloat (apvts, "feedback", 0.58f);
+            setPresetFloat (apvts, "mix", 0.46f);
+            setPresetBool  (apvts, "fbAllTaps", true);
+            setPresetBool  (apvts, "fbComp", true);
+            setPresetFloat (apvts, "taper", -0.35f);
+            setPresetFloat (apvts, "duck", 0.25f);
+            setPresetInt   (apvts, "preampModel", 4); // Tape
+            setPresetFloat (apvts, "preampDrive", 0.20f);
+            for (int t = 0; t < 8; ++t)
+            {
+                setPresetFloat (apvts, tapParamId (t, "disp"), 0.55f);
+                setPresetFloat (apvts, tapParamId (t, "attack"), 0.35f);
+                setPresetFloat (apvts, tapParamId (t, "loCut"), 130.0f);
+                setPresetFloat (apvts, tapParamId (t, "hiCut"), 6800.0f);
+                const float spread = 0.25f + 0.09f * static_cast<float> (t);
+                setPresetFloat (apvts, tapParamId (t, "pan"), (t % 2 == 0 ? -spread : spread));
+            }
+            break;
+
+        case 4: // Bouncing Ball (accelerating stereo arc)
+            setPresetInt   (apvts, "numTaps", 8);
+            setPresetInt   (apvts, "spacingMode", 2); // Bounce
+            setPresetFloat (apvts, "timeMs", 650.0f);
+            setPresetFloat (apvts, "feedback", 0.18f);
+            setPresetFloat (apvts, "mix", 0.48f);
+            setPresetFloat (apvts, "taper", -0.45f);
+            setPresetInt   (apvts, "dacModel", 2);    // BBD
+            for (int t = 0; t < 8; ++t)
+            {
+                const float norm = static_cast<float> (t) / 7.0f;
+                setPresetFloat (apvts, tapParamId (t, "pan"), -0.78f + 1.56f * norm);
+                setPresetFloat (apvts, tapParamId (t, "hiCut"), 7500.0f - 3500.0f * norm);
+            }
+            break;
+
+        case 5: // 12-Bit Rack (Euclidean early digital studio delay)
+            setPresetInt   (apvts, "numTaps", 6);
+            setPresetInt   (apvts, "spacingMode", 3); // Euclid
+            setPresetFloat (apvts, "timeMs", 460.0f);
+            setPresetFloat (apvts, "feedback", 0.40f);
+            setPresetFloat (apvts, "mix", 0.42f);
+            setPresetInt   (apvts, "preampModel", 2); // DMM
+            setPresetFloat (apvts, "preampDrive", 0.25f);
+            setPresetInt   (apvts, "dacModel", 3);    // 12-Bit
+            setPresetFloat (apvts, "duck", 0.35f);
+            for (int t = 0; t < 6; ++t)
+            {
+                setPresetFloat (apvts, tapParamId (t, "loCut"), 90.0f);
+                setPresetFloat (apvts, tapParamId (t, "hiCut"), 6400.0f);
+                setPresetFloat (apvts, tapParamId (t, "pan"), (t % 2 == 0 ? -0.45f : 0.45f));
+            }
+            break;
+
+        case 6: // Reverse Shimmer (octave & fifth reverse crystal bed)
+            setPresetInt   (apvts, "numTaps", 6);
+            setPresetFloat (apvts, "timeMs", 840.0f);
+            setPresetFloat (apvts, "feedback", 0.52f);
+            setPresetFloat (apvts, "mix", 0.45f);
+            setPresetBool  (apvts, "fbAllTaps", true);
+            setPresetBool  (apvts, "fbComp", true);
+            setPresetFloat (apvts, "taper", -0.20f);
+            for (int t = 0; t < 6; ++t)
+            {
+                setPresetBool  (apvts, tapParamId (t, "reverse"), (t % 2 == 1) || t >= 2);
+                const int pitchChoice = (t % 3 == 0) ? 3 : ((t % 3 == 1) ? 5 : 6); // 0, +7, +12
+                setPresetInt   (apvts, tapParamId (t, "pitch"), pitchChoice);
+                setPresetInt   (apvts, tapParamId (t, "fltMode"), 1); // 24LP
+                setPresetFloat (apvts, tapParamId (t, "hiCut"), 5200.0f);
+                setPresetFloat (apvts, tapParamId (t, "loCut"), 140.0f);
+                setPresetFloat (apvts, tapParamId (t, "disp"), 0.45f);
+                setPresetFloat (apvts, tapParamId (t, "attack"), 0.45f);
+                setPresetFloat (apvts, tapParamId (t, "pan"), (t % 2 == 0 ? -0.55f : 0.55f));
+            }
+            break;
+
+        case 7: // Ducked Lead (clean picking articulation + blooming phrase tails)
+            setPresetInt   (apvts, "numTaps", 4);
+            setPresetFloat (apvts, "timeMs", 520.0f);
+            setPresetFloat (apvts, "feedback", 0.46f);
+            setPresetFloat (apvts, "mix", 0.44f);
+            setPresetBool  (apvts, "fbAllTaps", false);
+            setPresetFloat (apvts, "duck", 0.58f);
+            setPresetInt   (apvts, "preampModel", 1); // EP-3
+            setPresetFloat (apvts, "preampDrive", 0.30f);
+            setPresetInt   (apvts, "dacModel", 2);    // BBD
+            setPresetInt   (apvts, "tap0subdiv", 5);  // 1/8
+            setPresetInt   (apvts, "tap1subdiv", 7);  // 1/8.
+            setPresetInt   (apvts, "tap2subdiv", 8);  // 1/4
+            setPresetInt   (apvts, "tap3subdiv", 10); // 1/4.
+            for (int t = 0; t < 4; ++t)
+            {
+                setPresetFloat (apvts, tapParamId (t, "loCut"), 140.0f);
+                setPresetFloat (apvts, tapParamId (t, "hiCut"), 3600.0f);
+                setPresetFloat (apvts, tapParamId (t, "pan"), (t % 2 == 0 ? -0.38f : 0.38f));
+            }
+            break;
+
+        case 8: // Resonant Cluster (dragged bandpass filter cluster)
+            setPresetInt   (apvts, "numTaps", 8);
+            setPresetFloat (apvts, "timeMs", 340.0f);
+            setPresetFloat (apvts, "drag", 0.72f);
+            setPresetFloat (apvts, "feedback", 0.46f);
+            setPresetFloat (apvts, "mix", 0.45f);
+            setPresetBool  (apvts, "fbComp", true);
+            setPresetInt   (apvts, "dacModel", 5); // ADM
+            for (int t = 0; t < 8; ++t)
+            {
+                setPresetInt   (apvts, tapParamId (t, "fltMode"), 2); // 24BP
+                setPresetFloat (apvts, tapParamId (t, "res"), 0.52f);
+                setPresetFloat (apvts, tapParamId (t, "hiCut"), 480.0f + 330.0f * static_cast<float> (t));
+                setPresetFloat (apvts, tapParamId (t, "pan"), (t % 2 == 0 ? -0.60f : 0.60f));
+            }
+            break;
+
+        case 9: // 4-Slot FX Rack (zero-delay parallel plugin mixer)
+            setPresetInt   (apvts, "numTaps", 4);
+            setPresetBool  (apvts, "delayOff", true);
+            setPresetFloat (apvts, "feedback", 0.0f);
+            setPresetFloat (apvts, "mix", 0.50f);
+            setPresetFloat (apvts, "tap0pan", -0.60f);
+            setPresetFloat (apvts, "tap1pan", -0.20f);
+            setPresetFloat (apvts, "tap2pan",  0.20f);
+            setPresetFloat (apvts, "tap3pan",  0.60f);
+            break;
+    }
+
+    updateHostDisplay (ChangeDetails().withProgramChanged (true));
+}
+
 void MegaDelayProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     const double sr = sampleRate > 0.0 ? sampleRate : 44100.0;
@@ -1001,6 +1255,7 @@ void MegaDelayProcessor::getStateInformation (juce::MemoryBlock& destData)
 
     auto* metaElem = root.createNewChildElement ("EngineMeta");
     metaElem->setAttribute ("stackVertical", stackVerticalPref.load (std::memory_order_acquire) ? 1 : 0);
+    metaElem->setAttribute ("programIndex", currentProgramIndex.load (std::memory_order_acquire));
 
     {
         const juce::ScopedLock sl (tapNamesLock);
@@ -1110,7 +1365,11 @@ void MegaDelayProcessor::setStateInformation (const void* data, int sizeInBytes)
     }
 
     if (auto* metaElem = root->getChildByName ("EngineMeta"))
+    {
         stackVerticalPref.store (metaElem->getIntAttribute ("stackVertical", 1) != 0, std::memory_order_release);
+        currentProgramIndex.store (juce::jlimit (0, kNumFactoryPresets - 1, metaElem->getIntAttribute ("programIndex", 0)),
+                                   std::memory_order_release);
+    }
 
     {
         const juce::ScopedLock sl (tapNamesLock);

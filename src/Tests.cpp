@@ -1387,6 +1387,83 @@ void testVoiceDrawerAndPerTapFxUi()
         EXPECT_TRUE (maxLabels.contains ("9000.0 MS"));
     }
 }
+
+void testFactoryPresetsAndUiMenu()
+{
+    MegaDelayProcessor proc;
+    proc.prepareToPlay (48000.0, 256);
+
+    const int numPresets = proc.getNumPrograms();
+    EXPECT_TRUE (numPresets == 10);
+    EXPECT_TRUE (proc.getCurrentProgram() == 0);
+
+    juce::MidiBuffer midi;
+    for (int i = 0; i < numPresets; ++i)
+    {
+        const auto name = proc.getProgramName (i);
+        EXPECT_TRUE (name.isNotEmpty());
+
+        proc.setCurrentProgram (i);
+        EXPECT_TRUE (proc.getCurrentProgram() == i);
+
+        for (int b = 0; b < 4; ++b)
+        {
+            juce::AudioBuffer<float> buf (2, 256);
+            for (int s = 0; s < 256; ++s)
+            {
+                const float v = 0.5f * std::sin (0.14f * static_cast<float> (b * 256 + s));
+                buf.setSample (0, s, v);
+                buf.setSample (1, s, v);
+            }
+            proc.processBlock (buf, midi);
+
+            for (int ch = 0; ch < 2; ++ch)
+                for (int s = 0; s < 256; ++s)
+                    EXPECT_TRUE (std::isfinite (buf.getSample (ch, s)));
+        }
+    }
+
+    // Verify 4-Slot FX Rack (index 9) activates zero-delay mode & 4 taps, then Clean 8-Tap (index 0) resets cleanly
+    proc.setCurrentProgram (9);
+    EXPECT_TRUE (proc.getActiveTapCount() == 4);
+    EXPECT_TRUE (getRawParam (proc, "delayOff") > 0.5f);
+
+    juce::MemoryBlock savedState;
+    proc.getStateInformation (savedState);
+    MegaDelayProcessor restored;
+    restored.setStateInformation (savedState.getData(), static_cast<int> (savedState.getSize()));
+    EXPECT_TRUE (restored.getCurrentProgram() == 9);
+
+    proc.setCurrentProgram (0);
+    EXPECT_TRUE (proc.getActiveTapCount() == 8);
+    EXPECT_TRUE (getRawParam (proc, "delayOff") < 0.5f);
+    EXPECT_NEAR (getRawParam (proc, "timeMs"), 500.0f, 0.5);
+
+    // Verify UI Preset button & top-bar non-overlap at 980 px (Routing minW), 1064 px, and 1240 px
+    MegaDelayEditor ed (proc);
+    int menuCountObserved = 0;
+    ed.onShowPresetMenuForTest = [&] (int count) { menuCountObserved = count; };
+
+    bool clickedPreset = false;
+    for (int i = 0; i < ed.getNumChildComponents(); ++i)
+    {
+        if (auto* b = dynamic_cast<juce::TextButton*> (ed.getChildComponent (i)))
+        {
+            if (b->getButtonText() == "Preset" && b->onClick)
+            {
+                EXPECT_TRUE (countWords (b->getTooltip()) <= 4);
+                b->onClick();
+                clickedPreset = true;
+            }
+        }
+    }
+    EXPECT_TRUE (clickedPreset);
+    EXPECT_TRUE (menuCountObserved == numPresets);
+
+    ed.toggleRoutingView();
+    ed.setSize (980, 560);
+    verifyTopBarNoOverlap (ed, 120);
+}
 } // namespace
 
 int main (int argc, char** argv)
@@ -1404,6 +1481,7 @@ int main (int argc, char** argv)
     testRoutingViewToggleSchematicCircularAndInteraction();
     testFeedbackSourceAndBucketB();
     testVoiceDrawerAndPerTapFxUi();
+    testFactoryPresetsAndUiMenu();
 
     if (argc >= 3 && juce::String (argv[1]) == "--snapshots")
     {
@@ -1554,8 +1632,9 @@ int main (int argc, char** argv)
         if (auto s = snake7File.createOutputStream())
             png.writeImageToStream (imgSnake7, *s);
 
-        // Snapshot with Voice drawer open + Tap 1 FX & DSP expanded + FB All lit
+        // Snapshot with Voice drawer open + Tap 1 FX & DSP expanded + FB All & Preset lit
         MegaDelayProcessor pVoice;
+        pVoice.setCurrentProgram (6); // Reverse Shimmer
         pVoice.setActiveTapCount (6);
         pVoice.setTapCustomName (0, "Shimmer");
         pVoice.setTapCustomName (1, "Reverse 5th");

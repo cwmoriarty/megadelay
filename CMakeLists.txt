@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(MegaDelay VERSION 1.4.0 LANGUAGES C CXX)
+project(MegaDelay VERSION 1.5.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -23,7 +23,7 @@ juce_add_plugin(MegaDelay
     PLUGIN_CODE Mdly
     DESCRIPTION "MegaDelay MD-1 - Multi-tap delay with per-tap VST3/AU hosting"
     COMPANY_NAME "CWMFX"
-    COMPANY_WEBSITE "https://github.com/cwmoriarty/megadelay"
+    COMPANY_WEBSITE "https://megadelay.com"
     BUNDLE_ID "com.cwmoriarty.MegaDelay"
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE

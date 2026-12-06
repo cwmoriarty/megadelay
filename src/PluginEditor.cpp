@@ -2402,6 +2402,15 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
     };
     addAndMakeVisible (layoutToggleBtn);
 
+    configureActionButton (presetBtn);
+    presetBtn.getProperties().set ("chickletHasLed", true);
+    presetBtn.getProperties().set ("chickletLedColour", static_cast<int> (kAccentGreen));
+    presetBtn.getProperties().set ("chickletLedOn", proc.getCurrentProgram() > 0);
+    presetBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (kTextSecond));
+    presetBtn.setTooltip ("Select factory preset");
+    presetBtn.onClick = [this] { showPresetMenu(); };
+    addAndMakeVisible (presetBtn);
+
     configureActionButton (scanBtn);
     scanBtn.setTooltip ("Scan audio plugins");
     scanBtn.onClick = [this] { openScannerDialog(); };
@@ -2505,7 +2514,7 @@ void MegaDelayEditor::toggleVoiceDrawer()
 
 int MegaDelayEditor::getTopBarHeight() const noexcept
 {
-    return (getWidth() > 0 && getWidth() < 940) ? 104 : 76;
+    return (getWidth() > 0 && getWidth() < 1050) ? 104 : 76;
 }
 
 int MegaDelayEditor::getVoiceDrawerHeight() const noexcept
@@ -2634,8 +2643,8 @@ void MegaDelayEditor::paint (juce::Graphics& g)
             g.drawVerticalLine (brandBadge.getRight() + 5, divTop, divBot);
         if (mixSlider.getRight() > 0 && serialModeBtn.getX() > mixSlider.getRight())
             g.drawVerticalLine ((mixSlider.getRight() + serialModeBtn.getX()) / 2, divTop, divBot);
-        if (layoutToggleBtn.getRight() > 0 && scanBtn.getX() > layoutToggleBtn.getRight())
-            g.drawVerticalLine ((layoutToggleBtn.getRight() + scanBtn.getX()) / 2, divTop, divBot);
+        if (layoutToggleBtn.getRight() > 0 && presetBtn.getX() > layoutToggleBtn.getRight())
+            g.drawVerticalLine ((layoutToggleBtn.getRight() + presetBtn.getX()) / 2, divTop, divBot);
     }
     else
     {
@@ -2653,35 +2662,38 @@ void MegaDelayEditor::resized()
 
     if (topH > 80)
     {
-        // Compact 2-row Top Bar for narrow Column-mode windows (down to 580 px)
+        // Compact 2-row Top Bar for narrow Column-mode / compact windows (down to 580 px)
         auto row1 = topBar.removeFromTop (48);
         topBar.removeFromTop (6);
         auto row2 = topBar;
 
-        auto brandCol = row1.removeFromLeft (144);
+        panicBtn.setBounds (row1.removeFromRight (46).withSizeKeepingCentre (46, 28));
+        row1.removeFromRight (3);
+        limiterLed.setBounds (row1.removeFromRight (35).withSizeKeepingCentre (35, 28));
+        row1.removeFromRight (8);
+
+        auto brandCol = row1.removeFromLeft (136);
         brandBadge.setBounds (brandCol);
         row1.removeFromLeft (8);
 
-        const int sliderW = juce::jmax (96, (row1.getWidth() - 16) / 3);
+        const int sliderW = juce::jmax (76, (row1.getWidth() - 12) / 3);
         auto timeCol = row1.removeFromLeft (sliderW);
         timeLabel.setBounds (timeCol.removeFromTop (15));
         timeSlider.setBounds (timeCol.removeFromTop (24));
-        row1.removeFromLeft (8);
+        row1.removeFromLeft (6);
 
         auto fbCol = row1.removeFromLeft (sliderW);
         feedbackLabel.setBounds (fbCol.removeFromTop (15));
         feedbackSlider.setBounds (fbCol.removeFromTop (24));
-        row1.removeFromLeft (8);
+        row1.removeFromLeft (6);
 
         auto mixCol = row1;
         mixLabel.setBounds (mixCol.removeFromTop (15));
         mixSlider.setBounds (mixCol.removeFromTop (24));
 
-        panicBtn.setBounds (row2.removeFromRight (46).withSizeKeepingCentre (46, 28));
-        row2.removeFromRight (3);
-        limiterLed.setBounds (row2.removeFromRight (35).withSizeKeepingCentre (35, 28));
-        row2.removeFromRight (3);
-        scanBtn.setBounds (row2.removeFromRight (58).withSizeKeepingCentre (58, 28));
+        scanBtn.setBounds (row2.removeFromRight (56).withSizeKeepingCentre (56, 28));
+        row2.removeFromRight (4);
+        presetBtn.setBounds (row2.removeFromRight (48).withSizeKeepingCentre (48, 28));
 
         serialModeBtn.setBounds (row2.removeFromLeft (56).withSizeKeepingCentre (56, 28));
         row2.removeFromLeft (3);
@@ -2701,23 +2713,25 @@ void MegaDelayEditor::resized()
     }
     else
     {
-        panicBtn.setBounds (topBar.removeFromRight (48).withSizeKeepingCentre (48, 30));
+        panicBtn.setBounds (topBar.removeFromRight (46).withSizeKeepingCentre (46, 30));
+        topBar.removeFromRight (4);
+        limiterLed.setBounds (topBar.removeFromRight (36).withSizeKeepingCentre (36, 30));
+        topBar.removeFromRight (4);
+        scanBtn.setBounds (topBar.removeFromRight (56).withSizeKeepingCentre (56, 30));
+        topBar.removeFromRight (4);
+        presetBtn.setBounds (topBar.removeFromRight (48).withSizeKeepingCentre (48, 30));
         topBar.removeFromRight (5);
-        limiterLed.setBounds (topBar.removeFromRight (38).withSizeKeepingCentre (38, 30));
-        topBar.removeFromRight (5);
-        scanBtn.setBounds (topBar.removeFromRight (58).withSizeKeepingCentre (58, 30));
-        topBar.removeFromRight (6);
 
-        auto brandCol = topBar.removeFromLeft (140);
+        auto brandCol = topBar.removeFromLeft (136);
         brandBadge.setBounds (brandCol);
-        topBar.removeFromLeft (8);
+        topBar.removeFromLeft (6);
 
-        // Exact sum of fixed buttons & gaps after sliders = 426 px (leaves 282 px across 3 sliders at minW=1064)
-        constexpr int kFixedButtonsW = 6 + 6 + 8 + 60 + 4 + 54 + 4 + 45 + 4 + 54 + 4 + 44 + 6 + (22 + 46 + 22) + 5 + 30 + 2;
-        const int flexAvail = juce::jmax (270, topBar.getWidth() - kFixedButtonsW);
-        const int timeW = juce::jlimit (94, 184, (flexAvail * 36) / 100);
-        const int fbW   = juce::jlimit (88, 162, (flexAvail * 32) / 100);
-        const int mixW  = juce::jlimit (86, 154, flexAvail - timeW - fbW);
+        // Exact sum of fixed buttons & gaps after sliders = 403 px (leaves 268 px across 3 sliders at minW=1064)
+        constexpr int kFixedButtonsW = 6 + 6 + 6 + 56 + 3 + 52 + 3 + 43 + 3 + 52 + 3 + 42 + 5 + (22 + 45 + 22) + 4 + 28 + 2;
+        const int flexAvail = juce::jmax (264, topBar.getWidth() - kFixedButtonsW);
+        const int timeW = juce::jlimit (92, 184, (flexAvail * 36) / 100);
+        const int fbW   = juce::jlimit (86, 162, (flexAvail * 32) / 100);
+        const int mixW  = juce::jlimit (84, 154, flexAvail - timeW - fbW);
 
         auto timeCol = topBar.removeFromLeft (timeW);
         timeLabel.setBounds (timeCol.removeFromTop (16));
@@ -2733,24 +2747,24 @@ void MegaDelayEditor::resized()
         mixLabel.setBounds (mixCol.removeFromTop (16));
         mixSlider.setBounds (mixCol);
 
-        topBar.removeFromLeft (8);
-        serialModeBtn.setBounds (topBar.removeFromLeft (60).withSizeKeepingCentre (60, 30));
-        topBar.removeFromLeft (4);
-        killDryBtn.setBounds (topBar.removeFromLeft (54).withSizeKeepingCentre (54, 30));
-        topBar.removeFromLeft (4);
-        trailsBtn.setBounds (topBar.removeFromLeft (45).withSizeKeepingCentre (45, 30));
-        topBar.removeFromLeft (4);
-        fbSourceBtn.setBounds (topBar.removeFromLeft (54).withSizeKeepingCentre (54, 30));
-        topBar.removeFromLeft (4);
-        voiceDrawerBtn.setBounds (topBar.removeFromLeft (44).withSizeKeepingCentre (44, 30));
-
         topBar.removeFromLeft (6);
-        removeTapBtn.setBounds (topBar.removeFromLeft (22).withSizeKeepingCentre (22, 28));
-        tapCountLabel.setBounds (topBar.removeFromLeft (46).withSizeKeepingCentre (46, 28));
-        addTapBtn.setBounds (topBar.removeFromLeft (22).withSizeKeepingCentre (22, 28));
+        serialModeBtn.setBounds (topBar.removeFromLeft (56).withSizeKeepingCentre (56, 30));
+        topBar.removeFromLeft (3);
+        killDryBtn.setBounds (topBar.removeFromLeft (52).withSizeKeepingCentre (52, 30));
+        topBar.removeFromLeft (3);
+        trailsBtn.setBounds (topBar.removeFromLeft (43).withSizeKeepingCentre (43, 30));
+        topBar.removeFromLeft (3);
+        fbSourceBtn.setBounds (topBar.removeFromLeft (52).withSizeKeepingCentre (52, 30));
+        topBar.removeFromLeft (3);
+        voiceDrawerBtn.setBounds (topBar.removeFromLeft (42).withSizeKeepingCentre (42, 30));
 
         topBar.removeFromLeft (5);
-        layoutToggleBtn.setBounds (topBar.removeFromLeft (30).withSizeKeepingCentre (30, 30));
+        removeTapBtn.setBounds (topBar.removeFromLeft (22).withSizeKeepingCentre (22, 28));
+        tapCountLabel.setBounds (topBar.removeFromLeft (45).withSizeKeepingCentre (45, 28));
+        addTapBtn.setBounds (topBar.removeFromLeft (22).withSizeKeepingCentre (22, 28));
+
+        topBar.removeFromLeft (4);
+        layoutToggleBtn.setBounds (topBar.removeFromLeft (28).withSizeKeepingCentre (28, 30));
     }
 
     area.removeFromTop (8);
@@ -2872,6 +2886,13 @@ void MegaDelayEditor::timerCallback()
         fbSourceBtn.repaint();
     }
 
+    const bool presetLed = proc.getCurrentProgram() > 0;
+    if (static_cast<bool> (presetBtn.getProperties()["chickletLedOn"]) != presetLed)
+    {
+        presetBtn.getProperties().set ("chickletLedOn", presetLed);
+        presetBtn.repaint();
+    }
+
     proc.pollVstMacroAutomation();
 
     const bool prefVertical = proc.getStackVerticalPref();
@@ -2982,6 +3003,42 @@ void MegaDelayEditor::closeAllHostWindows()
 {
     for (auto& win : hostWindows)
         win.reset();
+}
+
+void MegaDelayEditor::showPresetMenu()
+{
+    const int count = proc.getNumPrograms();
+    if (onShowPresetMenuForTest != nullptr)
+    {
+        onShowPresetMenuForTest (count);
+        return;
+    }
+
+    juce::PopupMenu menu;
+    const int current = proc.getCurrentProgram();
+    for (int i = 0; i < count; ++i)
+    {
+        const auto label = juce::String (i + 1) + ". " + proc.getProgramName (i);
+        menu.addItem (i + 1, label, true, i == current);
+    }
+
+    juce::Component::SafePointer<MegaDelayEditor> safeEd (this);
+    auto opts = juce::PopupMenu::Options().withTargetComponent (&presetBtn);
+    menu.showMenuAsync (opts, [safeEd] (int chosenId)
+    {
+        if (safeEd == nullptr || chosenId <= 0)
+            return;
+
+        safeEd->proc.setCurrentProgram (chosenId - 1);
+        safeEd->presetBtn.getProperties().set ("chickletLedOn", safeEd->proc.getCurrentProgram() > 0);
+        safeEd->presetBtn.repaint();
+        safeEd->applyDynamicWindowLimits (true);
+        safeEd->resized();
+        safeEd->layoutTaps();
+        safeEd->timeline.refresh();
+        safeEd->routingDiagram.refresh();
+        safeEd->repaint();
+    });
 }
 
 void MegaDelayEditor::openScannerDialog()
