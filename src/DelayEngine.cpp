@@ -292,6 +292,7 @@ void Layer3TapStrip::reset()
     silentSamples = 0;
     needsSnap = true;
     sleeping.store (false, std::memory_order_release);
+    outputPeakLinear.store (0.0f, std::memory_order_release);
 }
 
 float Layer3TapStrip::computeRms (const juce::AudioBuffer<float>& buf, int numSamples) noexcept
@@ -425,6 +426,7 @@ void Layer3TapStrip::processBlock (juce::AudioBuffer<float>& stereoBuffer,
     const float phaseSign = phaseFlip ? -1.0f : 1.0f;
     float* l = stereoBuffer.getWritePointer (0);
     float* r = stereoBuffer.getWritePointer (1);
+    float postPeak = 0.0f;
 
     for (int i = 0; i < n; ++i)
     {
@@ -435,6 +437,15 @@ void Layer3TapStrip::processBlock (juce::AudioBuffer<float>& stereoBuffer,
 
         l[i] = Layer4Safety::sanitizeSample (l[i]) * g * panL;
         r[i] = Layer4Safety::sanitizeSample (r[i]) * g * panR;
+        postPeak = juce::jmax (postPeak, std::abs (l[i]), std::abs (r[i]));
+    }
+
+    if (std::isfinite (postPeak) && postPeak > 0.0f)
+    {
+        float prev = outputPeakLinear.load (std::memory_order_relaxed);
+        while (postPeak > prev
+               && ! outputPeakLinear.compare_exchange_weak (prev, postPeak, std::memory_order_release, std::memory_order_relaxed))
+        {}
     }
 }
 

@@ -44,24 +44,20 @@ private:
         void drawLabel (juce::Graphics& g, juce::Label& label) override;
     };
 
-    class BossBrandBadge : public juce::Component,
-                           public juce::SettableTooltipClient
+    class BrandBadge : public juce::Component,
+                       public juce::SettableTooltipClient
     {
     public:
-        BossBrandBadge();
-        void setRoutingActive (bool active) noexcept;
+        BrandBadge();
         void paint (juce::Graphics& g) override;
-        void mouseEnter (const juce::MouseEvent& e) override;
-        void mouseExit (const juce::MouseEvent& e) override;
+        void resized() override;
         void mouseUp (const juce::MouseEvent& e) override;
 
         std::function<void()> onClick;
 
     private:
-        std::unique_ptr<juce::Drawable> badgeDefaultSvg;
-        std::unique_ptr<juce::Drawable> badgeActiveSvg;
-        bool routingActive = false;
-        bool hovered = false;
+        std::unique_ptr<juce::Drawable> badgeSvg;
+        juce::Label buildTimeLabel { {}, "" };
     };
 
     class LayoutModeButton : public juce::Button
@@ -169,8 +165,7 @@ private:
     MegaDelayLookAndFeel lookAndFeel;
     juce::TooltipWindow tooltipWindow { this, 350 };
 
-    BossBrandBadge brandBadge;
-    juce::Label bpmStatusLabel { {}, "" };
+    BrandBadge brandBadge;
 
     juce::Label timeLabel { {}, "Time" };
     juce::Slider timeSlider;

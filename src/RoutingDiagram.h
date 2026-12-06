@@ -38,9 +38,15 @@ private:
         juce::Rectangle<float> box;
         juce::Point<float> connStart;
         juce::Point<float> connEnd;
-        juce::Point<float> drumAnchor;
+        juce::Point<float> headTapePt;
+        juce::Point<float> headNormal { 0.0f, -1.0f };
+        float headAngle = 0.0f;
+        float segmentMs = 0.0f;
         float delayMs = 0.0f;
         float gainLinear = 0.75f;
+        float cpuPercent = 0.0f;
+        size_t ramBytes = 0;
+        float pulse = 0.0f;
         bool isSerial = false;
         bool audible = true;
         bool muted = false;
@@ -49,20 +55,43 @@ private:
         bool hasPlugin = false;
         int chainIndex = 0;
         int indexInChain = 0;
+        int loopRank = 0;
+    };
+
+    struct SchematicMetrics
+    {
+        float busInX = 120.0f;
+        float busOutX = 520.0f;
+        float midY = 240.0f;
+        float dryY = 28.0f;
+        float fbY = 450.0f;
+    };
+
+    struct TapeLoopMetrics
+    {
+        float cx = 480.0f;
+        float cy = 260.0f;
+        float rx = 210.0f;
+        float ry = 130.0f;
+        float recAngle = -2.38f;
+        std::array<int, kNumTaps> order {};
     };
 
     void computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayout,
                         int& outActiveCount,
                         int& outChainCount,
-                        float& outMaxDelayMs) const noexcept;
+                        float& outMaxDelayMs,
+                        SchematicMetrics* outSchem = nullptr,
+                        TapeLoopMetrics* outLoop = nullptr) const noexcept;
     void paintSchematic (juce::Graphics& g,
                          const std::array<TapLayoutInfo, kNumTaps>& layout,
                          int activeCount,
-                         int chainCount) const;
+                         const SchematicMetrics& schem) const;
     void paintCircular (juce::Graphics& g,
                         const std::array<TapLayoutInfo, kNumTaps>& layout,
                         int activeCount,
-                        float maxDelayMs) const;
+                        float maxDelayMs,
+                        const TapeLoopMetrics& loop) const;
 
     int hitTestTapNode (juce::Point<float> pt) const noexcept;
     void endActiveGesture() noexcept;
@@ -70,6 +99,7 @@ private:
     MegaDelayProcessor& proc;
     bool circularMode = false;
     float playheadPhase = 0.08f;
+    std::array<float, kNumTaps> tapPulseEnv {};
 
     int hoveredTap = -1;
     int activeTap = -1;

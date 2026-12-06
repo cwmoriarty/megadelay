@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include <chrono>
 
 namespace
 {
@@ -301,6 +302,11 @@ void MegaDelayProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     safety.prepare (sr, allocatedBlockSize);
     for (auto& tap : taps)
         tap.prepare (sr, allocatedBlockSize);
+    for (size_t i = 0; i < kNumTaps; ++i)
+    {
+        tapCpuSmoothed[i] = 0.0f;
+        tapCpuPct[i].store (0.0f, std::memory_order_relaxed);
+    }
 
     inputSendSmoother.reset (sr, 0.015);
     inputSendNeedsSnap = true;
@@ -351,6 +357,11 @@ void MegaDelayProcessor::processInternal (juce::AudioBuffer<float>& buffer, juce
             safety.reset();
             for (auto& tap : taps)
                 tap.reset();
+            for (size_t i = 0; i < kNumTaps; ++i)
+            {
+                tapCpuSmoothed[i] = 0.0f;
+                tapCpuPct[i].store (0.0f, std::memory_order_relaxed);
+            }
         }
         wasBypassedLastBlock = true;
         inputSendNeedsSnap = true;
@@ -461,8 +472,12 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
         }
     }
 
+    const double invBlockBudgetPct = (n > 0 && sr > 0.0) ? (100.0 * sr / static_cast<double> (n)) : 0.0;
+
     for (int i = 0; i < activeTaps; ++i)
     {
+        const auto tStart = std::chrono::steady_clock::now();
+
         const auto& rp = rawTaps[static_cast<size_t> (i)];
         const int subdivIdx = juce::jlimit (0, kNumSubdivs - 1, juce::roundToInt (rp.subdiv->load (std::memory_order_relaxed)));
         const float subdivMult = kSubdivTable[static_cast<size_t> (subdivIdx)].multiplier;
@@ -503,6 +518,23 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
             wetView.addFrom (0, 0, tapView, 0, 0, n);
             wetView.addFrom (1, 0, tapView, 1, 0, n);
         }
+        else
+        {
+            (void) tap.consumeOutputPeak();
+        }
+
+        const auto tEnd = std::chrono::steady_clock::now();
+        const double elapsedSec = std::chrono::duration<double> (tEnd - tStart).count();
+        const float instPct = juce::jlimit (0.0f, 999.0f, static_cast<float> (elapsedSec * invBlockBudgetPct));
+        auto& sm = tapCpuSmoothed[static_cast<size_t> (i)];
+        sm = sm * 0.88f + instPct * 0.12f;
+        tapCpuPct[static_cast<size_t> (i)].store (sm, std::memory_order_relaxed);
+    }
+
+    for (int i = activeTaps; i < kNumTaps; ++i)
+    {
+        tapCpuSmoothed[static_cast<size_t> (i)] = 0.0f;
+        tapCpuPct[static_cast<size_t> (i)].store (0.0f, std::memory_order_relaxed);
     }
 
     fbView.copyFrom (0, 0, wetView, 0, 0, n);
@@ -655,6 +687,27 @@ float MegaDelayProcessor::getTapEffectiveDelayMs (int index) const noexcept
         pluginLatency, pluginActive, clock.getMaxDelaySamples());
 
     return static_cast<float> ((static_cast<double> (delaySamples) / sr) * 1000.0);
+}
+
+float MegaDelayProcessor::getTapCpuPercent (int index) const noexcept
+{
+    if (index < 0 || index >= kNumTaps)
+        return 0.0f;
+
+    return juce::jlimit (0.0f, 999.0f, tapCpuPct[static_cast<size_t> (index)].load (std::memory_order_relaxed));
+}
+
+size_t MegaDelayProcessor::getTapMemoryBytes (int index) const noexcept
+{
+    if (index < 0 || index >= kNumTaps)
+        return 0;
+
+    const double sr = juce::jmax (1.0, preparedSampleRate.load (std::memory_order_acquire));
+    const double delaySec = static_cast<double> (getTapEffectiveDelayMs (index)) * 0.001;
+    const size_t delayWindowBytes = static_cast<size_t> (std::ceil (delaySec * sr)) * 2u * sizeof (float);
+    const auto& tap = taps[static_cast<size_t> (index)];
+
+    return tap.getBufferBytes() + tap.getSlot().getEstimatedRamBytes() + delayWindowBytes;
 }
 
 void MegaDelayProcessor::getStateInformation (juce::MemoryBlock& destData)

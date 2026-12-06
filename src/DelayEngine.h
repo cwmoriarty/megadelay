@@ -123,6 +123,12 @@ public:
     const HostedSlot& getSlot() const noexcept { return slot; }
 
     bool isSleeping() const noexcept { return sleeping.load (std::memory_order_acquire); }
+    float consumeOutputPeak() noexcept { return outputPeakLinear.exchange (0.0f, std::memory_order_acq_rel); }
+    size_t getBufferBytes() const noexcept
+    {
+        return static_cast<size_t> (drySlotBuffer.getNumChannels() * drySlotBuffer.getNumSamples()) * sizeof (float)
+             + sizeof (Layer3TapStrip);
+    }
 
 private:
     static float computeRms (const juce::AudioBuffer<float>& buf, int numSamples) noexcept;
@@ -140,6 +146,7 @@ private:
     int silentSamples = 0;
     bool needsSnap = true;
     std::atomic<bool> sleeping { false };
+    std::atomic<float> outputPeakLinear { 0.0f };
 };
 
 class Layer4Safety

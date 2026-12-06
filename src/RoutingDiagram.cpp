@@ -15,6 +15,7 @@ constexpr juce::uint32 kRdNodeBgHover = 0xff1e2723;
 constexpr juce::uint32 kRdSilkRule    = 0x34e6e8eb;
 constexpr juce::uint32 kRdWireDim     = 0xff3b5248;
 constexpr juce::uint32 kRdTextPrimary = 0xffe6e8eb;
+constexpr juce::uint32 kRdTextWhite   = 0xffffffff;
 constexpr juce::uint32 kRdTextSecond  = 0xff9aa0a6;
 constexpr juce::uint32 kRdTextMuted   = 0xff5e786b;
 constexpr juce::uint32 kRdAccentGreen = 0xff74c69d;
@@ -42,6 +43,19 @@ juce::String formatDbShort (float gainLinear)
     return (db > 0.05f ? "+" : "") + juce::String (db, 1) + " DB";
 }
 
+juce::String formatRamShort (size_t bytes, bool ultraCompact)
+{
+    if (bytes < 102400u)
+    {
+        const int kb = juce::jmax (1, static_cast<int> ((bytes + 512u) / 1024u));
+        return juce::String (kb) + (ultraCompact ? "K" : " KB");
+    }
+
+    const double mb = static_cast<double> (bytes) / (1024.0 * 1024.0);
+    const int decimals = (mb < 10.0 && ! ultraCompact) ? 2 : 1;
+    return juce::String (mb, decimals) + (ultraCompact ? "M" : " MB");
+}
+
 void drawArrowHead (juce::Graphics& g, juce::Point<float> tip, float angleRadians, float length, float halfWidth, juce::Colour col)
 {
     juce::Path p;
@@ -51,38 +65,62 @@ void drawArrowHead (juce::Graphics& g, juce::Point<float> tip, float angleRadian
     g.fillPath (p);
 }
 
-void drawBossIoBlock (juce::Graphics& g, juce::Rectangle<float> rect, const juce::String& text, bool arrowOnRight)
+// Thick rounded-cap, rounded-join LS-2 style pedal faceplate arrow pointing right (x0 -> x1 at y)
+void drawLs2ArrowRight (juce::Graphics& g, float x0, float x1, float y, juce::Colour col)
 {
-    // Classic 1980s BOSS manual / LS-2 pedal silkscreen INPUT / OUTPUT terminal badge + heavy arrow
-    g.setColour (juce::Colour (kRdAccentGreen));
-    g.fillRoundedRectangle (rect, 1.5f);
+    const float armDx = 5.6f;
+    const float armDy = 5.0f;
 
-    g.setFont (juce::FontOptions ("Google Sans", 10.5f, juce::Font::bold));
-    g.setColour (juce::Colour (kRdAccentInk));
-    g.drawText (text, rect, juce::Justification::centred, false);
+    juce::Path shaft;
+    shaft.startNewSubPath (x0, y);
+    shaft.lineTo (x1 - 0.8f, y);
 
-    const float cy = rect.getCentreY();
-    if (arrowOnRight)
-    {
-        const float ax = rect.getRight() + 9.0f;
-        g.setColour (juce::Colour (kRdAccentGreen));
-        g.drawLine (rect.getRight(), cy, ax - 3.0f, cy, 2.0f);
-        drawArrowHead (g, { ax, cy }, 0.0f, 6.5f, 4.0f, juce::Colour (kRdAccentGreen));
-    }
-    else
-    {
-        const float ax = rect.getX() - 9.0f;
-        g.setColour (juce::Colour (kRdAccentGreen));
-        g.drawLine (ax, cy, rect.getX() - 3.0f, cy, 2.0f);
-        drawArrowHead (g, { rect.getX() - 0.5f, cy }, 0.0f, 6.5f, 4.0f, juce::Colour (kRdAccentGreen));
-    }
+    juce::Path head;
+    head.startNewSubPath (x1 - armDx, y - armDy);
+    head.lineTo (x1, y);
+    head.lineTo (x1 - armDx, y + armDy);
+
+    const juce::PathStrokeType stroke (2.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+    g.setColour (col);
+    g.strokePath (shaft, stroke);
+    g.strokePath (head, stroke);
+}
+
+// LS-2 style silkscreen "INPUT ->" terminal (bold geometric sans text directly on panel + chunky rounded arrow)
+void drawLs2InputTerminal (juce::Graphics& g, float arrowTipX, float cy)
+{
+    const auto ink = juce::Colour (kRdTextPrimary);
+    const float arrowStart = arrowTipX - 15.5f;
+    drawLs2ArrowRight (g, arrowStart, arrowTipX, cy, ink);
+
+    g.setFont (juce::FontOptions ("Google Sans", 13.0f, juce::Font::bold));
+    g.setColour (ink);
+    g.drawText ("INPUT",
+                juce::Rectangle<float> (arrowStart - 54.0f, cy - 9.0f, 48.0f, 18.0f),
+                juce::Justification::centredRight,
+                false);
+}
+
+// LS-2 style silkscreen "-> OUTPUT" terminal
+void drawLs2OutputTerminal (juce::Graphics& g, float arrowTailX, float cy)
+{
+    const auto ink = juce::Colour (kRdTextPrimary);
+    const float arrowTip = arrowTailX + 15.5f;
+    drawLs2ArrowRight (g, arrowTailX, arrowTip, cy, ink);
+
+    g.setFont (juce::FontOptions ("Google Sans", 13.0f, juce::Font::bold));
+    g.setColour (ink);
+    g.drawText ("OUTPUT",
+                juce::Rectangle<float> (arrowTip + 6.0f, cy - 9.0f, 64.0f, 18.0f),
+                juce::Justification::centredLeft,
+                false);
 }
 
 void drawTimePillOnConnector (juce::Graphics& g, juce::Point<float> centre, const juce::String& text, bool bright)
 {
-    g.setFont (juce::FontOptions ("Google Sans", 9.5f, juce::Font::bold));
-    const float w = juce::jmax (42.0f, std::ceil (juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), text)) + 8.0f);
-    const juce::Rectangle<float> pill (centre.x - w * 0.5f, centre.y - 7.5f, w, 15.0f);
+    g.setFont (juce::FontOptions ("Google Sans", 9.0f, juce::Font::bold));
+    const float w = juce::jmax (38.0f, std::ceil (juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), text)) + 8.0f);
+    const juce::Rectangle<float> pill (centre.x - w * 0.5f, centre.y - 7.0f, w, 14.0f);
 
     g.setColour (juce::Colour (kRdScreen));
     g.fillRoundedRectangle (pill, 1.5f);
@@ -93,11 +131,72 @@ void drawTimePillOnConnector (juce::Graphics& g, juce::Point<float> centre, cons
     g.drawText (text, pill, juce::Justification::centred, false);
 }
 
+// Physical chamfered magnetic tape head mounted against the tape ribbon at `tapePt` along `outwardNormal`
+void drawMagneticTapeHead (juce::Graphics& g,
+                           juce::Point<float> tapePt,
+                           juce::Point<float> outwardNormal,
+                           float pulse,
+                           bool isRecordHead,
+                           bool audible,
+                           bool hovered)
+{
+    const float ang = std::atan2 (outwardNormal.y, outwardNormal.x);
+    const float scale = 1.0f + pulse * 0.11f;
+
+    // Local coordinates: x = 0 is the tape surface, +x points radially outward from the tape
+    juce::Path housing;
+    housing.startNewSubPath (0.5f, -4.8f * scale);
+    housing.lineTo (3.5f * scale, -7.8f * scale);
+    housing.lineTo (13.5f * scale, -8.4f * scale);
+    housing.lineTo (13.5f * scale, 8.4f * scale);
+    housing.lineTo (3.5f * scale, 7.8f * scale);
+    housing.lineTo (0.5f, 4.8f * scale);
+    housing.closeSubPath();
+
+    const auto xf = juce::AffineTransform::rotation (ang).translated (tapePt.x, tapePt.y);
+    housing.applyTransform (xf);
+
+    if (pulse > 0.02f)
+    {
+        g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.28f * pulse));
+        g.fillEllipse (tapePt.x - 9.0f, tapePt.y - 9.0f, 18.0f, 18.0f);
+    }
+
+    g.setColour (juce::Colour (hovered ? 0xff222d28 : 0xff161e1a));
+    g.fillPath (housing);
+
+    const auto rimCol = isRecordHead
+                            ? juce::Colour (kRdTextPrimary)
+                            : (audible ? juce::Colour (kRdAccentGreen).interpolatedWith (juce::Colour (kRdTextWhite), pulse * 0.45f)
+                                       : juce::Colour (kRdWireDim));
+    g.setColour (rimCol);
+    g.strokePath (housing, juce::PathStrokeType (hovered || pulse > 0.15f ? 1.5f : 1.15f));
+
+    // Internal mu-metal core window
+    juce::Path core;
+    core.addRoundedRectangle (4.8f * scale, -4.2f * scale, 5.8f * scale, 8.4f * scale, 1.0f);
+    core.applyTransform (xf);
+    g.setColour (rimCol.withAlpha (0.45f));
+    g.strokePath (core, juce::PathStrokeType (0.9f));
+
+    // Pole-piece magnetic gap slit right at tape contact
+    juce::Point<float> gapA (0.0f, -2.2f * scale);
+    juce::Point<float> gapB (2.8f * scale, 0.0f);
+    gapA.applyTransform (xf);
+    gapB.applyTransform (xf);
+    g.setColour (pulse > 0.05f ? juce::Colour (kRdTextWhite) : rimCol);
+    g.drawLine (tapePt.x, tapePt.y, gapB.x, gapB.y, 1.8f);
+}
+
 void drawTapBlockCard (juce::Graphics& g,
-                       const juce::Rectangle<float>& box,
+                       const juce::Rectangle<float>& baseBox,
                        int tapIndex,
                        const juce::String& tapTitle,
                        float gainLinear,
+                       float cpuPercent,
+                       size_t ramBytes,
+                       float pulse,
+                       bool showCpuRam,
                        bool isSerial,
                        bool audible,
                        bool muted,
@@ -105,116 +204,174 @@ void drawTapBlockCard (juce::Graphics& g,
                        bool hasPlugin,
                        bool hovered)
 {
-    const auto bgCol = hovered ? juce::Colour (kRdNodeBgHover) : juce::Colour (kRdNodeBg);
+    const auto box = (pulse > 0.01f)
+                         ? baseBox.expanded (pulse * 2.2f, pulse * 1.4f)
+                         : baseBox;
+
+    if (pulse > 0.02f)
+    {
+        g.setColour (juce::Colour (kRdAccentGreen).withAlpha (pulse * 0.22f));
+        g.fillRoundedRectangle (box.expanded (1.8f), 3.0f);
+    }
+
+    const auto bgCol = juce::Colour (hovered ? kRdNodeBgHover : kRdNodeBg)
+                           .interpolatedWith (juce::Colour (0xff21332a), pulse * 0.35f);
     g.setColour (bgCol);
     g.fillRoundedRectangle (box, 2.0f);
 
-    const auto borderCol = soloed ? juce::Colour (kRdSoloAmber)
-                         : (muted ? juce::Colour (kRdDangerRed).withAlpha (0.75f)
-                         : (audible ? juce::Colour (kRdAccentGreen).withAlpha (hovered ? 0.95f : 0.65f)
-                                    : juce::Colour (kRdRim)));
-    g.setColour (borderCol);
-    g.drawRoundedRectangle (box.reduced (0.5f), 2.0f, hovered ? 1.4f : 1.0f);
+    auto borderCol = soloed ? juce::Colour (kRdSoloAmber)
+                   : (muted ? juce::Colour (kRdDangerRed).withAlpha (0.75f)
+                   : (audible ? juce::Colour (kRdAccentGreen).withAlpha (hovered ? 0.95f : 0.68f)
+                              : juce::Colour (kRdRim)));
+    if (pulse > 0.02f && audible)
+        borderCol = borderCol.interpolatedWith (juce::Colour (kRdTextWhite), pulse * 0.42f);
 
-    const bool twoLine = box.getHeight() >= 27.0f;
+    g.setColour (borderCol);
+    g.drawRoundedRectangle (box.reduced (0.5f), 2.0f, (hovered || pulse > 0.12f) ? 1.45f : 1.0f);
+
+    const bool twoLine = box.getHeight() >= 25.0f;
     auto inner = box.reduced (4.0f, twoLine ? 3.0f : 2.0f);
+    const juce::String numStr = juce::String (tapIndex + 1).paddedLeft ('0', 2);
+    const juce::String modeTag = (tapIndex == 0) ? "IN" : (isSerial ? "S" : "P");
 
     if (twoLine)
     {
-        auto topRow = inner.removeFromTop (inner.getHeight() * 0.54f);
+        auto topRow = inner.removeFromTop (juce::jmin (14.0f, inner.getHeight() * 0.54f));
+        inner.removeFromTop (2.0f);
         auto botRow = inner;
 
-        // Inverted BOSS tap number badge ("01".."16")
-        const auto badgeRect = topRow.removeFromLeft (19.0f).withSizeKeepingCentre (19.0f, 13.0f);
+        // Inverted tap number badge ("01".."16")
+        const auto badgeRect = topRow.removeFromLeft (18.0f).withSizeKeepingCentre (18.0f, 12.5f);
         g.setColour (audible ? juce::Colour (kRdAccentGreen) : juce::Colour (kRdTextMuted));
         g.fillRoundedRectangle (badgeRect, 1.2f);
-        g.setFont (juce::FontOptions ("Google Sans", 9.5f, juce::Font::bold));
+        g.setFont (juce::FontOptions ("Google Sans", 9.0f, juce::Font::bold));
         g.setColour (juce::Colour (kRdAccentInk));
-        g.drawText (juce::String (tapIndex + 1).paddedLeft ('0', 2), badgeRect, juce::Justification::centred, false);
-        topRow.removeFromLeft (4.0f);
+        g.drawText (numStr, badgeRect, juce::Justification::centred, false);
 
-        // Right status tag (M / S / P / S-chain)
-        const auto tagRect = topRow.removeFromRight (16.0f).withSizeKeepingCentre (16.0f, 12.0f);
-        const juce::String tagTxt = muted ? "M" : (soloed ? "S" : (tapIndex == 0 ? "IN" : (isSerial ? "S" : "P")));
-        const auto tagBg = muted ? juce::Colour (kRdDangerRed)
-                         : (soloed ? juce::Colour (kRdSoloAmber)
-                         : (isSerial ? juce::Colour (kRdAccentGreen).withAlpha (0.25f) : juce::Colour (0xff222825)));
-        g.setColour (tagBg);
-        g.fillRoundedRectangle (tagRect, 1.2f);
+        // Routing tag pill on far right ("IN" / "P" / "S")
+        const auto routeRect = topRow.removeFromRight (16.0f).withSizeKeepingCentre (15.0f, 12.0f);
+        g.setColour (isSerial ? juce::Colour (kRdAccentGreen).withAlpha (0.22f) : juce::Colour (0xff101512));
+        g.fillRoundedRectangle (routeRect, 1.2f);
         g.setFont (juce::FontOptions ("Google Sans", 8.5f, juce::Font::bold));
-        g.setColour ((muted || soloed) ? juce::Colour (kRdAccentInk)
-                                       : (isSerial ? juce::Colour (kRdAccentGreen) : juce::Colour (kRdTextSecond)));
-        g.drawText (tagTxt, tagRect, juce::Justification::centred, false);
-        topRow.removeFromRight (3.0f);
+        g.setColour (isSerial ? juce::Colour (kRdAccentGreen) : juce::Colour (kRdTextMuted));
+        g.drawText (modeTag, routeRect, juce::Justification::centred, false);
 
-        // Tap name (custom name / plugin name)
-        g.setFont (juce::FontOptions ("Google Sans", 10.5f, juce::Font::bold));
-        g.setColour (audible ? (hasPlugin ? juce::Colour (kRdAccentGreen) : juce::Colour (kRdTextPrimary))
-                             : juce::Colour (kRdTextSecond));
-        g.drawFittedText (tapTitle, topRow.toNearestInt(), juce::Justification::centredLeft, 1, 1.0f);
-
-        // Bottom row: Segmented 8-bar BOSS VFD level meter + DB readout
-        const auto dbTxt = formatDbShort (gainLinear);
-        g.setFont (juce::FontOptions ("Google Sans", 9.0f, juce::Font::plain));
-        auto dbRect = botRow.removeFromRight (44.0f);
-        g.setColour (audible ? juce::Colour (kRdAccentGreen) : juce::Colour (kRdTextMuted));
-        g.drawText (dbTxt, dbRect, juce::Justification::centredRight, false);
-        botRow.removeFromRight (4.0f);
-
-        constexpr int kSegs = 8;
-        const float meterH = juce::jmin (6.0f, botRow.getHeight() - 2.0f);
-        const auto meterArea = botRow.withSizeKeepingCentre (botRow.getWidth(), meterH);
-        const float gap = 1.5f;
-        const float segW = juce::jmax (2.0f, (meterArea.getWidth() - gap * (kSegs - 1)) / static_cast<float> (kSegs));
-
-        // 0..1.0 maps to first 6 segments (up to 0.0 DB unity); 1.0..2.0 maps to segments 7..8 (+6.0 DB boost)
-        const float normSegs = (gainLinear <= 1.0f) ? (gainLinear * 6.0f) : (6.0f + (gainLinear - 1.0f) * 2.0f);
-        const int litSegs = muted ? 0 : juce::jlimit (0, kSegs, juce::roundToInt (normSegs));
-
-        for (int s = 0; s < kSegs; ++s)
+        if (hasPlugin)
         {
-            const float sx = meterArea.getX() + static_cast<float> (s) * (segW + gap);
-            const juce::Rectangle<float> segRect (sx, meterArea.getY(), segW, meterArea.getHeight());
-            if (s < litSegs && audible)
-                g.setColour (s >= 6 ? juce::Colour (kRdSoloAmber) : juce::Colour (kRdAccentGreen));
-            else if (s < litSegs)
-                g.setColour (juce::Colour (kRdTextMuted).withAlpha (0.55f));
-            else
-                g.setColour (juce::Colour (0xff101815));
-            g.fillRect (segRect);
+            const auto dotArea = topRow.removeFromRight (7.0f);
+            g.setColour (juce::Colour (kRdTextPrimary));
+            g.fillEllipse (dotArea.getCentreX() - 2.0f, dotArea.getCentreY() - 2.0f, 4.0f, 4.0f);
         }
 
-        // Tiny unity tick at segment 6
-        const float unityX = meterArea.getX() + 6.0f * (segW + gap) - gap * 0.5f;
-        g.setColour (juce::Colour (kRdTextPrimary).withAlpha (0.45f));
-        g.drawVerticalLine (juce::roundToInt (unityX), meterArea.getY() - 1.0f, meterArea.getBottom() + 1.0f);
+        topRow.removeFromLeft (4.0f);
+        g.setFont (juce::FontOptions ("Google Sans", 10.0f, juce::Font::bold));
+        g.setColour (audible ? juce::Colour (kRdTextPrimary) : juce::Colour (kRdTextSecond));
+        g.drawFittedText (tapTitle, topRow.toNearestInt(), juce::Justification::centredLeft, 1, 1.0f);
+
+        // Bottom row: Segmented VFD level meter + white CPU/RAM (in Schematic) + DB readout
+        const float dbW = showCpuRam ? 42.0f : 44.0f;
+        const auto dbRect = botRow.removeFromRight (dbW);
+        g.setFont (juce::FontOptions ("Google Sans", 8.5f, juce::Font::plain));
+        g.setColour (audible ? juce::Colour (kRdAccentGreen) : juce::Colour (kRdTextMuted));
+        g.drawText (formatDbShort (gainLinear), dbRect, juce::Justification::centredRight, false);
+
+        if (showCpuRam)
+        {
+            const bool compactStats = botRow.getWidth() < 118.0f;
+            const bool mediumStats  = botRow.getWidth() < 160.0f;
+            const juce::String cpuStr = juce::String (cpuPercent, 1) + "%";
+            const juce::String ramStr = formatRamShort (ramBytes, compactStats);
+            const juce::String statsText = compactStats
+                                               ? (cpuStr + " " + ramStr)
+                                               : ("CPU " + cpuStr + (mediumStats ? " RAM " : "  RAM ") + ramStr);
+
+            const float meterW = mediumStats ? 30.0f : 48.0f;
+            auto meterArea = botRow.removeFromLeft (meterW).reduced (0.0f, 1.0f);
+            const int kSegments = mediumStats ? 5 : 8;
+            const float gap = 1.4f;
+            const float segW = juce::jmax (2.0f, (meterArea.getWidth() - gap * static_cast<float> (kSegments - 1)) / static_cast<float> (kSegments));
+            const float normLevel = juce::jlimit (0.0f, 1.0f, gainLinear * 0.5f);
+            const int litCount = juce::roundToInt (normLevel * static_cast<float> (kSegments));
+
+            for (int s = 0; s < kSegments; ++s)
+            {
+                const float sx = meterArea.getX() + static_cast<float> (s) * (segW + gap);
+                const bool lit = (s < litCount) && ! muted;
+                const bool overUnity = s >= (kSegments / 2);
+                const auto litCol = audible
+                                        ? (overUnity ? juce::Colour (0xff9be3bd) : juce::Colour (kRdAccentGreen))
+                                        : juce::Colour (kRdTextMuted);
+                g.setColour (lit ? litCol : juce::Colour (0xff0e1411));
+                g.fillRect (sx, meterArea.getY() + 1.0f, segW, juce::jmax (3.0f, meterArea.getHeight() - 2.0f));
+            }
+
+            botRow.removeFromLeft (4.0f);
+            botRow.removeFromRight (3.0f);
+            g.setFont (juce::FontOptions ("Google Sans", 8.5f, juce::Font::bold));
+            g.setColour (juce::Colour (kRdTextWhite));
+            g.drawFittedText (statsText, botRow.toNearestInt(), juce::Justification::centred, 1, 1.0f);
+        }
+        else
+        {
+            botRow.removeFromRight (4.0f);
+            const int kSegments = 8;
+            const float gap = 1.5f;
+            const float segW = juce::jmax (2.0f, (botRow.getWidth() - gap * static_cast<float> (kSegments - 1)) / static_cast<float> (kSegments));
+            const float normLevel = juce::jlimit (0.0f, 1.0f, gainLinear * 0.5f);
+            const int litCount = juce::roundToInt (normLevel * static_cast<float> (kSegments));
+
+            for (int s = 0; s < kSegments; ++s)
+            {
+                const float sx = botRow.getX() + static_cast<float> (s) * (segW + gap);
+                const bool lit = (s < litCount) && ! muted;
+                const bool overUnity = s >= (kSegments / 2);
+                const auto litCol = audible
+                                        ? (overUnity ? juce::Colour (0xff9be3bd) : juce::Colour (kRdAccentGreen))
+                                        : juce::Colour (kRdTextMuted);
+                g.setColour (lit ? litCol : juce::Colour (0xff0e1411));
+                g.fillRect (sx, botRow.getY() + 1.5f, segW, juce::jmax (3.0f, botRow.getHeight() - 3.0f));
+            }
+
+            const float unityX = botRow.getX() + static_cast<float> (kSegments / 2) * (segW + gap) - gap * 0.5f;
+            g.setColour (juce::Colour (kRdSilkRule));
+            g.drawVerticalLine (juce::roundToInt (unityX), botRow.getY(), botRow.getBottom());
+        }
     }
     else
     {
-        // Compact single-line layout for dense 12..16 parallel rows
-        const auto badgeRect = inner.removeFromLeft (18.0f).withSizeKeepingCentre (18.0f, 12.0f);
+        // Compact single-line layout (for 13-16 parallel rows in short windows)
+        const auto badgeRect = inner.removeFromLeft (17.0f).withSizeKeepingCentre (17.0f, juce::jmin (12.0f, inner.getHeight()));
         g.setColour (audible ? juce::Colour (kRdAccentGreen) : juce::Colour (kRdTextMuted));
-        g.fillRoundedRectangle (badgeRect, 1.0f);
-        g.setFont (juce::FontOptions ("Google Sans", 9.0f, juce::Font::bold));
+        g.fillRoundedRectangle (badgeRect, 1.2f);
+        g.setFont (juce::FontOptions ("Google Sans", 8.5f, juce::Font::bold));
         g.setColour (juce::Colour (kRdAccentInk));
-        g.drawText (juce::String (tapIndex + 1).paddedLeft ('0', 2), badgeRect, juce::Justification::centred, false);
-        inner.removeFromLeft (4.0f);
+        g.drawText (numStr, badgeRect, juce::Justification::centred, false);
 
-        auto meterSlot = inner.removeFromRight (52.0f);
-        constexpr int kSegs = 6;
-        const float meterH = juce::jmin (5.5f, meterSlot.getHeight() - 3.0f);
-        const auto meterArea = meterSlot.withSizeKeepingCentre (meterSlot.getWidth(), meterH);
-        const float segW = juce::jmax (2.0f, (meterArea.getWidth() - 7.5f) / static_cast<float> (kSegs));
-        const int litSegs = muted ? 0 : juce::jlimit (0, kSegs, juce::roundToInt (juce::jmin (1.0f, gainLinear / 1.5f) * kSegs));
-        for (int s = 0; s < kSegs; ++s)
+        const auto routeRect = inner.removeFromRight (14.0f);
+        g.setFont (juce::FontOptions ("Google Sans", 8.0f, juce::Font::bold));
+        g.setColour (isSerial ? juce::Colour (kRdAccentGreen) : juce::Colour (kRdTextMuted));
+        g.drawText (modeTag, routeRect, juce::Justification::centred, false);
+
+        if (showCpuRam)
         {
-            g.setColour ((s < litSegs && audible) ? (s >= 5 ? juce::Colour (kRdSoloAmber) : juce::Colour (kRdAccentGreen))
-                                                  : juce::Colour (0xff101815));
-            g.fillRect (meterArea.getX() + static_cast<float> (s) * (segW + 1.5f), meterArea.getY(), segW, meterArea.getHeight());
+            const juce::String statsText = juce::String (cpuPercent, 1) + "% " + formatRamShort (ramBytes, true);
+            const auto statsRect = inner.removeFromRight (66.0f);
+            g.setFont (juce::FontOptions ("Google Sans", 8.0f, juce::Font::bold));
+            g.setColour (juce::Colour (kRdTextWhite));
+            g.drawFittedText (statsText, statsRect.toNearestInt(), juce::Justification::centredRight, 1, 1.0f);
+            inner.removeFromRight (3.0f);
         }
-        inner.removeFromRight (4.0f);
 
-        g.setFont (juce::FontOptions ("Google Sans", 10.0f, juce::Font::bold));
+        auto meterRect = inner.removeFromRight (28.0f).reduced (1.0f, 3.0f);
+        g.setColour (juce::Colour (0xff0e1411));
+        g.fillRect (meterRect);
+        const float fillW = meterRect.getWidth() * juce::jlimit (0.0f, 1.0f, gainLinear * 0.5f);
+        g.setColour (audible ? juce::Colour (kRdAccentGreen) : juce::Colour (kRdTextMuted));
+        g.fillRect (meterRect.withWidth (fillW));
+
+        inner.removeFromLeft (3.0f);
+        inner.removeFromRight (3.0f);
+        g.setFont (juce::FontOptions ("Google Sans", 9.0f, juce::Font::bold));
         g.setColour (audible ? juce::Colour (kRdTextPrimary) : juce::Colour (kRdTextSecond));
         g.drawFittedText (tapTitle, inner.toNearestInt(), juce::Justification::centredLeft, 1, 1.0f);
     }
@@ -224,6 +381,7 @@ void drawTapBlockCard (juce::Graphics& g,
 RoutingDiagram::RoutingDiagram (MegaDelayProcessor& processor)
     : proc (processor)
 {
+    setOpaque (false);
 }
 
 RoutingDiagram::~RoutingDiagram()
@@ -245,6 +403,7 @@ void RoutingDiagram::setCircularMode (bool circular) noexcept
     if (circularMode != circular)
     {
         circularMode = circular;
+        hoveredTap = -1;
         repaint();
     }
 }
@@ -260,6 +419,24 @@ void RoutingDiagram::advancePlayhead (float deltaSeconds) noexcept
     playheadPhase = std::fmod (playheadPhase + (deltaSeconds / loopSec), 1.0f);
     if (playheadPhase < 0.0f)
         playheadPhase += 1.0f;
+
+    // Update lock-free real-time per-tap playback pulse envelope (~110 ms smooth release)
+    const float releaseDecay = std::exp (-juce::jmax (0.001f, deltaSeconds) * 9.0f);
+    for (int i = 0; i < kNumTaps; ++i)
+    {
+        const float peak = proc.getTap (i).consumeOutputPeak();
+        float targetPulse = 0.0f;
+        if (i < active && layout[static_cast<size_t> (i)].audible && peak > 0.004f)
+        {
+            const float db = juce::Decibels::gainToDecibels (peak, -48.0f);
+            targetPulse = juce::jlimit (0.0f, 1.0f, (db + 48.0f) / 42.0f);
+        }
+
+        auto& env = tapPulseEnv[static_cast<size_t> (i)];
+        env = juce::jmax (targetPulse, env * releaseDecay);
+        if (env < 0.005f)
+            env = 0.0f;
+    }
 }
 
 void RoutingDiagram::refresh()
@@ -288,7 +465,10 @@ int RoutingDiagram::hitTestTapNode (juce::Point<float> pt) const noexcept
 
     for (int i = active - 1; i >= 0; --i)
     {
-        if (layout[static_cast<size_t> (i)].box.expanded (2.0f).contains (pt))
+        const auto& info = layout[static_cast<size_t> (i)];
+        if (info.box.expanded (2.0f).contains (pt))
+            return i;
+        if (circularMode && info.headTapePt.getDistanceSquaredFrom (pt) <= 196.0f)
             return i;
     }
     return -1;
@@ -307,21 +487,25 @@ juce::String RoutingDiagram::getTooltip()
         if (const auto* gRaw = proc.getAPVTS().getRawParameterValue (rdTapParamId (idx, "gain")))
             gLin = gRaw->load (std::memory_order_relaxed);
         const auto route = (idx == 0) ? "Input Delay Bus" : (proc.getTapSerialBlend (idx) >= 0.5f ? "Serial Cascade" : "Parallel Branch");
+        const auto cpuStr = juce::String (proc.getTapCpuPercent (idx), 1) + "%";
+        const auto ramStr = formatRamShort (proc.getTapMemoryBytes (idx), false);
 
         return "Tap " + juce::String (idx + 1).paddedLeft ('0', 2) + " (" + title + ") / "
-             + msStr + " / " + formatDbShort (gLin) + " / " + route
-             + " - click to toggle P/S, drag vertically for DB, double-click for plugin GUI";
+             + msStr + " / " + formatDbShort (gLin) + " / CPU " + cpuStr + " / RAM " + ramStr + " / " + route
+             + " - click: P/S, drag: DB, double-click: GUI";
     }
 
     return circularMode
-        ? "Circular Playhead Routing: shows INPUT write head, rotating delay drum, tap read-heads with MS times, serial chains, and OUTPUT"
-        : "BOSS Schematic Routing: shows INPUT split bus, parallel branches vs serial chains with MS times on connectors, tap levels, and OUTPUT";
+        ? "Tape Loop Routing: click head for P/S, drag vertically for DB, double-click for plugin GUI"
+        : "Schematic Routing: click playhead for P/S, drag vertically for DB, double-click for plugin GUI";
 }
 
 void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayout,
                                     int& outActiveCount,
                                     int& outChainCount,
-                                    float& outMaxDelayMs) const noexcept
+                                    float& outMaxDelayMs,
+                                    SchematicMetrics* outSchem,
+                                    TapeLoopMetrics* outLoop) const noexcept
 {
     outActiveCount = proc.getActiveTapCount();
     const auto bounds = getLocalBounds().toFloat();
@@ -343,6 +527,9 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
     {
         auto& info = outLayout[static_cast<size_t> (i)];
         info.delayMs = proc.getTapEffectiveDelayMs (i);
+        info.cpuPercent = proc.getTapCpuPercent (i);
+        info.ramBytes = proc.getTapMemoryBytes (i);
+        info.pulse = tapPulseEnv[static_cast<size_t> (i)];
         maxTapMs = juce::jmax (maxTapMs, info.delayMs);
 
         if (const auto* gPtr = proc.getAPVTS().getRawParameterValue (rdTapParamId (i, "gain")))
@@ -371,7 +558,6 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
 
     if (! circularMode)
     {
-        // Break any chain longer than 4 stages into serpentine sub-rows so every tap box + MS connector stays wide & legible
         struct SubRow
         {
             int chainIdx = 0;
@@ -397,28 +583,50 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
         }
 
         const int totalRows = juce::jmax (1, static_cast<int> (subRows.size()));
-        const float busInX = 96.0f;
-        const float busOutX = W - 108.0f;
-        const float workX = busInX + 6.0f;
-        const float workW = juce::jmax (180.0f, busOutX - 10.0f - workX);
-        const float workTop = 40.0f;
-        const float workBot = H - 34.0f;
-        const float workH = juce::jmax (64.0f, workBot - workTop);
-        const float rowPitch = workH / static_cast<float> (totalRows);
-        const float boxH = juce::jlimit (16.0f, 44.0f, rowPitch - 5.0f);
-
-        int maxColsAcrossRows = 1;
+        int maxCols = 1;
         for (const auto& sr : subRows)
-            maxColsAcrossRows = juce::jmax (maxColsAcrossRows, static_cast<int> (sr.taps.size()));
+            maxCols = juce::jmax (maxCols, static_cast<int> (sr.taps.size()));
 
-        const float slotW = workW / static_cast<float> (maxColsAcrossRows);
-        const float connW = (maxColsAcrossRows == 1)
-                                ? juce::jlimit (74.0f, 128.0f, workW * 0.28f)
-                                : juce::jlimit (56.0f, 94.0f, slotW * 0.35f);
-        const float nodeW = (maxColsAcrossRows == 1)
-                                ? juce::jlimit (150.0f, 250.0f, workW - connW - 36.0f)
-                                : juce::jlimit (76.0f, 210.0f, slotW - connW - 6.0f);
+        // Compact, centered horizontal layout — no stretched empty wires
+        const float inTermW  = 84.0f;  // "INPUT ->" + short lead into busInX
+        const float outTermW = 116.0f; // busOutX -> (+) -> "-> OUTPUT"
+        const float maxCoreW = juce::jmax (220.0f, W - 32.0f - inTermW - outTermW);
 
+        float connW = (maxCols == 1) ? 84.0f : 72.0f;
+        float nodeW = (maxCols == 1) ? 268.0f : ((maxCols == 2) ? 236.0f : ((maxCols == 3) ? 196.0f : 164.0f));
+        const float tailWireW = 28.0f;
+
+        if (static_cast<float> (maxCols) * (connW + nodeW) + tailWireW > maxCoreW)
+        {
+            const float slotBudget = (maxCoreW - tailWireW) / static_cast<float> (maxCols);
+            connW = juce::jlimit (54.0f, connW, slotBudget * 0.30f);
+            nodeW = juce::jmax (96.0f, slotBudget - connW);
+        }
+
+        const float coreW = static_cast<float> (maxCols) * (connW + nodeW) + tailWireW;
+        const float totalSchemW = inTermW + coreW + outTermW;
+        const float schemLeft = (W - totalSchemW) * 0.5f;
+        const float busInX = schemLeft + inTermW;
+        const float busOutX = busInX + coreW;
+
+        // Vertically center the schematic rows as well
+        const float availH = juce::jmax (80.0f, H - 68.0f);
+        const float rowPitch = juce::jmin (50.0f, availH / static_cast<float> (totalRows));
+        const float boxH = juce::jlimit (17.0f, 40.0f, rowPitch - 6.0f);
+        const float rowsTotalH = static_cast<float> (totalRows) * rowPitch;
+        const float midY = H * 0.5f;
+        const float workTop = midY - rowsTotalH * 0.5f;
+
+        if (outSchem != nullptr)
+        {
+            outSchem->busInX = busInX;
+            outSchem->busOutX = busOutX;
+            outSchem->midY = midY;
+            outSchem->dryY = juce::jmax (16.0f, workTop - 16.0f);
+            outSchem->fbY  = juce::jmin (H - 16.0f, workTop + rowsTotalH + 16.0f);
+        }
+
+        const float stageStride = connW + nodeW;
         for (size_t r = 0; r < subRows.size(); ++r)
         {
             const auto& sr = subRows[r];
@@ -429,7 +637,7 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
                 const int tapIdx = sr.taps[col];
                 auto& info = outLayout[static_cast<size_t> (tapIdx)];
 
-                const float slotX = workX + static_cast<float> (col) * ((maxColsAcrossRows == 1) ? 0.0f : slotW);
+                const float slotX = busInX + static_cast<float> (col) * stageStride;
                 const float bx = slotX + connW;
                 info.box = juce::Rectangle<float> (bx, cy - boxH * 0.5f, nodeW, boxH);
 
@@ -438,7 +646,7 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
                 else if (col > 0)
                     info.connStart = { outLayout[static_cast<size_t> (sr.taps[col - 1])].box.getRight(), cy };
                 else
-                    info.connStart = { workX + 4.0f, cy };
+                    info.connStart = { busInX + 8.0f, cy };
 
                 info.connEnd = { info.box.getX(), cy };
             }
@@ -446,76 +654,100 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
         return;
     }
 
-    // Circular Playhead layout
-    const float cx = W * 0.5f;
-    const float cy = H * 0.52f;
-    const float drumR = juce::jlimit (38.0f, 82.0f, juce::jmin (W, H) * 0.165f);
-    const float cardW = (outActiveCount > 10) ? 102.0f : 118.0f;
-    const float cardH = (outActiveCount > 10) ? 23.0f : 30.0f;
+    // Circular Tape-Loop layout with physical heads mounted around the tape perimeter
+    const float cx = W * 0.475f;
+    const float cy = H * 0.50f;
+    const float rx = juce::jlimit (122.0f, 250.0f, W * 0.215f);
+    const float ry = juce::jlimit (88.0f, 148.0f, H * 0.265f);
+    const float recAngle = -2.38f; // ~10:30 top-left record head
 
-    const float halfPi = juce::MathConstants<float>::halfPi;
-    const float twoPi  = juce::MathConstants<float>::twoPi;
-
-    // Drum read-head anchors follow delay time clockwise from 12 o'clock (-pi/2)
-    for (size_t c = 0; c < chains.size(); ++c)
+    // Order chains by ascending root delay, keeping each chain's serial stages contiguous clockwise
+    std::vector<size_t> chainOrder (chains.size());
+    std::iota (chainOrder.begin(), chainOrder.end(), 0);
+    std::stable_sort (chainOrder.begin(), chainOrder.end(), [&] (size_t a, size_t b)
     {
-        const int rootTap = chains[c].front();
-        const float rootFrac = juce::jlimit (0.0f, 1.0f, outLayout[static_cast<size_t> (rootTap)].delayMs / outMaxDelayMs);
-        const float drumAng = -halfPi + 0.24f + rootFrac * (twoPi - 0.48f);
-        const juce::Point<float> anchor (cx + std::cos (drumAng) * drumR, cy + std::sin (drumAng) * drumR);
-
-        for (int tapIdx : chains[c])
-            outLayout[static_cast<size_t> (tapIdx)].drumAnchor = anchor;
-    }
-
-    // Sort taps by (chain root delay, tapIndex) so outer cards orbit smoothly clockwise around the playhead drum
-    std::vector<int> order (static_cast<size_t> (outActiveCount));
-    std::iota (order.begin(), order.end(), 0);
-    std::stable_sort (order.begin(), order.end(), [&] (int a, int b)
-    {
-        const int rootA = chains[static_cast<size_t> (outLayout[static_cast<size_t> (a)].chainIndex)].front();
-        const int rootB = chains[static_cast<size_t> (outLayout[static_cast<size_t> (b)].chainIndex)].front();
-        const float dA = outLayout[static_cast<size_t> (rootA)].delayMs;
-        const float dB = outLayout[static_cast<size_t> (rootB)].delayMs;
+        const float dA = outLayout[static_cast<size_t> (chains[a].front())].delayMs;
+        const float dB = outLayout[static_cast<size_t> (chains[b].front())].delayMs;
         if (std::abs (dA - dB) > 0.01f)
             return dA < dB;
-        return a < b;
+        return chains[a].front() < chains[b].front();
     });
 
-    const juce::Rectangle<float> safeZone (84.0f, 38.0f, juce::jmax (cardW + 16.0f, W - 172.0f), juce::jmax (cardH + 16.0f, H - 72.0f));
-    const float baseOrbitX = juce::jmin (safeZone.getWidth() * 0.43f, juce::jmax (drumR + 82.0f, W * 0.29f));
-    const float baseOrbitY = juce::jmin (safeZone.getHeight() * 0.43f, juce::jmax (drumR + 54.0f, H * 0.32f));
+    std::vector<int> headOrder;
+    headOrder.reserve (static_cast<size_t> (outActiveCount));
+    for (size_t ci : chainOrder)
+        for (int tapIdx : chains[ci])
+            headOrder.push_back (tapIdx);
 
-    for (size_t rank = 0; rank < order.size(); ++rank)
+    if (outLoop != nullptr)
     {
-        const int tapIdx = order[rank];
+        outLoop->cx = cx;
+        outLoop->cy = cy;
+        outLoop->rx = rx;
+        outLoop->ry = ry;
+        outLoop->recAngle = recAngle;
+        for (size_t k = 0; k < headOrder.size(); ++k)
+            outLoop->order[k] = headOrder[k];
+    }
+
+    const float startAng = -1.78f; // ~11:20
+    const float endAng   =  2.76f; // ~8:15 (leaves left-side return arc back to REC head)
+    const float cardW = (outActiveCount > 10) ? 98.0f : 114.0f;
+    const float cardH = (outActiveCount > 10) ? 22.0f : 26.0f;
+    const juce::Rectangle<float> safeZone (14.0f, 14.0f, juce::jmax (cardW + 16.0f, W - 126.0f), juce::jmax (cardH + 16.0f, H - 28.0f));
+
+    float prevParallelDelay = 0.0f;
+    for (size_t rank = 0; rank < headOrder.size(); ++rank)
+    {
+        const int tapIdx = headOrder[rank];
         auto& info = outLayout[static_cast<size_t> (tapIdx)];
+        info.loopRank = static_cast<int> (rank);
 
-        const float frac = (static_cast<float> (rank) + 0.5f) / static_cast<float> (outActiveCount);
-        const float ang = -halfPi + 0.26f + frac * (twoPi - 0.52f);
-        const float tierBoost = (outActiveCount >= 10 && (rank % 2 == 1)) ? 1.14f : 1.0f;
+        const float frac = (static_cast<float> (rank) + 0.35f) / (static_cast<float> (outActiveCount) + 0.2f);
+        const float ang = startAng + frac * (endAng - startAng);
+        info.headAngle = ang;
+        info.headTapePt = { cx + std::cos (ang) * rx, cy + std::sin (ang) * ry };
 
-        const float nx = cx + std::cos (ang) * baseOrbitX * tierBoost;
-        const float ny = cy + std::sin (ang) * baseOrbitY * tierBoost;
+        juce::Point<float> norm (std::cos (ang) / rx, std::sin (ang) / ry);
+        const float nLen = norm.getDistanceFromOrigin();
+        info.headNormal = (nLen > 1.0e-5f) ? (norm / nLen) : juce::Point<float> (0.0f, -1.0f);
 
-        info.box = juce::Rectangle<float> (nx - cardW * 0.5f, ny - cardH * 0.5f, cardW, cardH)
+        if (info.isSerial)
+        {
+            info.segmentMs = info.delayMs;
+        }
+        else
+        {
+            info.segmentMs = (rank == 0) ? info.delayMs : juce::jmax (0.0f, info.delayMs - prevParallelDelay);
+            prevParallelDelay = info.delayMs;
+        }
+
+        const float radialOut = (outActiveCount >= 12 && (rank % 2 == 1)) ? 54.0f : 36.0f;
+        const float tagCx = info.headTapePt.x + info.headNormal.x * (radialOut + cardW * 0.34f);
+        const float tagCy = info.headTapePt.y + info.headNormal.y * (radialOut + cardH * 0.42f);
+
+        info.box = juce::Rectangle<float> (tagCx - cardW * 0.5f, tagCy - cardH * 0.5f, cardW, cardH)
                        .constrainedWithin (safeZone);
     }
 
-    // Deterministic separation pass so no two tap cards ever overlap AND none overlap the central drum
-    const juce::Rectangle<float> drumKeepOut (cx - drumR - 10.0f, cy - drumR - 10.0f, (drumR + 10.0f) * 2.0f, (drumR + 10.0f) * 2.0f);
-    for (int iter = 0; iter < 24; ++iter)
+    // Keep all head label tags outside the tape + head ring and pairwise non-overlapping
+    const float keepOutRx = rx + 24.0f;
+    const float keepOutRy = ry + 22.0f;
+    for (int iter = 0; iter < 28; ++iter)
     {
         for (int i = 0; i < outActiveCount; ++i)
         {
             auto& bi = outLayout[static_cast<size_t> (i)].box;
-            if (bi.intersects (drumKeepOut))
+            const auto c = bi.getCentre();
+            const float ex = (c.x - cx) / (keepOutRx + bi.getWidth() * 0.46f);
+            const float ey = (c.y - cy) / (keepOutRy + bi.getHeight() * 0.46f);
+            const float eDistSq = ex * ex + ey * ey;
+            if (eDistSq < 1.0f)
             {
-                auto d = bi.getCentre() - juce::Point<float> (cx, cy);
-                if (d.getDistanceFromOrigin() < 1.0f)
-                    d = { 1.0f, 0.0f };
-                d /= d.getDistanceFromOrigin();
-                bi = bi.translated (d.x * 6.0f, d.y * 6.0f).constrainedWithin (safeZone);
+                const float len = std::sqrt (juce::jmax (1.0e-4f, eDistSq));
+                const float pushScale = (1.0f / len) - 1.0f;
+                bi = bi.translated ((c.x - cx) * pushScale * 0.65f, (c.y - cy) * pushScale * 0.65f)
+                       .constrainedWithin (safeZone);
             }
 
             for (int j = i + 1; j < outActiveCount; ++j)
@@ -545,23 +777,6 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
             }
         }
     }
-
-    // Populate connector start/end anchors for circular mode
-    for (int i = 0; i < outActiveCount; ++i)
-    {
-        auto& info = outLayout[static_cast<size_t> (i)];
-        if (info.isSerial && i > 0)
-        {
-            const auto prevC = outLayout[static_cast<size_t> (i - 1)].box.getCentre();
-            info.connStart = outLayout[static_cast<size_t> (i - 1)].box.getConstrainedPoint (info.box.getCentre());
-            info.connEnd   = info.box.getConstrainedPoint (prevC);
-        }
-        else
-        {
-            info.connStart = info.drumAnchor;
-            info.connEnd   = info.box.getConstrainedPoint (info.drumAnchor);
-        }
-    }
 }
 
 void RoutingDiagram::paint (juce::Graphics& g)
@@ -570,7 +785,7 @@ void RoutingDiagram::paint (juce::Graphics& g)
     if (bounds.isEmpty())
         return;
 
-    // Recessed 80s Japanese BOSS VFD / schematic screen bezel
+    // Recessed VFD / schematic screen bezel (unlabeled)
     g.setColour (juce::Colour (kRdChassisSeam));
     g.fillRoundedRectangle (bounds, 2.0f);
     g.setColour (juce::Colour (kRdBezel));
@@ -582,50 +797,36 @@ void RoutingDiagram::paint (juce::Graphics& g)
     g.setColour (juce::Colour (kRdRim));
     g.drawRoundedRectangle (glass.reduced (0.5f), 1.5f, 1.0f);
 
-    // Subtle VFD dot-matrix graticule
-    g.setColour (juce::Colour (0x1274c69d));
-    for (float gx = glass.getX() + 24.0f; gx < glass.getRight() - 16.0f; gx += 32.0f)
-        g.drawVerticalLine (juce::roundToInt (gx), glass.getY() + 22.0f, glass.getBottom() - 20.0f);
-
-    // Top silkscreen header strip
-    g.setFont (juce::FontOptions ("Google Sans", 9.5f, juce::Font::bold));
-    g.setColour (juce::Colour (kRdAccentGreen));
-    g.drawText (circularMode ? "BOSS MD-1 SIGNAL ROUTING   /   CIRCULAR PLAYHEAD"
-                             : "BOSS MD-1 SIGNAL ROUTING   /   LEFT-RIGHT SCHEMATIC",
-                juce::Rectangle<float> (glass.getX() + 10.0f, glass.getY() + 4.0f, glass.getWidth() * 0.55f, 14.0f),
-                juce::Justification::centredLeft,
-                false);
-
-    g.setFont (juce::FontOptions ("Google Sans", 9.0f, juce::Font::plain));
-    g.setColour (juce::Colour (kRdTextMuted));
-    g.drawText ("CLICK TAP: P/S   |   DRAG: DB   |   DBL-CLICK: GUI   |   CLICK MD-1: CLOSE",
-                juce::Rectangle<float> (glass.getX() + glass.getWidth() * 0.42f, glass.getY() + 4.0f, glass.getWidth() * 0.58f - 10.0f, 14.0f),
-                juce::Justification::centredRight,
-                false);
+    // Subtle vertical graticule lines
+    g.setColour (juce::Colour (0x0e74c69d));
+    for (float gx = glass.getX() + 28.0f; gx < glass.getRight() - 16.0f; gx += 36.0f)
+        g.drawVerticalLine (juce::roundToInt (gx), glass.getY() + 10.0f, glass.getBottom() - 10.0f);
 
     std::array<TapLayoutInfo, kNumTaps> layout {};
     int activeCount = 0;
     int chainCount = 0;
     float maxDelayMs = 500.0f;
-    computeLayout (layout, activeCount, chainCount, maxDelayMs);
+    SchematicMetrics schem {};
+    TapeLoopMetrics loop {};
+    computeLayout (layout, activeCount, chainCount, maxDelayMs, &schem, &loop);
 
     if (circularMode)
-        paintCircular (g, layout, activeCount, maxDelayMs);
+        paintCircular (g, layout, activeCount, maxDelayMs, loop);
     else
-        paintSchematic (g, layout, activeCount, chainCount);
+        paintSchematic (g, layout, activeCount, schem);
 }
 
 void RoutingDiagram::paintSchematic (juce::Graphics& g,
                                      const std::array<TapLayoutInfo, kNumTaps>& layout,
                                      int activeCount,
-                                     int /*chainCount*/) const
+                                     const SchematicMetrics& schem) const
 {
-    const auto b = getLocalBounds().toFloat();
-    const float W = b.getWidth();
-    const float H = b.getHeight();
-    const float midY = H * 0.52f;
-    const float busInX = 96.0f;
-    const float busOutX = W - 108.0f;
+    const float busInX  = schem.busInX;
+    const float busOutX = schem.busOutX;
+    const float midY    = schem.midY;
+    const float dryY    = schem.dryY;
+    const float fbY     = schem.fbY;
+    const float coreMidX = (busInX + busOutX) * 0.5f;
 
     float feedbackPct = 35.0f;
     if (const auto* fbRaw = proc.getAPVTS().getRawParameterValue ("feedback"))
@@ -637,15 +838,11 @@ void RoutingDiagram::paintSchematic (juce::Graphics& g,
     if (const auto* kdRaw = proc.getAPVTS().getRawParameterValue ("killDry"))
         killDry = kdRaw->load (std::memory_order_relaxed) > 0.5f;
 
-    // 1. BOSS-style INPUT & OUTPUT blocks
-    const juce::Rectangle<float> inRect (14.0f, midY - 11.0f, 54.0f, 22.0f);
-    const juce::Rectangle<float> outRect (W - 68.0f, midY - 11.0f, 54.0f, 22.0f);
-    drawBossIoBlock (g, inRect, "INPUT", true);
-    drawBossIoBlock (g, outRect, "OUTPUT", false);
-
-    // Connect INPUT arrow into busInX and busOutX into summing node -> OUTPUT arrow
+    // 1. LS-2 style INPUT -> and (+) -> OUTPUT terminals tightly framing the centered schematic
+    const float inArrowTipX = busInX - 10.0f;
+    drawLs2InputTerminal (g, inArrowTipX, midY);
     g.setColour (juce::Colour (kRdAccentGreen));
-    g.drawLine (inRect.getRight() + 9.0f, midY, busInX, midY, 2.0f);
+    g.drawLine (inArrowTipX + 2.0f, midY, busInX, midY, 2.0f);
 
     const juce::Point<float> sumPt (busOutX + 18.0f, midY);
     g.drawLine (busOutX, midY, sumPt.x - 9.0f, midY, 2.0f);
@@ -655,31 +852,32 @@ void RoutingDiagram::paintSchematic (juce::Graphics& g,
     g.drawEllipse (sumPt.x - 9.0f, sumPt.y - 9.0f, 18.0f, 18.0f, 1.4f);
     g.setFont (juce::FontOptions ("Google Sans", 10.5f, juce::Font::bold));
     g.drawText ("+", juce::Rectangle<float> (sumPt.x - 9.0f, sumPt.y - 9.5f, 18.0f, 18.0f), juce::Justification::centred, false);
-    g.drawLine (sumPt.x + 9.0f, midY, outRect.getX() - 9.0f, midY, 2.0f);
 
-    // 2. Top DRY path (INPUT -> + MIX)
-    const float dryY = 26.0f;
+    const float outArrowTailX = sumPt.x + 13.0f;
+    g.drawLine (sumPt.x + 9.0f, midY, outArrowTailX - 2.0f, midY, 2.0f);
+    drawLs2OutputTerminal (g, outArrowTailX, midY);
+
+    // 2. Top DRY path (tightly spanning busInX .. sumPt.x)
     const auto dryCol = killDry ? juce::Colour (kRdTextMuted).withAlpha (0.35f) : juce::Colour (kRdSilkRule);
     g.setColour (dryCol);
-    g.drawLine (busInX - 10.0f, midY, busInX - 10.0f, dryY, 1.2f);
-    for (float dx = busInX - 10.0f; dx < sumPt.x - 2.0f; dx += 8.0f)
+    g.drawLine (busInX - 6.0f, midY, busInX - 6.0f, dryY, 1.2f);
+    for (float dx = busInX - 6.0f; dx < sumPt.x - 2.0f; dx += 8.0f)
         g.fillRect (dx, dryY - 0.5f, 4.5f, 1.2f);
     g.drawLine (sumPt.x, dryY, sumPt.x, sumPt.y - 9.5f, 1.2f);
     drawArrowHead (g, { sumPt.x, sumPt.y - 9.0f }, juce::MathConstants<float>::halfPi, 5.0f, 3.0f, dryCol);
-    drawTimePillOnConnector (g, { W * 0.5f, dryY }, killDry ? "DRY MUTED (KILL DRY)" : ("DRY  /  MIX " + juce::String (juce::roundToInt (mixPct)) + "%"), false);
+    drawTimePillOnConnector (g, { coreMidX, dryY }, killDry ? "DRY MUTED" : ("DRY / MIX " + juce::String (juce::roundToInt (mixPct)) + "%"), false);
 
-    // 3. Bottom FEEDBACK return loop (WET SUM -> INPUT DELAY BUS)
-    const float fbY = H - 17.0f;
+    // 3. Bottom FEEDBACK return loop (tightly spanning busOutX -> busInX)
     const bool fbActive = feedbackPct > 0.5f;
     const auto fbCol = fbActive ? juce::Colour (kRdAccentGreen).withAlpha (0.5f) : juce::Colour (kRdTextMuted).withAlpha (0.3f);
     g.setColour (fbCol);
     g.drawLine (busOutX, midY, busOutX, fbY, 1.3f);
     g.drawLine (busOutX, fbY, busInX, fbY, 1.3f);
     g.drawLine (busInX, fbY, busInX, midY + 4.0f, 1.3f);
-    drawArrowHead (g, { W * 0.36f, fbY }, juce::MathConstants<float>::pi, 6.0f, 3.5f, fbCol);
-    drawTimePillOnConnector (g, { W * 0.5f, fbY }, "FEEDBACK  " + juce::String (juce::roundToInt (feedbackPct)) + "%", fbActive);
+    drawArrowHead (g, { busInX + (busOutX - busInX) * 0.28f, fbY }, juce::MathConstants<float>::pi, 6.0f, 3.5f, fbCol);
+    drawTimePillOnConnector (g, { coreMidX, fbY }, "FEEDBACK " + juce::String (juce::roundToInt (feedbackPct)) + "%", fbActive);
 
-    // 4. Vertical split bus (busInX) & vertical wet sum bus (busOutX) spanning parallel chain roots/tails
+    // 4. Vertical split bus (busInX) & vertical wet sum bus (busOutX)
     float minInY = midY, maxInY = midY;
     float minOutY = midY, maxOutY = midY;
 
@@ -701,22 +899,21 @@ void RoutingDiagram::paintSchematic (juce::Graphics& g,
         }
     }
 
-    g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.75f));
+    g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.78f));
     g.drawLine (busInX, minInY, busInX, maxInY, 2.0f);
     g.drawLine (busOutX, minOutY, busOutX, maxOutY, 2.0f);
 
-    // 5. Draw connectors + MS labels + tap block cards
+    // 5. Connectors + MS labels + playhead cards (with white CPU/RAM + pulse)
     for (int i = 0; i < activeCount; ++i)
     {
         const auto& info = layout[static_cast<size_t> (i)];
         const auto wireCol = info.audible ? juce::Colour (kRdAccentGreen) : juce::Colour (kRdWireDim);
 
-        // Serpentine wrap connector if serial tap wrapped to a new sub-row
         if (info.isSerial && i > 0 && std::abs (layout[static_cast<size_t> (i - 1)].box.getCentreY() - info.box.getCentreY()) > 4.0f)
         {
             const auto& prev = layout[static_cast<size_t> (i - 1)];
             const float midWrapY = (prev.box.getBottom() + info.box.getY()) * 0.5f;
-            const float wrapRightX = juce::jmin (busOutX - 8.0f, prev.box.getRight() + 14.0f);
+            const float wrapRightX = juce::jmin (busOutX - 6.0f, prev.box.getRight() + 12.0f);
             g.setColour (wireCol.withAlpha (0.75f));
             g.drawLine (prev.box.getRight(), prev.box.getCentreY(), wrapRightX, prev.box.getCentreY(), 1.6f);
             g.drawLine (wrapRightX, prev.box.getCentreY(), wrapRightX, midWrapY, 1.6f);
@@ -724,19 +921,16 @@ void RoutingDiagram::paintSchematic (juce::Graphics& g,
             g.drawLine (info.connStart.x, midWrapY, info.connStart.x, info.connStart.y, 1.6f);
         }
 
-        // Input / serial connector wire + arrowhead + delay time pill
         g.setColour (wireCol.withAlpha (info.audible ? 0.9f : 0.45f));
         g.drawLine (info.connStart.x, info.connStart.y, info.connEnd.x - 3.0f, info.connEnd.y, info.isSerial ? 2.0f : 1.6f);
         drawArrowHead (g, info.connEnd, 0.0f, 5.8f, 3.4f, wireCol);
 
-        // Solder junction dot on busInX for parallel taps
         if (! info.isSerial)
             g.fillEllipse (busInX - 2.5f, info.connStart.y - 2.5f, 5.0f, 5.0f);
 
         const auto connMid = (info.connStart + info.connEnd) * 0.5f;
         drawTimePillOnConnector (g, connMid, formatMsShort (info.delayMs), info.audible);
 
-        // If this tap is the end of its chain, route its output to the wet sum bus (busOutX)
         const bool isChainEnd = (i == activeCount - 1) || ! layout[static_cast<size_t> (i + 1)].isSerial;
         if (isChainEnd)
         {
@@ -751,8 +945,9 @@ void RoutingDiagram::paintSchematic (juce::Graphics& g,
         const auto plug = proc.getSlot (i).getPluginName();
         const auto title = custom.isNotEmpty() ? custom : (plug.isNotEmpty() ? plug : ("Tap " + juce::String (i + 1).paddedLeft ('0', 2)));
 
-        drawTapBlockCard (g, info.box, i, title, info.gainLinear, info.isSerial,
-                          info.audible, info.muted, info.soloed, info.hasPlugin,
+        drawTapBlockCard (g, info.box, i, title, info.gainLinear,
+                          info.cpuPercent, info.ramBytes, info.pulse, true,
+                          info.isSerial, info.audible, info.muted, info.soloed, info.hasPlugin,
                           (hoveredTap == i || activeTap == i));
     }
 }
@@ -760,121 +955,195 @@ void RoutingDiagram::paintSchematic (juce::Graphics& g,
 void RoutingDiagram::paintCircular (juce::Graphics& g,
                                     const std::array<TapLayoutInfo, kNumTaps>& layout,
                                     int activeCount,
-                                    float maxDelayMs) const
+                                    float maxDelayMs,
+                                    const TapeLoopMetrics& loop) const
 {
     const auto b = getLocalBounds().toFloat();
     const float W = b.getWidth();
-    const float H = b.getHeight();
-    const float cx = W * 0.5f;
-    const float cy = H * 0.52f;
-    const float drumR = juce::jlimit (38.0f, 82.0f, juce::jmin (W, H) * 0.165f);
-    const float halfPi = juce::MathConstants<float>::halfPi;
-    const float twoPi  = juce::MathConstants<float>::twoPi;
+    const float cx = loop.cx;
+    const float cy = loop.cy;
+    const float rx = loop.rx;
+    const float ry = loop.ry;
+    const float twoPi = juce::MathConstants<float>::twoPi;
 
     float feedbackPct = 35.0f;
     if (const auto* fbRaw = proc.getAPVTS().getRawParameterValue ("feedback"))
         feedbackPct = fbRaw->load (std::memory_order_relaxed) * 100.0f;
 
-    // 1. BOSS-style INPUT (top-left feeding 12 o'clock write head) & OUTPUT (right collector)
-    const juce::Rectangle<float> inRect (14.0f, 28.0f, 54.0f, 22.0f);
-    const juce::Rectangle<float> outRect (W - 68.0f, cy - 11.0f, 54.0f, 22.0f);
-    drawBossIoBlock (g, inRect, "INPUT", true);
-    drawBossIoBlock (g, outRect, "OUTPUT", false);
-
-    // Wire from INPUT to 12 o'clock write-head on circular drum
-    const juce::Point<float> writeHead (cx, cy - drumR);
-    g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.75f));
-    g.drawLine (inRect.getRight() + 9.0f, inRect.getCentreY(), cx, inRect.getCentreY(), 1.6f);
-    g.drawLine (cx, inRect.getCentreY(), writeHead.x, writeHead.y - 4.0f, 1.6f);
-    drawArrowHead (g, writeHead, halfPi, 6.0f, 3.6f, juce::Colour (kRdAccentGreen));
-
-    // 2. Central Circular Delay Drum + Degree Graticules + Rotating Playhead Sweep
-    g.setColour (juce::Colour (0xff0d1512));
-    g.fillEllipse (cx - drumR, cy - drumR, drumR * 2.0f, drumR * 2.0f);
-    g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.55f));
-    g.drawEllipse (cx - drumR, cy - drumR, drumR * 2.0f, drumR * 2.0f, 1.8f);
-    g.setColour (juce::Colour (kRdRim));
-    g.drawEllipse (cx - drumR * 0.68f, cy - drumR * 0.68f, drumR * 1.36f, drumR * 1.36f, 1.0f);
-
-    for (int tick = 0; tick < 24; ++tick)
+    // 1. Interior tape transport reels & guide rollers so the loop reads as a physical endless tape transport
+    const float reelOffset = rx * 0.40f;
+    const float reelR = juce::jlimit (22.0f, 36.0f, juce::jmin (rx, ry) * 0.27f);
+    for (float side : { -1.0f, 1.0f })
     {
-        const float a = -halfPi + (static_cast<float> (tick) / 24.0f) * twoPi;
-        const float r0 = (tick % 6 == 0) ? (drumR - 6.0f) : (drumR - 3.5f);
-        g.setColour (juce::Colour (kRdAccentGreen).withAlpha (tick % 6 == 0 ? 0.6f : 0.25f));
-        g.drawLine (cx + std::cos (a) * r0, cy + std::sin (a) * r0,
-                    cx + std::cos (a) * drumR, cy + std::sin (a) * drumR, 1.0f);
+        const float rcx = cx + side * reelOffset;
+        g.setColour (juce::Colour (0xff0d1411));
+        g.fillEllipse (rcx - reelR, cy - reelR, reelR * 2.0f, reelR * 2.0f);
+        g.setColour (juce::Colour (kRdRim));
+        g.drawEllipse (rcx - reelR, cy - reelR, reelR * 2.0f, reelR * 2.0f, 1.2f);
+        g.drawEllipse (rcx - reelR * 0.55f, cy - reelR * 0.55f, reelR * 1.1f, reelR * 1.1f, 0.9f);
+
+        for (int spoke = 0; spoke < 3; ++spoke)
+        {
+            const float sa = playheadPhase * twoPi + static_cast<float> (spoke) * (twoPi / 3.0f);
+            g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.35f));
+            g.drawLine (rcx + std::cos (sa) * 4.5f, cy + std::sin (sa) * 4.5f,
+                        rcx + std::cos (sa) * (reelR - 4.0f), cy + std::sin (sa) * (reelR - 4.0f), 1.6f);
+        }
+        g.setColour (juce::Colour (kRdTextSecond));
+        g.fillEllipse (rcx - 3.0f, cy - 3.0f, 6.0f, 6.0f);
     }
 
-    // Phosphor playhead sweep arc + needle
-    const float playAng = -halfPi + playheadPhase * twoPi;
-    juce::Path sweepArc;
-    sweepArc.addCentredArc (cx, cy, drumR - 8.0f, drumR - 8.0f, 0.0f, playAng - 0.55f + halfPi, playAng + halfPi, true);
-    g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.28f));
-    g.strokePath (sweepArc, juce::PathStrokeType (4.0f));
+    // Precision tape guide rollers inside the loop corners
+    for (float ga : { -2.65f, -0.50f, 0.65f, 2.50f })
+    {
+        const float gx = cx + std::cos (ga) * (rx - 10.0f);
+        const float gy = cy + std::sin (ga) * (ry - 10.0f);
+        g.setColour (juce::Colour (0xff121a16));
+        g.fillEllipse (gx - 5.5f, gy - 5.5f, 11.0f, 11.0f);
+        g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.45f));
+        g.drawEllipse (gx - 5.5f, gy - 5.5f, 11.0f, 11.0f, 1.1f);
+        g.fillEllipse (gx - 1.6f, gy - 1.6f, 3.2f, 3.2f);
+    }
 
-    g.setColour (juce::Colour (kRdAccentGreen));
-    g.drawLine (cx, cy, cx + std::cos (playAng) * (drumR - 4.0f), cy + std::sin (playAng) * (drumR - 4.0f), 2.0f);
-    g.fillEllipse (cx - 3.5f, cy - 3.5f, 7.0f, 7.0f);
-
-    // Center loop period readout + feedback indicator inside drum
-    g.setFont (juce::FontOptions ("Google Sans", 9.5f, juce::Font::bold));
-    g.setColour (juce::Colour (kRdAccentGreen));
-    g.drawText (formatMsShort (maxDelayMs),
-                juce::Rectangle<float> (cx - drumR * 0.65f, cy + 5.0f, drumR * 1.3f, 13.0f),
-                juce::Justification::centred, false);
-    g.setFont (juce::FontOptions ("Google Sans", 8.5f, juce::Font::plain));
+    // Center loop length readout
+    g.setFont (juce::FontOptions ("Google Sans", 9.0f, juce::Font::bold));
     g.setColour (juce::Colour (kRdTextMuted));
-    g.drawText ("FB " + juce::String (juce::roundToInt (feedbackPct)) + "%",
-                juce::Rectangle<float> (cx - drumR * 0.65f, cy + 17.0f, drumR * 1.3f, 11.0f),
+    g.drawText (formatMsShort (maxDelayMs),
+                juce::Rectangle<float> (cx - 42.0f, cy - 7.0f, 84.0f, 14.0f),
                 juce::Justification::centred, false);
 
-    // 3. Connectors (Drum -> Parallel Taps, Tap N-1 -> Serial Tap N, and Chain Tails -> OUTPUT)
-    const juce::Point<float> outCollectPt (outRect.getX() - 16.0f, cy);
-    g.setColour (juce::Colour (kRdNodeBg));
-    g.fillEllipse (outCollectPt.x - 7.5f, outCollectPt.y - 7.5f, 15.0f, 15.0f);
-    g.setColour (juce::Colour (kRdAccentGreen));
-    g.drawEllipse (outCollectPt.x - 7.5f, outCollectPt.y - 7.5f, 15.0f, 15.0f, 1.3f);
-    g.setFont (juce::FontOptions ("Google Sans", 10.0f, juce::Font::bold));
-    g.drawText ("+", juce::Rectangle<float> (outCollectPt.x - 7.5f, outCollectPt.y - 8.0f, 15.0f, 15.0f), juce::Justification::centred, false);
+    // 2. Continuous magnetic tape ribbon + animated moving tape-oxide dashes
+    g.setColour (juce::Colour (0xff0b120f));
+    g.drawEllipse (cx - rx - 2.0f, cy - ry - 2.0f, (rx + 2.0f) * 2.0f, (ry + 2.0f) * 2.0f, 5.0f);
+    g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.72f));
+    g.drawEllipse (cx - rx, cy - ry, rx * 2.0f, ry * 2.0f, 2.2f);
 
-    // Subtle summing wires from chain ends to (+) OUTPUT collector first (behind cards)
+    constexpr int kTapeMarks = 36;
+    for (int m = 0; m < kTapeMarks; ++m)
+    {
+        const float a0 = (static_cast<float> (m) / static_cast<float> (kTapeMarks) + playheadPhase) * twoPi;
+        const float a1 = a0 + 0.045f;
+        g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.38f));
+        g.drawLine (cx + std::cos (a0) * (rx - 3.0f), cy + std::sin (a0) * (ry - 3.0f),
+                    cx + std::cos (a1) * (rx - 3.0f), cy + std::sin (a1) * (ry - 3.0f), 1.3f);
+    }
+
+    // 3. Record Head (REC) + LS-2 "INPUT ->" terminal at top-left of tape loop
+    const juce::Point<float> recTapePt (cx + std::cos (loop.recAngle) * rx, cy + std::sin (loop.recAngle) * ry);
+    juce::Point<float> recNorm (std::cos (loop.recAngle) / rx, std::sin (loop.recAngle) / ry);
+    recNorm /= juce::jmax (1.0e-5f, recNorm.getDistanceFromOrigin());
+    const auto recOuterPt = recTapePt + recNorm * 14.0f;
+
+    const float inTipX = juce::jmax (74.0f, recOuterPt.x - 28.0f);
+    const float inY = juce::jmax (28.0f, recOuterPt.y - 6.0f);
+    drawLs2InputTerminal (g, inTipX, inY);
+    g.setColour (juce::Colour (kRdTextPrimary).withAlpha (0.8f));
+    g.drawLine (inTipX + 2.0f, inY, recOuterPt.x, recOuterPt.y, 1.8f);
+    drawMagneticTapeHead (g, recTapePt, recNorm, 0.0f, true, true, false);
+
+    g.setFont (juce::FontOptions ("Google Sans", 8.0f, juce::Font::bold));
+    g.setColour (juce::Colour (kRdTextPrimary));
+    g.drawText ("REC",
+                juce::Rectangle<float> (recOuterPt.x - 14.0f, recOuterPt.y - 18.0f, 28.0f, 11.0f),
+                juce::Justification::centred, false);
+
+    // 4. Right-side summing node (+) + LS-2 "-> OUTPUT" terminal positioned snugly beside the tape loop
+    float maxTagRight = cx + rx + 40.0f;
+    for (int i = 0; i < activeCount; ++i)
+        maxTagRight = juce::jmax (maxTagRight, layout[static_cast<size_t> (i)].box.getRight());
+
+    const float outCollectX = juce::jmin (W - 104.0f, maxTagRight + 34.0f);
+    const float outArrowTailX = outCollectX + 14.0f;
+    const juce::Point<float> outCollectPt (outCollectX, cy);
+
     for (int i = 0; i < activeCount; ++i)
     {
         const bool isChainEnd = (i == activeCount - 1) || ! layout[static_cast<size_t> (i + 1)].isSerial;
         if (isChainEnd && layout[static_cast<size_t> (i)].audible)
         {
             const auto fromPt = layout[static_cast<size_t> (i)].box.getConstrainedPoint (outCollectPt);
-            g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.22f));
-            g.drawLine (fromPt.x, fromPt.y, outCollectPt.x - 7.5f, outCollectPt.y, 1.1f);
+            g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.18f));
+            g.drawLine (fromPt.x, fromPt.y, outCollectPt.x - 8.0f, outCollectPt.y, 1.0f);
         }
     }
 
-    // Primary input/serial connectors + MS pills
-    for (int i = 0; i < activeCount; ++i)
+    g.setColour (juce::Colour (kRdNodeBg));
+    g.fillEllipse (outCollectPt.x - 8.0f, outCollectPt.y - 8.0f, 16.0f, 16.0f);
+    g.setColour (juce::Colour (kRdAccentGreen));
+    g.drawEllipse (outCollectPt.x - 8.0f, outCollectPt.y - 8.0f, 16.0f, 16.0f, 1.3f);
+    g.setFont (juce::FontOptions ("Google Sans", 10.0f, juce::Font::bold));
+    g.drawText ("+", juce::Rectangle<float> (outCollectPt.x - 8.0f, outCollectPt.y - 8.5f, 16.0f, 16.0f), juce::Justification::centred, false);
+    g.drawLine (outCollectPt.x + 8.0f, outCollectPt.y, outArrowTailX - 2.0f, cy, 1.8f);
+    drawLs2OutputTerminal (g, outArrowTailX, cy);
+
+    // 5. MS labels on the tape/serial lines BETWEEN consecutive heads + head-to-tag stems + physical playback heads
+    for (int rank = 0; rank < activeCount; ++rank)
     {
-        const auto& info = layout[static_cast<size_t> (i)];
-        const auto wireCol = info.audible ? juce::Colour (kRdAccentGreen) : juce::Colour (kRdWireDim);
+        const int tapIdx = loop.order[static_cast<size_t> (rank)];
+        const auto& info = layout[static_cast<size_t> (tapIdx)];
+        const float prevAng = (rank == 0) ? loop.recAngle
+                                          : layout[static_cast<size_t> (loop.order[static_cast<size_t> (rank - 1)])].headAngle;
+        const float currAng = info.headAngle;
+        const float midAng = 0.5f * (prevAng + currAng);
 
-        if (! info.isSerial)
+        // Directional chevron on the tape entering this head
+        const float enterAng = currAng - 0.07f;
+        const juce::Point<float> enterPt (cx + std::cos (enterAng) * rx, cy + std::sin (enterAng) * ry);
+        const float tangentAng = std::atan2 (std::cos (enterAng) * ry, -std::sin (enterAng) * rx);
+        drawArrowHead (g, enterPt, tangentAng, 5.2f, 3.0f,
+                       info.audible ? juce::Colour (kRdAccentGreen) : juce::Colour (kRdWireDim));
+
+        if (info.isSerial && rank > 0)
         {
-            // Read-head marker dot on the circular delay drum
-            g.setColour (wireCol);
-            g.fillEllipse (info.drumAnchor.x - 3.5f, info.drumAnchor.y - 3.5f, 7.0f, 7.0f);
+            // Smooth curved serial head-to-head cascade jumper inside the tape rim with MS written on the line between heads
+            const auto& prevInfo = layout[static_cast<size_t> (loop.order[static_cast<size_t> (rank - 1)])];
+            const juce::Point<float> p0 = prevInfo.headTapePt;
+            const juce::Point<float> p2 = info.headTapePt;
+            const juce::Point<float> ctrl (cx + std::cos (midAng) * (rx * 0.66f),
+                                           cy + std::sin (midAng) * (ry * 0.64f));
+
+            juce::Path serialArc;
+            serialArc.startNewSubPath (p0);
+            serialArc.quadraticTo (ctrl, p2);
+
+            const auto sCol = info.audible ? juce::Colour (kRdAccentGreen) : juce::Colour (kRdWireDim);
+            g.setColour (sCol.withAlpha (info.audible ? 0.92f : 0.45f));
+            g.strokePath (serialArc, juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+            const juce::Point<float> midSerialPt = (p0 + ctrl * 2.0f + p2) * 0.25f;
+            drawTimePillOnConnector (g, midSerialPt, formatMsShort (info.segmentMs), info.audible);
+        }
+        else
+        {
+            // Parallel head: MS written directly on the tape line segment between the previous head and this head
+            const juce::Point<float> midTapePt (cx + std::cos (midAng) * rx, cy + std::sin (midAng) * ry);
+            const juce::String msLabel = (rank == 0)
+                                             ? formatMsShort (info.segmentMs)
+                                             : ("+" + formatMsShort (info.segmentMs));
+            drawTimePillOnConnector (g, midTapePt, msLabel, info.audible);
         }
 
-        const float angle = std::atan2 (info.connEnd.y - info.connStart.y, info.connEnd.x - info.connStart.x);
-        g.setColour (wireCol.withAlpha (info.audible ? 0.9f : 0.45f));
-        g.drawLine (info.connStart.x, info.connStart.y,
-                    info.connEnd.x - std::cos (angle) * 3.0f,
-                    info.connEnd.y - std::sin (angle) * 3.0f,
-                    info.isSerial ? 2.0f : 1.5f);
-        drawArrowHead (g, info.connEnd, angle, 5.8f, 3.3f, wireCol);
+        // Short lead wire from the rear of the magnetic head to its label/level tag
+        const auto headRear = info.headTapePt + info.headNormal * 13.5f;
+        const auto tagAnchor = info.box.getConstrainedPoint (headRear);
+        g.setColour ((info.audible ? juce::Colour (kRdAccentGreen) : juce::Colour (kRdWireDim)).withAlpha (0.65f));
+        g.drawLine (headRear.x, headRear.y, tagAnchor.x, tagAnchor.y, 1.3f);
 
-        const auto midPt = info.connStart + (info.connEnd - info.connStart) * 0.52f;
-        drawTimePillOnConnector (g, midPt, formatMsShort (info.delayMs), info.audible);
+        // Physical magnetic playback head (pulses when playing)
+        drawMagneticTapeHead (g, info.headTapePt, info.headNormal, info.pulse, false,
+                              info.audible, (hoveredTap == tapIdx || activeTap == tapIdx));
     }
 
-    // 4. Tap cards on top of wires
+    // Feedback return label on the left return tape arc (from last head back into REC)
+    if (activeCount > 0)
+    {
+        const float lastAng = layout[static_cast<size_t> (loop.order[static_cast<size_t> (activeCount - 1)])].headAngle;
+        const float returnMidAng = 0.5f * (lastAng + (loop.recAngle + twoPi));
+        const juce::Point<float> fbTapePt (cx + std::cos (returnMidAng) * rx, cy + std::sin (returnMidAng) * ry);
+        drawTimePillOnConnector (g, fbTapePt, "FB " + juce::String (juce::roundToInt (feedbackPct)) + "%", feedbackPct > 0.5f);
+    }
+
+    // 6. Head label/level tags (pulse in sync with their magnetic heads)
     for (int i = 0; i < activeCount; ++i)
     {
         const auto& info = layout[static_cast<size_t> (i)];
@@ -882,8 +1151,9 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
         const auto plug = proc.getSlot (i).getPluginName();
         const auto title = custom.isNotEmpty() ? custom : (plug.isNotEmpty() ? plug : ("Tap " + juce::String (i + 1).paddedLeft ('0', 2)));
 
-        drawTapBlockCard (g, info.box, i, title, info.gainLinear, info.isSerial,
-                          info.audible, info.muted, info.soloed, info.hasPlugin,
+        drawTapBlockCard (g, info.box, i, title, info.gainLinear,
+                          info.cpuPercent, info.ramBytes, info.pulse, false,
+                          info.isSerial, info.audible, info.muted, info.soloed, info.hasPlugin,
                           (hoveredTap == i || activeTap == i));
     }
 }
@@ -935,7 +1205,7 @@ void RoutingDiagram::mouseDrag (const juce::MouseEvent& e)
 
     if (! dragThresholdMet)
     {
-        if (e.position.getDistanceSquaredFrom (mouseDownPos) < 16.0f) // 4px threshold
+        if (e.position.getDistanceSquaredFrom (mouseDownPos) < 16.0f)
             return;
 
         dragThresholdMet = true;
@@ -961,7 +1231,6 @@ void RoutingDiagram::mouseUp (const juce::MouseEvent& e)
     activeTap = -1;
     dragThresholdMet = false;
 
-    // Single click (no drag, single click count) on Taps 2..16 toggles Parallel <-> Serial
     if (! wasDragged && e.getNumberOfClicks() == 1 && releasedTap > 0 && releasedTap < proc.getActiveTapCount())
     {
         if (hitTestTapNode (e.position) == releasedTap)

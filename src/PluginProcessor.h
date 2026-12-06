@@ -77,6 +77,8 @@ public:
     double getPreparedSampleRate() const noexcept { return preparedSampleRate.load (std::memory_order_acquire); }
     int getPreparedBlockSize() const noexcept { return preparedBlockSize.load (std::memory_order_acquire); }
     float getTapEffectiveDelayMs (int index) const noexcept;
+    float getTapCpuPercent (int index) const noexcept;
+    size_t getTapMemoryBytes (int index) const noexcept;
 
 private:
     struct RawGlobalParams
@@ -153,6 +155,9 @@ private:
     std::atomic<double> preparedSampleRate { 44100.0 };
     std::atomic<int> preparedBlockSize { 512 };
     std::atomic<bool> stackVerticalPref { true };
+
+    std::array<std::atomic<float>, kNumTaps> tapCpuPct {};
+    std::array<float, kNumTaps> tapCpuSmoothed {};
 
     mutable juce::CriticalSection tapNamesLock;
     std::array<juce::String, kMaxTaps> customTapNames;

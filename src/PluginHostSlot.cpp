@@ -1,5 +1,36 @@
 #include "PluginHostSlot.h"
 
+#if JUCE_MAC || JUCE_IOS
+ #include <mach/mach.h>
+#elif JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX 1
+ #endif
+ #include <windows.h>
+ #include <psapi.h>
+#endif
+
+namespace
+{
+size_t queryProcessMemoryBytes() noexcept
+{
+#if JUCE_MAC || JUCE_IOS
+    task_vm_info_data_t vmInfo {};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info (mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t> (&vmInfo), &count) == KERN_SUCCESS)
+        return static_cast<size_t> (vmInfo.phys_footprint);
+    return 0;
+#elif JUCE_WINDOWS
+    PROCESS_MEMORY_COUNTERS_EX pmc {};
+    if (K32GetProcessMemoryInfo (GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*> (&pmc), sizeof (pmc)))
+        return static_cast<size_t> (pmc.PrivateUsage);
+    return 0;
+#else
+    return 0;
+#endif
+}
+} // namespace
+
 DeletionPool::~DeletionPool()
 {
     flushAll();
@@ -94,6 +125,7 @@ bool HostedSlot::loadPlugin (const juce::PluginDescription& desc,
 
     const double sr = sampleRate > 0.0 ? sampleRate : 44100.0;
     const int bs = juce::jmax (64, blockSize);
+    const size_t memBefore = queryProcessMemoryBytes();
 
     juce::String err;
     auto newInst = fm.createPluginInstance (desc, sr, bs, err);
@@ -129,6 +161,13 @@ bool HostedSlot::loadPlugin (const juce::PluginDescription& desc,
     newHandle->scratchBuffer.setSize (neededChannels, safeBlockSize, false, true, false);
     newHandle->plugin = std::move (newInst);
 
+    const size_t memAfter = queryProcessMemoryBytes();
+    const size_t rssDelta = (memAfter > memBefore) ? (memAfter - memBefore) : 0;
+    const size_t minSlotBytes = static_cast<size_t> (neededChannels * safeBlockSize) * sizeof (float)
+                              + (initialState != nullptr ? initialState->getSize() : 0)
+                              + sizeof (LoadedPluginHandle);
+    estimatedRamBytes.store (juce::jmax (minSlotBytes, rssDelta), std::memory_order_release);
+
     latencySamples.store (juce::jmax (0, newHandle->plugin->getLatencySamples()), std::memory_order_release);
     currentSampleRate = sr;
     currentBlockSize = bs;
@@ -157,6 +196,7 @@ bool HostedSlot::loadPlugin (const juce::PluginDescription& desc,
 void HostedSlot::unload (DeletionPool* deletionPool)
 {
     latencySamples.store (0, std::memory_order_release);
+    estimatedRamBytes.store (0, std::memory_order_release);
     {
         const juce::ScopedLock sl (metaLock);
         description.reset();
@@ -190,6 +230,9 @@ void HostedSlot::prepare (double sampleRate, int blockSize)
             current->plugin->setRateAndBufferSizeDetails (currentSampleRate, currentBlockSize);
             current->plugin->prepareToPlay (currentSampleRate, currentBlockSize);
             latencySamples.store (juce::jmax (0, current->plugin->getLatencySamples()), std::memory_order_release);
+            const size_t minSlotBytes = static_cast<size_t> (neededChannels * safeBlockSize) * sizeof (float) + sizeof (LoadedPluginHandle);
+            if (estimatedRamBytes.load (std::memory_order_relaxed) < minSlotBytes)
+                estimatedRamBytes.store (minSlotBytes, std::memory_order_release);
         }
     }
 }

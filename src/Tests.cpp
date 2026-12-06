@@ -256,7 +256,7 @@ void collectLabelsAndCheckControlsRecursive (juce::Component& comp,
                 buttonTexts.add (bTxt);
                 if (bTxt.isNotEmpty())
                 {
-                    const bool hasLed = static_cast<bool> (tb->getProperties()["bossHasLed"]);
+                    const bool hasLed = static_cast<bool> (tb->getProperties()["chickletHasLed"]);
                     const int availH = juce::jmax (8, tb->getHeight() - (hasLed ? 4 : 0));
                     const float btnFontH = juce::jmin (11.5f, static_cast<float> (availH) * 0.58f);
                     const int innerW = juce::jmax (1, tb->getWidth() - 6);
@@ -366,15 +366,17 @@ void testEditorDynamicShrinkLinearSlidersAndLabels()
             if (s->getTooltip().containsIgnoreCase ("mix"))
                 mixSliderComp = s;
         }
-        else if (auto* l = dynamic_cast<juce::Label*> (c))
-        {
-            if (l->getText().containsChar ('-') && l->getText().containsChar (':'))
-                buildTimeLbl = l;
-        }
         else if (auto* tt = dynamic_cast<juce::TooltipClient*> (c))
         {
             if (tt->getTooltip().startsWith ("LIM:"))
                 limLedComp = c;
+            else if (tt->getTooltip() == "routing")
+            {
+                for (int k = 0; k < c->getNumChildComponents(); ++k)
+                    if (auto* l = dynamic_cast<juce::Label*> (c->getChildComponent (k)))
+                        if (l->getText().containsChar ('-') && l->getText().containsChar (':'))
+                            buildTimeLbl = l;
+            }
         }
     }
     EXPECT_TRUE (serialBtnComp != nullptr && killDryComp != nullptr && mixSliderComp != nullptr);
@@ -461,8 +463,8 @@ void testEditorDynamicShrinkLinearSlidersAndLabels()
     edCols16.setSize (1600, 720);
     verifyTopBarNoOverlap (edCols16, 96);
 
-    // 5. Verify 80s BOSS hardware styling primitives:
-    //    - Toggle chicklet buttons carry "bossHasLed" property and matte dark cap (not full green flood)
+    // 5. Verify 80s hardware styling primitives:
+    //    - Toggle chicklet buttons carry "chickletHasLed" property and matte dark cap (not full green flood)
     //    - Slider readout boxes use recessed dark VFD screen background (#0a0e0c) and green phosphor text (#74c69d)
     //    - Full editor + VFD timeline offscreen snapshots render cleanly in both Row and Column modes
     bool foundLedChicklet = false;
@@ -474,7 +476,7 @@ void testEditorDynamicShrinkLinearSlidersAndLabels()
         {
             if (b->getButtonText() == "Trails")
             {
-                foundLedChicklet = static_cast<bool> (b->getProperties()["bossHasLed"]);
+                foundLedChicklet = static_cast<bool> (b->getProperties()["chickletHasLed"]);
                 EXPECT_TRUE (b->findColour (juce::TextButton::buttonOnColourId) == b->findColour (juce::TextButton::buttonColourId));
             }
         }
@@ -621,7 +623,7 @@ void testRoutingViewToggleSchematicCircularAndInteraction()
     const int shrunkEditorH = ed.getHeight();
     EXPECT_TRUE (shrunkEditorH <= 380);
 
-    // Locate MD-1 brand badge and layout mode toggle button
+    // Locate unified brand+build badge (tooltip == "routing") and layout mode toggle button
     juce::Component* brandComp = nullptr;
     juce::Button* modeBtn = nullptr;
     RoutingDiagram* routingComp = nullptr;
@@ -631,7 +633,7 @@ void testRoutingViewToggleSchematicCircularAndInteraction()
         if (auto* r = dynamic_cast<RoutingDiagram*> (c))
             routingComp = r;
         else if (auto* tt = dynamic_cast<juce::TooltipClient*> (c))
-            if (tt->getTooltip().containsIgnoreCase ("MD-1"))
+            if (tt->getTooltip() == "routing")
                 brandComp = c;
 
         if (auto* b = dynamic_cast<juce::Button*> (c))
@@ -647,14 +649,58 @@ void testRoutingViewToggleSchematicCircularAndInteraction()
     const auto mods = juce::ModifierKeys::leftButtonModifier;
     const auto now = juce::Time::getCurrentTime();
 
-    // 1. Clicking MD-1 opens Routing View and expands window height so diagram has room
+    // 1. Brand+build unit must NOT visually change or underline when clicked
+    const auto badgeImgClosed = brandComp->createComponentSnapshot (brandComp->getLocalBounds());
     const auto badgePt = brandComp->getLocalBounds().getCentre().toFloat();
     brandComp->mouseDown (juce::MouseEvent (src, badgePt, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, brandComp, brandComp, now, badgePt, now, 1, false));
     brandComp->mouseUp   (juce::MouseEvent (src, badgePt, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, brandComp, brandComp, now, badgePt, now, 1, false));
+    const auto badgeImgOpen = brandComp->createComponentSnapshot (brandComp->getLocalBounds());
+
+    EXPECT_TRUE (badgeImgClosed.getWidth() == badgeImgOpen.getWidth() && badgeImgClosed.getHeight() == badgeImgOpen.getHeight());
+    bool anyBadgePixelDiff = false;
+    for (int py = 0; py < badgeImgClosed.getHeight() && ! anyBadgePixelDiff; ++py)
+        for (int px = 0; px < badgeImgClosed.getWidth(); ++px)
+            if (badgeImgClosed.getPixelAt (px, py) != badgeImgOpen.getPixelAt (px, py))
+                anyBadgePixelDiff = true;
+    EXPECT_TRUE (! anyBadgePixelDiff);
 
     EXPECT_TRUE (ed.isRoutingViewVisible());
     EXPECT_TRUE (routingComp->isVisible());
     EXPECT_TRUE (ed.getHeight() >= 480);
+
+    // 1b. Verify 8-tap parallel schematic is horizontally centered (not hugging the far left) and per-tap CPU/RAM/pulse work
+    proc.setAllTapsSerialBlend (0.0f);
+    proc.setActiveTapCount (8);
+    ed.resized();
+    routingComp->setCircularMode (false);
+    const auto parallelBox0 = routingComp->getTapNodeBounds (0);
+    const float diagCentreX = routingComp->getLocalBounds().toFloat().getCentreX();
+    EXPECT_TRUE (std::abs (parallelBox0.getCentreX() - diagCentreX) < 120.0f);
+    EXPECT_TRUE (proc.getTapMemoryBytes (0) > 1024u);
+
+    proc.prepareToPlay (48000.0, 256);
+    if (auto* tParam = proc.getAPVTS().getParameter ("timeMs"))
+        tParam->setValueNotifyingHost (tParam->convertTo0to1 (4.0f));
+    juce::MidiBuffer dummyMidi;
+    for (int blk = 0; blk < 4; ++blk)
+    {
+        juce::AudioBuffer<float> burst (2, 256);
+        for (int s = 0; s < 256; ++s)
+        {
+            const float v = 0.6f * std::sin (0.2f * static_cast<float> (s));
+            burst.setSample (0, s, v);
+            burst.setSample (1, s, v);
+        }
+        proc.processBlock (burst, dummyMidi);
+    }
+    EXPECT_TRUE (proc.getTapCpuPercent (0) >= 0.0f);
+    EXPECT_TRUE (proc.getTap (0).consumeOutputPeak() > 0.01f);
+
+    proc.setTapSerialBlendParam (1, 1.0f);
+    proc.setActiveTapCount (2);
+    if (auto* tParam = proc.getAPVTS().getParameter ("timeMs"))
+        tParam->setValueNotifyingHost (tParam->convertTo0to1 (500.0f));
+    ed.resized();
 
     // 2. While in Routing View, clicking LayoutModeButton toggles Schematic <-> Circular without altering stackVertical
     const bool prevStackVert = proc.getStackVerticalPref();
@@ -761,7 +807,7 @@ int main (int argc, char** argv)
         MegaDelayEditor edRow (pRow);
         auto imgRow = edRow.createComponentSnapshot (edRow.getLocalBounds(), true, 2.0f);
         juce::PNGImageFormat png;
-        const auto rowFile = outDir.getChildFile ("boss_rows.png");
+        const auto rowFile = outDir.getChildFile ("editor_rows.png");
         rowFile.deleteFile();
         if (auto s = rowFile.createOutputStream())
             png.writeImageToStream (imgRow, *s);
@@ -770,10 +816,45 @@ int main (int argc, char** argv)
         pRow.setActiveTapCount (4);
         MegaDelayEditor edCol (pRow);
         auto imgCol = edCol.createComponentSnapshot (edCol.getLocalBounds(), true, 2.0f);
-        const auto colFile = outDir.getChildFile ("boss_cols.png");
+        const auto colFile = outDir.getChildFile ("editor_cols.png");
         colFile.deleteFile();
         if (auto s = colFile.createOutputStream())
             png.writeImageToStream (imgCol, *s);
+
+        // 8-tap all-parallel schematic snapshot (with live audio pulse on Tap 1)
+        MegaDelayProcessor pPar8;
+        pPar8.prepareToPlay (48000.0, 256);
+        {
+            juce::MidiBuffer m;
+            for (int b = 0; b < 32; ++b)
+            {
+                juce::AudioBuffer<float> sig (2, 256);
+                if (b == 0)
+                {
+                    for (int s = 0; s < 256; ++s)
+                    {
+                        const float v = 0.8f * std::sin (0.15f * static_cast<float> (s));
+                        sig.setSample (0, s, v);
+                        sig.setSample (1, s, v);
+                    }
+                }
+                else
+                {
+                    sig.clear();
+                }
+                pPar8.processBlock (sig, m);
+            }
+        }
+        MegaDelayEditor edPar8 (pPar8);
+        edPar8.toggleRoutingView();
+        for (int i = 0; i < edPar8.getNumChildComponents(); ++i)
+            if (auto* rd = dynamic_cast<RoutingDiagram*> (edPar8.getChildComponent (i)))
+                rd->advancePlayhead (1.0f / 30.0f);
+        auto imgPar8 = edPar8.createComponentSnapshot (edPar8.getLocalBounds(), true, 2.0f);
+        const auto par8File = outDir.getChildFile ("routing_parallel_8.png");
+        par8File.deleteFile();
+        if (auto s = par8File.createOutputStream())
+            png.writeImageToStream (imgPar8, *s);
 
         setBoolParam (pRow, "tap3mute", false);
         setBoolParam (pRow, "tap4solo", false);
@@ -795,6 +876,16 @@ int main (int argc, char** argv)
             if (auto* b = dynamic_cast<juce::Button*> (edRoute.getChildComponent (i)))
                 if (dynamic_cast<juce::TextButton*> (b) == nullptr && b->onClick)
                     b->onClick();
+
+        for (int i = 0; i < edPar8.getNumChildComponents(); ++i)
+            if (auto* b = dynamic_cast<juce::Button*> (edPar8.getChildComponent (i)))
+                if (dynamic_cast<juce::TextButton*> (b) == nullptr && b->onClick)
+                    b->onClick();
+        auto imgCirc8 = edPar8.createComponentSnapshot (edPar8.getLocalBounds(), true, 2.0f);
+        const auto circ8File = outDir.getChildFile ("routing_circular_8.png");
+        circ8File.deleteFile();
+        if (auto s = circ8File.createOutputStream())
+            png.writeImageToStream (imgCirc8, *s);
 
         auto imgCirc = edRoute.createComponentSnapshot (edRoute.getLocalBounds(), true, 2.0f);
         const auto circFile = outDir.getChildFile ("routing_circular.png");

@@ -61,6 +61,7 @@ public:
     juce::AudioProcessorEditor* createEditor();
     bool hasInstance() const noexcept { return handle.load (std::memory_order_acquire) != nullptr; }
     int getLatencySamples() const noexcept { return latencySamples.load (std::memory_order_acquire); }
+    size_t getEstimatedRamBytes() const noexcept { return estimatedRamBytes.load (std::memory_order_relaxed); }
     juce::String getPluginName() const;
     std::optional<juce::PluginDescription> getDescription() const;
 
@@ -73,6 +74,7 @@ private:
     std::atomic<LoadedPluginHandle*> handle { nullptr };
     std::atomic<int> activeReaders { 0 };
     std::atomic<int> latencySamples { 0 };
+    std::atomic<size_t> estimatedRamBytes { 0 };
 
     double currentSampleRate = 44100.0;
     int currentBlockSize = 512;
