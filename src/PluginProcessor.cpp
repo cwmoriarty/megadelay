@@ -325,6 +325,17 @@ MegaDelayProcessor::MegaDelayProcessor()
     propOpts.storageFormat = juce::PropertiesFile::storeAsXML;
     scannerProps = std::make_unique<juce::PropertiesFile> (propOpts);
 
+    if (scannerProps != nullptr)
+    {
+        const auto savedDisabled = scannerProps->getValue ("disabledPluginIds");
+        if (savedDisabled.isNotEmpty())
+        {
+            disabledPluginIds.addTokens (savedDisabled, "|", "");
+            disabledPluginIds.trim();
+            disabledPluginIds.removeEmptyStrings();
+        }
+    }
+
     appDataDir = propOpts.getDefaultFile().getParentDirectory();
     appDataDir.createDirectory();
     knownPluginsXmlFile = appDataDir.getChildFile ("KnownPlugins.xml");
@@ -366,6 +377,87 @@ void MegaDelayProcessor::saveKnownPluginsCache() const
 
     if (auto xml = knownPlugins.createXml())
         xml->writeTo (knownPluginsXmlFile);
+}
+
+bool MegaDelayProcessor::isPluginEnabledForLoad (const juce::PluginDescription& desc) const
+{
+    const juce::ScopedLock sl (disabledPluginsLock);
+    return ! disabledPluginIds.contains (desc.createIdentifierString());
+}
+
+void MegaDelayProcessor::setPluginEnabledForLoad (const juce::PluginDescription& desc, bool enabled)
+{
+    const auto id = desc.createIdentifierString();
+    if (id.isEmpty())
+        return;
+
+    juce::String serialized;
+    {
+        const juce::ScopedLock sl (disabledPluginsLock);
+        if (enabled)
+            disabledPluginIds.removeString (id);
+        else if (! disabledPluginIds.contains (id))
+            disabledPluginIds.add (id);
+
+        serialized = disabledPluginIds.joinIntoString ("|");
+    }
+
+    if (scannerProps != nullptr)
+    {
+        scannerProps->setValue ("disabledPluginIds", serialized);
+        scannerProps->saveIfNeeded();
+    }
+}
+
+bool MegaDelayProcessor::pluginMatchesFilter (const juce::PluginDescription& desc, const juce::String& filterText)
+{
+    const auto trimmed = filterText.trim();
+    if (trimmed.isEmpty())
+        return true;
+
+    const auto haystack = (desc.name + " " + desc.manufacturerName + " " + desc.category + " " + desc.pluginFormatName).toLowerCase();
+    juce::StringArray tokens;
+    tokens.addTokens (trimmed.toLowerCase(), " \t", "");
+    tokens.removeEmptyStrings();
+
+    for (const auto& tok : tokens)
+    {
+        if (! haystack.contains (tok))
+            return false;
+    }
+    return true;
+}
+
+juce::Array<juce::PluginDescription> MegaDelayProcessor::getFilteredKnownPlugins (const juce::String& filterText,
+                                                                                  bool onlyEnabled) const
+{
+    auto allTypes = knownPlugins.getTypes();
+    juce::Array<juce::PluginDescription> out;
+    out.ensureStorageAllocated (allTypes.size());
+
+    for (const auto& desc : allTypes)
+    {
+        if (desc.name.containsIgnoreCase ("MegaDelay"))
+            continue;
+        if (onlyEnabled && ! isPluginEnabledForLoad (desc))
+            continue;
+        if (! pluginMatchesFilter (desc, filterText))
+            continue;
+        out.add (desc);
+    }
+
+    std::sort (out.begin(), out.end(), [] (const juce::PluginDescription& a, const juce::PluginDescription& b)
+    {
+        const int cmp = a.name.compareIgnoreCase (b.name);
+        if (cmp != 0)
+            return cmp < 0;
+        const int mCmp = a.manufacturerName.compareIgnoreCase (b.manufacturerName);
+        if (mCmp != 0)
+            return mCmp < 0;
+        return a.pluginFormatName.compareIgnoreCase (b.pluginFormatName) < 0;
+    });
+
+    return out;
 }
 
 bool MegaDelayProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -1111,11 +1203,10 @@ bool MegaDelayProcessor::hasActiveTapBucketBEffects (int tapIndex) const noexcep
     const bool rev   = rp.reverse != nullptr && rp.reverse->load (std::memory_order_relaxed) > 0.5f;
     const int pitch  = rp.pitch != nullptr ? juce::roundToInt (rp.pitch->load (std::memory_order_relaxed)) : 3;
     const int flt    = rp.fltMode != nullptr ? juce::roundToInt (rp.fltMode->load (std::memory_order_relaxed)) : 0;
-    const float res  = rp.res != nullptr ? rp.res->load (std::memory_order_relaxed) : 0.0f;
     const float disp = rp.disp != nullptr ? rp.disp->load (std::memory_order_relaxed) : 0.0f;
     const float atk  = rp.attack != nullptr ? rp.attack->load (std::memory_order_relaxed) : 0.0f;
 
-    return rev || (pitch != 3) || (flt != 0) || (res > 0.01f) || (disp > 0.01f) || (atk > 0.01f);
+    return rev || (pitch != 3) || (flt != 0) || (disp > 0.01f) || (atk > 0.01f);
 }
 
 juce::String MegaDelayProcessor::getTapCustomName (int tapIndex) const

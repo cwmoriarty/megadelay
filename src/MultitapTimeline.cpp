@@ -470,13 +470,92 @@ void MultitapTimeline::paint (juce::Graphics& g)
         }
     }
 
-    // Segmented VFD bar-graph stems, pan crossbars, square VFD block handles, and plugin indicators
-    g.setFont (juce::FontOptions ("Google Sans", 10.0f, juce::Font::bold));
+    // Segmented VFD bar-graph stems, voicing ramps, pan crossbars, square VFD block handles, and plugin indicators
     for (int i = 0; i < active; ++i)
     {
         const auto pos = getTapHandlePosition (i);
         const bool audible = isTapAudible (i, anySolo);
         const auto stemCol = audible ? juce::Colour (kTlAccentGreen) : juce::Colour (kTlTextMuted);
+
+        const auto& apvts = proc.getAPVTS();
+        float atkAmt = 0.0f;
+        if (const auto* atkRaw = apvts.getRawParameterValue (tapId (i, "attack")))
+            atkAmt = juce::jlimit (0.0f, 1.0f, atkRaw->load (std::memory_order_relaxed));
+
+        float dispAmt = 0.0f;
+        if (const auto* dispRaw = apvts.getRawParameterValue (tapId (i, "disp")))
+            dispAmt = juce::jlimit (0.0f, 1.0f, dispRaw->load (std::memory_order_relaxed));
+
+        bool revOn = false;
+        if (const auto* revRaw = apvts.getRawParameterValue (tapId (i, "reverse")))
+            revOn = revRaw->load (std::memory_order_relaxed) > 0.5f;
+
+        int pitchSemi = 0;
+        if (const auto* pitchRaw = apvts.getRawParameterValue (tapId (i, "pitch")))
+        {
+            const int pIdx = juce::jlimit (0, kNumPitchChoices - 1, juce::roundToInt (pitchRaw->load (std::memory_order_relaxed)));
+            pitchSemi = kPitchSemitoneTable[static_cast<size_t> (pIdx)];
+        }
+
+        const float stemTopY = juce::jmin (plot.getBottom() - 2.0f, pos.y + 7.5f);
+        const float baseBotY = plot.getBottom() - 1.0f;
+
+        // Playhead Attack swell: leading concave fade-in ramp before the tap stem
+        if (atkAmt > 0.01f && baseBotY > stemTopY + 2.0f)
+        {
+            const float rampW = 7.0f + atkAmt * 26.0f;
+            const float x0 = juce::jmax (plot.getX(), pos.x - rampW);
+            const float x1 = pos.x - 1.5f;
+            if (x1 > x0 + 1.5f)
+            {
+                juce::Path atkFill;
+                atkFill.startNewSubPath (x0, baseBotY);
+                atkFill.quadraticTo (x0 + (x1 - x0) * 0.58f, baseBotY - (baseBotY - stemTopY) * 0.18f, x1, stemTopY);
+                atkFill.lineTo (x1, baseBotY);
+                atkFill.closeSubPath();
+                g.setColour (stemCol.withAlpha (audible ? 0.22f : 0.09f));
+                g.fillPath (atkFill);
+
+                juce::Path atkEdge;
+                atkEdge.startNewSubPath (x0, baseBotY);
+                atkEdge.quadraticTo (x0 + (x1 - x0) * 0.58f, baseBotY - (baseBotY - stemTopY) * 0.18f, x1, stemTopY);
+                g.setColour (stemCol.withAlpha (audible ? 0.78f : 0.32f));
+                g.strokePath (atkEdge, juce::PathStrokeType (1.35f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            }
+        }
+
+        // Playhead Dispersion: trailing all-pass smear ramp with diffused echo ticks after the tap stem
+        if (dispAmt > 0.01f && baseBotY > stemTopY + 2.0f)
+        {
+            const float rampW = 7.0f + dispAmt * 28.0f;
+            const float x0 = pos.x + 1.5f;
+            const float x1 = juce::jmin (plot.getRight(), pos.x + rampW);
+            if (x1 > x0 + 1.5f)
+            {
+                juce::Path dispFill;
+                dispFill.startNewSubPath (x0, stemTopY);
+                dispFill.quadraticTo (x0 + (x1 - x0) * 0.42f, stemTopY + (baseBotY - stemTopY) * 0.58f, x1, baseBotY);
+                dispFill.lineTo (x0, baseBotY);
+                dispFill.closeSubPath();
+                g.setColour (stemCol.withAlpha (audible ? 0.17f : 0.07f));
+                g.fillPath (dispFill);
+
+                for (int r = 1; r <= 3; ++r)
+                {
+                    const float frac = static_cast<float> (r) * 0.25f;
+                    const float rx = x0 + (x1 - x0) * frac;
+                    const float ry = stemTopY + (baseBotY - stemTopY) * std::sqrt (frac);
+                    g.setColour (stemCol.withAlpha ((audible ? 0.42f : 0.18f) * (1.0f - frac * 0.55f)));
+                    g.drawVerticalLine (juce::roundToInt (rx), ry, baseBotY);
+                }
+
+                juce::Path dispEdge;
+                dispEdge.startNewSubPath (x0, stemTopY);
+                dispEdge.quadraticTo (x0 + (x1 - x0) * 0.42f, stemTopY + (baseBotY - stemTopY) * 0.58f, x1, baseBotY);
+                g.setColour (stemCol.withAlpha (audible ? 0.65f : 0.28f));
+                g.strokePath (dispEdge, juce::PathStrokeType (1.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            }
+        }
 
         // Segmented VFD vertical column
         g.setColour (stemCol.withAlpha (audible ? 0.85f : 0.4f));
@@ -532,7 +611,7 @@ void MultitapTimeline::paint (juce::Graphics& g)
             g.fillRect (vuWell.getX() + 1.0f, juce::jmax (innerTop, sy), vuWell.getWidth() - 2.0f, segH);
         }
 
-        // Squared VFD block marker ("01".."16" / "1".."16")
+        // Squared VFD block marker ("01".."16")
         const juce::Rectangle<float> cap (pos.x - 9.0f, pos.y - 7.5f, 18.0f, 15.0f);
         if (audible)
         {
@@ -549,13 +628,38 @@ void MultitapTimeline::paint (juce::Graphics& g)
             g.drawRoundedRectangle (cap.reduced (0.5f), 1.5f, 1.0f);
         }
 
+        g.setFont (juce::FontOptions ("Google Sans", 10.0f, juce::Font::bold));
         g.setColour (audible ? juce::Colour (kTlAccentInk) : juce::Colour (kTlTextSecond));
         g.drawText (juce::String (i + 1).paddedLeft ('0', 2), cap, juce::Justification::centred, false);
 
-        if (proc.getSlot (i).hasInstance())
+        // Reverse playhead indicator chevron ("◀") next to cap
+        if (revOn)
+        {
+            juce::Path revTri;
+            const float rx = cap.getX() - 2.2f;
+            revTri.addTriangle ({ rx - 4.4f, pos.y }, { rx, pos.y - 3.0f }, { rx, pos.y + 3.0f });
+            g.setColour (audible ? juce::Colour (0xffe5a93c) : juce::Colour (kTlTextMuted));
+            g.fillPath (revTri);
+        }
+
+        const bool hasPlug = proc.getSlot (i).hasInstance();
+        if (hasPlug)
         {
             g.setColour (juce::Colour (kTlTextPrimary));
             g.fillRect (pos.x - 3.5f, pos.y - 11.5f, 7.0f, 2.5f);
+        }
+
+        // Semitone pitch shift tag above cap ("+12", "+7", "-12", etc.)
+        if (pitchSemi != 0)
+        {
+            const juce::String pStr = (pitchSemi > 0 ? "+" : "") + juce::String (pitchSemi);
+            const float tagTop = hasPlug ? (pos.y - 22.5f) : (pos.y - 19.0f);
+            g.setFont (juce::FontOptions ("Google Sans", 8.5f, juce::Font::bold));
+            g.setColour (audible ? juce::Colour (kTlAccentGreen) : juce::Colour (kTlTextMuted));
+            g.drawText (pStr,
+                        juce::Rectangle<float> (pos.x - 13.0f, juce::jmax (glass.getY() + 1.0f, tagTop), 26.0f, 10.5f),
+                        juce::Justification::centred,
+                        false);
         }
     }
 

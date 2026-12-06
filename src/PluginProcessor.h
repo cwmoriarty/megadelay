@@ -47,6 +47,12 @@ public:
     juce::File getDeadMansPedalFile() const { return appDataDir.getChildFile ("DeadMansPedal.txt"); }
     void saveKnownPluginsCache() const;
 
+    bool isPluginEnabledForLoad (const juce::PluginDescription& desc) const;
+    void setPluginEnabledForLoad (const juce::PluginDescription& desc, bool enabled);
+    static bool pluginMatchesFilter (const juce::PluginDescription& desc, const juce::String& filterText);
+    juce::Array<juce::PluginDescription> getFilteredKnownPlugins (const juce::String& filterText = {},
+                                                                  bool onlyEnabled = true) const;
+
     Layer3TapStrip& getTap (int index) noexcept { return taps[static_cast<size_t> (index)]; }
     const Layer3TapStrip& getTap (int index) const noexcept { return taps[static_cast<size_t> (index)]; }
     HostedSlot& getSlot (int index) noexcept { return taps[static_cast<size_t> (index)].getSlot(); }
@@ -212,6 +218,9 @@ private:
 
     mutable juce::CriticalSection tapNamesLock;
     std::array<juce::String, kMaxTaps> customTapNames;
+
+    mutable juce::CriticalSection disabledPluginsLock;
+    juce::StringArray disabledPluginIds;
 
     JUCE_DECLARE_WEAK_REFERENCEABLE (MegaDelayProcessor)
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MegaDelayProcessor)

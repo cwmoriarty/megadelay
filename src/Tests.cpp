@@ -269,23 +269,27 @@ void collectLabelsAndCheckControlsRecursive (juce::Component& comp,
 
         if (auto* s = dynamic_cast<juce::Slider*> (c))
         {
-            if (expectHorizontalSliders)
+            const auto sTip = s->getTooltip();
+            const bool isStripRotary = (sTip == "Low-pass filter cutoff"
+                                     || sTip == "High-pass filter cutoff"
+                                     || sTip == "Tap filter resonance"
+                                     || sTip == "Stereo pan position");
+            if (isStripRotary)
+            {
+                EXPECT_TRUE (s->isRotary());
+                EXPECT_TRUE (s->getWidth() >= 48);
+            }
+            else if (expectHorizontalSliders)
             {
                 EXPECT_TRUE (! s->isRotary());
                 if (comp.getHeight() < 80)
                     EXPECT_TRUE (s->getSliderStyle() == juce::Slider::LinearHorizontal && s->getWidth() >= 68);
             }
-            else if (s->getTooltip() == "Tap output level")
+            else if (sTip == "Tap output level")
             {
                 EXPECT_TRUE (s->getSliderStyle() == juce::Slider::LinearVertical);
             }
-            else if (s->getTooltip() == "Low-pass filter cutoff"
-                     || s->getTooltip() == "High-pass filter cutoff"
-                     || s->getTooltip() == "Stereo pan position")
-            {
-                EXPECT_TRUE (s->isRotary());
-            }
-            EXPECT_TRUE (s->getTooltip().isNotEmpty());
+            EXPECT_TRUE (sTip.isNotEmpty());
         }
         else if (auto* cb = dynamic_cast<juce::ComboBox*> (c))
         {
@@ -317,7 +321,7 @@ void collectLabelsAndCheckControlsRecursive (juce::Component& comp,
             if (dynamic_cast<juce::Slider*> (c->getParentComponent()) == nullptr)
             {
                 labelTexts.add (txt);
-                if (txt == "LPF" || txt == "HPF" || txt == "PAN" || txt == "DB" || txt.endsWith (" MS"))
+                if (txt == "LPF" || txt == "HPF" || txt == "RES" || txt == "PAN" || txt == "DB" || txt.endsWith (" MS"))
                 {
                     const int innerW = lbl->getBorderSize().subtractedFrom (lbl->getLocalBounds()).getWidth();
                     const float glyphW = juce::GlyphArrangement::getStringWidth (lbl->getFont(), txt);
@@ -478,7 +482,7 @@ void testEditorDynamicShrinkLinearSlidersAndLabels()
                     auto* strip0 = cont->getChildComponent (0);
                     juce::Label* titleLbl = nullptr;
                     juce::TextButton* fxBtn = nullptr;
-                    bool foundZzzIcon = false;
+                    juce::TextButton* sleepBtnComp = nullptr;
                     bool foundRouteIcon = false;
 
                     for (int c = 0; c < strip0->getNumChildComponents(); ++c)
@@ -493,23 +497,28 @@ void testEditorDynamicShrinkLinearSlidersAndLabels()
                         {
                             if (tb->getButtonText() == "FX")
                                 fxBtn = tb;
-                            if (tb->getProperties()["chickletIcon"].toString() == "zzz")
-                                foundZzzIcon = tb->isVisible();
+                            if (tb->getProperties()["chickletIcon"].toString() == "sleep")
+                                sleepBtnComp = tb;
                             if (tb->getProperties()["chickletIcon"].toString().startsWith ("route_"))
                                 foundRouteIcon = tb->isVisible();
                         }
                     }
-                    EXPECT_TRUE (foundZzzIcon && foundRouteIcon && fxBtn != nullptr);
+                    EXPECT_TRUE (sleepBtnComp != nullptr && ! sleepBtnComp->isVisible() && foundRouteIcon && fxBtn != nullptr);
 
-                    // Toggle FX on Tap 0 -> reveals Load, BYP, GUI, DSP, and stacked CPU/RAM cell (while hiding delay time/Ø/M/S)
+                    // Toggle FX on Tap 0 -> title becomes "DLY", reveals Load, Sleep, BYP, GUI, VOX, and stacked CPU/RAM cell
                     if (fxBtn != nullptr && fxBtn->onClick)
                         fxBtn->onClick();
 
+                    EXPECT_TRUE (fxBtn != nullptr && fxBtn->getButtonText() == "DLY");
+                    EXPECT_TRUE (sleepBtnComp != nullptr && sleepBtnComp->isVisible());
+
                     juce::StringArray fxLabels, fxButtons;
                     collectLabelsAndCheckControlsRecursive (*strip0, true, fxLabels, fxButtons);
+                    EXPECT_TRUE (fxButtons.contains ("DLY"));
                     EXPECT_TRUE (fxButtons.contains ("Load"));
                     EXPECT_TRUE (fxButtons.contains ("BYP"));
                     EXPECT_TRUE (fxButtons.contains ("GUI"));
+                    EXPECT_TRUE (fxButtons.contains ("VOX"));
                     EXPECT_TRUE (! fxButtons.contains ("M"));
 
                     for (int c = 0; c < strip0->getNumChildComponents(); ++c)
@@ -1171,35 +1180,73 @@ void testVoiceDrawerAndPerTapFxUi()
     MegaDelayProcessor proc;
     MegaDelayEditor ed (proc);
 
-    // 1. Verify "FB Last" button is next to "Trails" and toggles to "FB All"
+    // 1. Verify "FB Tap:" label + "Last"/"All" button next to "Trails", and "Voice" right of tap count near Row/Col
     juce::TextButton* trailsComp = nullptr;
+    juce::Label* fbTapLblComp = nullptr;
     juce::TextButton* fbSrcComp = nullptr;
+    juce::TextButton* addTapComp = nullptr;
     juce::TextButton* voiceBtnComp = nullptr;
+    juce::Button* layoutBtnComp = nullptr;
+    juce::Component* brandComp = nullptr;
+    juce::Label* timeLblComp = nullptr;
     for (int i = 0; i < ed.getNumChildComponents(); ++i)
     {
-        if (auto* b = dynamic_cast<juce::TextButton*> (ed.getChildComponent (i)))
+        auto* child = ed.getChildComponent (i);
+        if (auto* b = dynamic_cast<juce::TextButton*> (child))
         {
             if (b->getButtonText() == "Trails")
                 trailsComp = b;
-            else if (b->getButtonText() == "FB Last" || b->getButtonText() == "FB All")
+            else if (b->getButtonText() == "Last" || b->getButtonText() == "All")
                 fbSrcComp = b;
+            else if (b->getButtonText() == "+")
+                addTapComp = b;
             else if (b->getButtonText() == "Voice")
                 voiceBtnComp = b;
         }
+        else if (auto* l = dynamic_cast<juce::Label*> (child))
+        {
+            if (l->getText() == "FB Tap:")
+                fbTapLblComp = l;
+            else if (l->getText() == "Time")
+                timeLblComp = l;
+        }
+        else if (auto* btn = dynamic_cast<juce::Button*> (child))
+        {
+            layoutBtnComp = btn;
+        }
+        else if (auto* tt = dynamic_cast<juce::TooltipClient*> (child))
+        {
+            if (tt->getTooltip() == "routing")
+                brandComp = child;
+        }
     }
-    EXPECT_TRUE (trailsComp != nullptr && fbSrcComp != nullptr && voiceBtnComp != nullptr);
-    if (trailsComp != nullptr && fbSrcComp != nullptr)
+    EXPECT_TRUE (trailsComp != nullptr && fbTapLblComp != nullptr && fbSrcComp != nullptr && voiceBtnComp != nullptr);
+    EXPECT_TRUE (addTapComp != nullptr && layoutBtnComp != nullptr && brandComp != nullptr && timeLblComp != nullptr);
+    if (brandComp != nullptr && timeLblComp != nullptr)
     {
-        EXPECT_TRUE (fbSrcComp->getX() > trailsComp->getRight());
-        EXPECT_TRUE (fbSrcComp->getX() - trailsComp->getRight() <= 10);
+        // Generous horizontal buffer between Mega Delay MD-1 badge and Time slider
+        EXPECT_TRUE (timeLblComp->getX() - brandComp->getRight() >= 18);
+    }
+    if (addTapComp != nullptr && voiceBtnComp != nullptr && layoutBtnComp != nullptr)
+    {
+        // Voice sits immediately right of tap count editor (+) and immediately left of Row/Col toggle
+        EXPECT_TRUE (voiceBtnComp->getX() > addTapComp->getRight());
+        EXPECT_TRUE (voiceBtnComp->getX() - addTapComp->getRight() <= 10);
+        EXPECT_TRUE (layoutBtnComp->getX() > voiceBtnComp->getRight());
+        EXPECT_TRUE (layoutBtnComp->getX() - voiceBtnComp->getRight() <= 10);
+    }
+    if (trailsComp != nullptr && fbTapLblComp != nullptr && fbSrcComp != nullptr)
+    {
+        EXPECT_TRUE (fbTapLblComp->getX() > trailsComp->getRight());
+        EXPECT_TRUE (fbSrcComp->getX() >= fbTapLblComp->getRight());
         EXPECT_TRUE (! proc.isFeedbackAllTaps());
         if (fbSrcComp->onClick)
             fbSrcComp->onClick();
         EXPECT_TRUE (proc.isFeedbackAllTaps());
-        EXPECT_TRUE (fbSrcComp->getButtonText() == "FB All");
+        EXPECT_TRUE (fbSrcComp->getButtonText() == "All");
     }
 
-    // 2. Open Voice drawer and expand Tap 0 FX sub-row in Row mode -> verify zero overlaps & all control invariants
+    // 2. Open Voice drawer and expand Tap 0 FX ("FX" -> "DLY") & VOX sub-row in Row mode -> verify invariants
     EXPECT_TRUE (! ed.isVoiceDrawerVisible());
     if (voiceBtnComp != nullptr && voiceBtnComp->onClick)
         voiceBtnComp->onClick();
@@ -1214,13 +1261,29 @@ void testVoiceDrawerAndPerTapFxUi()
                 if (cont->getNumChildComponents() > 0)
                 {
                     auto* strip0 = cont->getChildComponent (0);
+                    // Sleep button is hidden in Delay mode before clicking FX
+                    for (int c = 0; c < strip0->getNumChildComponents(); ++c)
+                        if (auto* b = dynamic_cast<juce::TextButton*> (strip0->getChildComponent (c)))
+                            if (b->getTooltip() == "Auto sleep tap")
+                                EXPECT_TRUE (! b->isVisible());
+
                     for (int c = 0; c < strip0->getNumChildComponents(); ++c)
                         if (auto* b = dynamic_cast<juce::TextButton*> (strip0->getChildComponent (c)))
                             if (b->getButtonText() == "FX" && b->onClick)
+                            {
                                 b->onClick();
+                                EXPECT_TRUE (b->getButtonText() == "DLY");
+                            }
+
+                    // Sleep button is now visible in FX mode
                     for (int c = 0; c < strip0->getNumChildComponents(); ++c)
                         if (auto* b = dynamic_cast<juce::TextButton*> (strip0->getChildComponent (c)))
-                            if (b->getButtonText() == "DSP" && b->onClick)
+                            if (b->getTooltip() == "Auto sleep tap")
+                                EXPECT_TRUE (b->isVisible());
+
+                    for (int c = 0; c < strip0->getNumChildComponents(); ++c)
+                        if (auto* b = dynamic_cast<juce::TextButton*> (strip0->getChildComponent (c)))
+                            if (b->getButtonText() == "VOX" && b->onClick)
                                 b->onClick();
                 }
             }
@@ -1238,6 +1301,8 @@ void testVoiceDrawerAndPerTapFxUi()
     EXPECT_TRUE (rowVoiceLabels.contains ("MACRO"));
     EXPECT_TRUE (rowVoiceLabels.contains ("PITCH"));
     EXPECT_TRUE (rowVoiceLabels.contains ("RES"));
+    EXPECT_TRUE (rowVoiceBtns.contains ("DLY"));
+    EXPECT_TRUE (rowVoiceBtns.contains ("VOX"));
     EXPECT_TRUE (rowVoiceBtns.contains ("Freeze"));
     EXPECT_TRUE (rowVoiceBtns.contains ("Rubber"));
     EXPECT_TRUE (rowVoiceBtns.contains ("REV"));
@@ -1287,7 +1352,7 @@ void testVoiceDrawerAndPerTapFxUi()
                                 b->onClick();
                     for (int c = 0; c < strip0->getNumChildComponents(); ++c)
                         if (auto* b = dynamic_cast<juce::TextButton*> (strip0->getChildComponent (c)))
-                            if (b->getButtonText() == "Voicing" && b->onClick)
+                            if (b->getButtonText() == "VOX" && b->onClick)
                                 b->onClick();
                 }
 
@@ -1296,7 +1361,89 @@ void testVoiceDrawerAndPerTapFxUi()
     juce::StringArray colVoiceLabels, colVoiceBtns;
     collectLabelsAndCheckControlsRecursive (edCol, false, colVoiceLabels, colVoiceBtns);
     EXPECT_TRUE (colVoiceBtns.contains ("FB Comp"));
+    EXPECT_TRUE (colVoiceBtns.contains ("DLY"));
+    EXPECT_TRUE (colVoiceBtns.contains ("VOX"));
     EXPECT_TRUE (colVoiceBtns.contains ("REV"));
+
+    // Verify double-clicking delay readout MS on TapStrip edits free delay time without opening Load menu,
+    // and verify plugin type-to-filter + enable/disable check toggles!
+    {
+        MegaDelayProcessor pEdit;
+        pEdit.prepareToPlay (48000.0, 128);
+        MegaDelayEditor edMs (pEdit);
+        bool loadMenuOpened = false;
+        edMs.onShowLoadMenuForTest = [&] (int) { loadMenuOpened = true; };
+
+        juce::Component* strip0 = nullptr;
+        juce::Label* msLabel = nullptr;
+        for (int i = 0; i < edMs.getNumChildComponents(); ++i)
+            if (auto* vp = dynamic_cast<juce::Viewport*> (edMs.getChildComponent (i)))
+                if (auto* cont = vp->getViewedComponent())
+                    if (cont->getNumChildComponents() > 0)
+                        strip0 = cont->getChildComponent (0);
+
+        EXPECT_TRUE (strip0 != nullptr);
+        if (strip0 != nullptr)
+        {
+            for (int c = 0; c < strip0->getNumChildComponents(); ++c)
+                if (auto* l = dynamic_cast<juce::Label*> (strip0->getChildComponent (c)))
+                    if (l->getText().endsWith (" MS"))
+                        msLabel = l;
+
+            EXPECT_TRUE (msLabel != nullptr);
+            if (msLabel != nullptr)
+            {
+                const auto pt = msLabel->getBounds().getCentre().toFloat();
+                strip0->mouseDoubleClick (juce::MouseEvent (src, pt, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, strip0, strip0, now, pt, now, 2, false));
+                EXPECT_TRUE (! loadMenuOpened);
+
+                juce::TextEditor* delayEd = nullptr;
+                for (int c = 0; c < strip0->getNumChildComponents(); ++c)
+                    if (auto* te = dynamic_cast<juce::TextEditor*> (strip0->getChildComponent (c)))
+                        if (te->getName() == "TapDelayMsEditor")
+                            delayEd = te;
+
+                EXPECT_TRUE (delayEd != nullptr);
+                if (delayEd != nullptr)
+                {
+                    delayEd->setText ("333.5", false);
+                    delayEd->keyPressed (juce::KeyPress (juce::KeyPress::returnKey));
+                }
+                EXPECT_TRUE (pEdit.isTapUsingFreeTime (0));
+                EXPECT_NEAR (pEdit.getTapEffectiveDelayMs (0), 333.5f, 1.0);
+            }
+        }
+
+        // Verify Plugin filtering and check-toggle enable/disable state
+        juce::PluginDescription d1, d2;
+        d1.name = "Vintage Chorus";
+        d1.manufacturerName = "Acme Audio";
+        d1.category = "Modulation";
+        d1.pluginFormatName = "VST3";
+        d1.fileOrIdentifier = "/tmp/fake_chorus.vst3";
+
+        d2.name = "Plate Hall";
+        d2.manufacturerName = "Studio DSP";
+        d2.category = "Reverb";
+        d2.pluginFormatName = "AudioUnit";
+        d2.fileOrIdentifier = "/tmp/fake_plate.component";
+
+        pEdit.getKnownPlugins().addType (d1);
+        pEdit.getKnownPlugins().addType (d2);
+
+        EXPECT_TRUE (pEdit.getFilteredKnownPlugins ("chorus", true).size() >= 1);
+        EXPECT_TRUE (pEdit.getFilteredKnownPlugins ("plate acme", true).isEmpty());
+        EXPECT_TRUE (pEdit.isPluginEnabledForLoad (d1));
+
+        pEdit.setPluginEnabledForLoad (d1, false);
+        EXPECT_TRUE (! pEdit.isPluginEnabledForLoad (d1));
+        EXPECT_TRUE (pEdit.getFilteredKnownPlugins ("vintage chorus", true).isEmpty());
+        EXPECT_TRUE (pEdit.getFilteredKnownPlugins ("vintage chorus", false).size() == 1);
+
+        pEdit.setPluginEnabledForLoad (d1, true);
+        pEdit.getKnownPlugins().removeType (d1);
+        pEdit.getKnownPlugins().removeType (d2);
+    }
     // Verify MultitapTimeline per-tap output VU meters light up on active taps and stay 0 on muted taps
     {
         MegaDelayProcessor pVu;
@@ -1650,7 +1797,10 @@ int main (int argc, char** argv)
         setChoiceParam (pVoice, "tap0pitch", 5);   // +7
         setChoiceParam (pVoice, "tap0fltMode", 1); // 24LP
         setFloatParam (pVoice, "tap0res", 0.42f);
-        setFloatParam (pVoice, "tap0disp", 0.55f);
+        setFloatParam (pVoice, "tap0disp", 0.65f);
+        setFloatParam (pVoice, "tap0attack", 0.55f);
+        setFloatParam (pVoice, "tap1attack", 0.72f);
+        setFloatParam (pVoice, "tap2disp", 0.80f);
         MegaDelayEditor edVoice (pVoice);
         pVoice.prepareToPlay (48000.0, 256);
         {
@@ -1682,7 +1832,7 @@ int main (int argc, char** argv)
                                     b->onClick();
                         for (int c = 0; c < s0->getNumChildComponents(); ++c)
                             if (auto* b = dynamic_cast<juce::TextButton*> (s0->getChildComponent (c)))
-                                if (b->getButtonText() == "DSP" && b->onClick)
+                                if (b->getButtonText() == "VOX" && b->onClick)
                                     b->onClick();
                     }
         auto imgVoice = edVoice.createComponentSnapshot (edVoice.getLocalBounds(), true, 2.0f);

@@ -24,6 +24,7 @@ public:
     void toggleRoutingView();
     void toggleVoiceDrawer();
     void showPresetMenu();
+    juce::DialogWindow* getScannerDialogWindow() const noexcept { return scannerWindow.getComponent(); }
 
     std::function<void (int tapIndex)> onShowLoadMenuForTest;
     std::function<void (int presetCount)> onShowPresetMenuForTest;
@@ -226,8 +227,15 @@ private:
         void commitNameEdit();
         void cancelNameEdit();
 
+        bool isEditingTapDelay() const noexcept { return delayEditor != nullptr; }
+        juce::TextEditor* getActiveDelayEditor() noexcept { return delayEditor.get(); }
+        void beginDelayEdit();
+        void commitDelayEdit();
+        void cancelDelayEdit();
+
     private:
         void updateNameEditorBounds();
+        void updateDelayEditorBounds();
         void updateBayVisibility();
 
         MegaDelayEditor& editor;
@@ -239,6 +247,9 @@ private:
         juce::String editingOriginalName;
         juce::uint32 editingStartMs = 0;
 
+        std::unique_ptr<juce::TextEditor> delayEditor;
+        juce::uint32 delayEditingStartMs = 0;
+
         juce::TextButton fxBtn { "FX" };
         juce::TextButton sleepBtn { "" };
         juce::TextButton sourceBtn { "" };
@@ -249,7 +260,7 @@ private:
         juce::TextButton pluginActionBtn { "Load" };
         juce::TextButton guiBtn { "GUI" };
         juce::TextButton bypassBtn { "BYP" };
-        juce::TextButton dspBtn { "Voicing" };
+        juce::TextButton dspBtn { "VOX" };
         TapResourceMeter resourceMeter;
 
         juce::TextButton phaseBtn { juce::CharPointer_UTF8 ("\xc3\x98") };
@@ -342,11 +353,12 @@ private:
 
     juce::TextButton killDryBtn { "Kill Dry" };
     juce::TextButton trailsBtn { "Trails" };
-    juce::TextButton fbSourceBtn { "FB Last" };
-    juce::TextButton voiceDrawerBtn { "Voice" };
+    juce::Label fbTapLabel { {}, "FB Tap:" };
+    juce::TextButton fbSourceBtn { "Last" };
     juce::TextButton removeTapBtn { "-" };
     juce::Label tapCountLabel { {}, "8 Taps" };
     juce::TextButton addTapBtn { "+" };
+    juce::TextButton voiceDrawerBtn { "Voice" };
     LayoutModeButton layoutToggleBtn;
     juce::TextButton presetBtn { "Preset" };
     juce::TextButton scanBtn { "Plugins" };

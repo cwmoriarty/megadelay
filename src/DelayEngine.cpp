@@ -833,8 +833,10 @@ void Layer3TapStrip::processBlock (juce::AudioBuffer<float>& stereoBuffer,
     {
         loCutFilter.setType (juce::dsp::StateVariableTPTFilterType::highpass);
         hiCutFilter.setType (juce::dsp::StateVariableTPTFilterType::lowpass);
-        loCutFilter.setResonance (0.70710678f);
-        hiCutFilter.setResonance (qVal);
+        const bool lpfActive = hiCutHz < 19500.0f;
+        const bool hpfOnlyActive = (! lpfActive) && (loCutHz > 25.0f);
+        loCutFilter.setResonance (hpfOnlyActive ? qVal : 0.70710678f);
+        hiCutFilter.setResonance (lpfActive ? qVal : 0.70710678f);
         loCutFilter.setCutoffFrequency (juce::jlimit (20.0f, maxCutoff, loCutHz));
         hiCutFilter.setCutoffFrequency (juce::jlimit (20.0f, maxCutoff, hiCutHz));
         loCutFilter.process (ctx);
