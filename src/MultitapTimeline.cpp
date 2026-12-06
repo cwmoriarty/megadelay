@@ -89,7 +89,7 @@ juce::Rectangle<float> MultitapTimeline::getPlotBounds() const noexcept
 
 float MultitapTimeline::getAxisMaxMs() const noexcept
 {
-    if (draggedTap >= 0 && dragLockedAxisMaxMs >= 500.0f)
+    if (draggedTap >= 0 && dragLockedAxisMaxMs > 0.0f)
         return dragLockedAxisMaxMs;
 
     const int active = proc.getActiveTapCount();
@@ -97,7 +97,7 @@ float MultitapTimeline::getAxisMaxMs() const noexcept
     for (int i = 0; i < active; ++i)
         maxTapMs = juce::jmax (maxTapMs, proc.getTapEffectiveDelayMs (i));
 
-    return juce::jmax (500.0f, maxTapMs * 1.15f);
+    return juce::jmax (1.0f, maxTapMs * 1.05f);
 }
 
 float MultitapTimeline::getTapGain (int tapIndex) const noexcept
@@ -202,10 +202,17 @@ void MultitapTimeline::paint (juce::Graphics& g)
         g.setColour (juce::Colour (kTlBorder));
         g.drawVerticalLine (juce::roundToInt (x), plot.getBottom() - 3.0f, plot.getBottom() + 2.0f);
 
-        const int tickMs = juce::roundToInt (frac * maxMs);
-        const auto label = (tickMs >= 1000 && tickMs % 100 == 0)
-            ? (juce::String (static_cast<float> (tickMs) * 0.001f, 1) + " S")
-            : (juce::String (tickMs) + " MS");
+        const float tickValMs = frac * maxMs;
+        const int tickMs = juce::roundToInt (tickValMs);
+        juce::String label;
+        if (t == 0)
+            label = "0 MS";
+        else if (maxMs < 20.0f)
+            label = juce::String (tickValMs, 1) + " MS";
+        else if (tickMs >= 1000 && tickMs % 100 == 0)
+            label = juce::String (static_cast<float> (tickMs) * 0.001f, 1) + " S";
+        else
+            label = juce::String (tickMs) + " MS";
 
         g.setColour (juce::Colour (kTlTextMuted));
         g.drawText (label,
@@ -344,7 +351,7 @@ void MultitapTimeline::mouseDrag (const juce::MouseEvent& e)
         gainParam->setValueNotifyingHost (gainParam->convertTo0to1 (normY * 2.0f));
 
     // 2. Horizontal -> Snap tap subdivision relative to master Time (ms)
-    const float normX = juce::jlimit (0.0f, 1.0f, (e.position.x - plot.getX()) / plot.getWidth());
+    const float normX = juce::jlimit (0.0f, 4.0f, (e.position.x - plot.getX()) / plot.getWidth());
     const float targetMs = normX * getAxisMaxMs();
 
     float baseMs = 500.0f;

@@ -186,7 +186,8 @@ void testMultitapTimeline()
     timeline.setBounds (0, 0, 1200, 104);
     timeline.refresh();
 
-    EXPECT_TRUE (timeline.getAxisMaxMs() >= 500.0f);
+    EXPECT_TRUE (timeline.getAxisMaxMs() >= 1500.0f);
+    EXPECT_TRUE (timeline.getAxisMaxMs() <= 1500.0f * 1.06f);
     const auto bounds = timeline.getLocalBounds().toFloat();
     for (int i = 0; i < 8; ++i)
     {
@@ -202,6 +203,16 @@ void testMultitapTimeline()
         const float yHigh = timeline.getTapHandlePosition (0).y;
         EXPECT_TRUE (yHigh < yLow);
     }
+
+    // Sub-500ms scaling: 2 short taps (20 ms and ~26.7 ms) scale tightly around the last tap instead of clamping to 500 ms
+    proc.setActiveTapCount (2);
+    if (auto* tParam = proc.getAPVTS().getParameter ("timeMs"))
+        tParam->setValueNotifyingHost (tParam->convertTo0to1 (80.0f));
+    const float lastShortTapMs = proc.getTapEffectiveDelayMs (1);
+    EXPECT_TRUE (lastShortTapMs < 40.0f);
+    EXPECT_TRUE (timeline.getAxisMaxMs() >= lastShortTapMs);
+    EXPECT_TRUE (timeline.getAxisMaxMs() <= lastShortTapMs * 1.06f);
+    EXPECT_TRUE (timeline.getTapHandlePosition (1).x > bounds.getWidth() * 0.85f);
 }
 
 MultitapTimeline* findTimelineChild (juce::Component& root)

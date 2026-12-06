@@ -336,7 +336,7 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
                 anySolo = true;
     }
 
-    float maxTapMs = 250.0f;
+    float maxTapMs = 0.0f;
     std::vector<std::vector<int>> chains;
 
     for (int i = 0; i < outActiveCount; ++i)
@@ -367,7 +367,7 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
     }
 
     outChainCount = static_cast<int> (chains.size());
-    outMaxDelayMs = juce::jmax (500.0f, maxTapMs * 1.15f);
+    outMaxDelayMs = juce::jmax (1.0f, maxTapMs * 1.05f);
 
     if (! circularMode)
     {
@@ -477,7 +477,7 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
         const int rootB = chains[static_cast<size_t> (outLayout[static_cast<size_t> (b)].chainIndex)].front();
         const float dA = outLayout[static_cast<size_t> (rootA)].delayMs;
         const float dB = outLayout[static_cast<size_t> (rootB)].delayMs;
-        if (std::abs (dA - dB) > 0.5f)
+        if (std::abs (dA - dB) > 0.01f)
             return dA < dB;
         return a < b;
     });
