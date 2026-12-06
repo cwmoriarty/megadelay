@@ -2,8 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <!-- MANDATORY: Declare support for both light and dark themes -->
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
   <meta name="text-scale" content="scale">
   <title>MegaDelay MD-1 — Multi-Tap Delay with Per-Tap VST3 &amp; AU Hosting</title>
@@ -43,8 +42,6 @@
       --bg-dark: #111315;
       --surface-light: #ffffff;
       --surface-dark: #181b1e;
-      --surface-subtle-light: #f2f2ed;
-      --surface-subtle-dark: #1f2327;
       --text-light: #18181b;
       --text-dark: #f1f3f5;
       --muted-light: #52525b;
@@ -81,7 +78,6 @@
 
       --bg: var(--bg-light);
       --surface: var(--surface-light);
-      --surface-subtle: var(--surface-subtle-light);
       --text: var(--text-light);
       --muted: var(--muted-light);
       --border: var(--border-light);
@@ -101,11 +97,9 @@
       --icon-style-spacing: 0.45em;
       --icon-download: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3v12m0 0-4.5-4.5M12 15l4.5-4.5M4 19h16'/%3E%3C/svg%3E");
 
-      /* MANDATORY: Fallback for browsers without light-dark support */
       @media (prefers-color-scheme: dark) {
         --bg: var(--bg-dark);
         --surface: var(--surface-dark);
-        --surface-subtle: var(--surface-subtle-dark);
         --text: var(--text-dark);
         --muted: var(--muted-dark);
         --border: var(--border-dark);
@@ -125,7 +119,6 @@
       @supports (color: light-dark(white, black)) {
         --bg: light-dark(var(--bg-light), var(--bg-dark));
         --surface: light-dark(var(--surface-light), var(--surface-dark));
-        --surface-subtle: light-dark(var(--surface-subtle-light), var(--surface-subtle-dark));
         --text: light-dark(var(--text-light), var(--text-dark));
         --muted: light-dark(var(--muted-light), var(--muted-dark));
         --border: light-dark(var(--border-light), var(--border-dark));
@@ -142,7 +135,6 @@
         --scrollbar-thumb: light-dark(var(--scrollbar-thumb-light), var(--scrollbar-thumb-dark));
       }
 
-      /* MANDATORY: Apply color-scheme to :root for viewport-wide theming */
       color-scheme: light dark;
       accent-color: var(--accent);
       scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
@@ -247,24 +239,6 @@
       text-wrap: balance;
     }
 
-    .meta-pills {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: center;
-      gap: 0.45rem;
-      margin: 0 auto 1.5rem;
-    }
-
-    .meta-pill {
-      font-size: 0.78rem;
-      font-weight: 600;
-      padding: 0.2rem 0.6rem;
-      border-radius: 999px;
-      background: var(--accent-soft);
-      color: var(--accent);
-      border: 1px solid var(--border);
-    }
-
     /* Primary detected-OS CTA + alternate platform links */
     .install-box {
       display: inline-flex;
@@ -320,37 +294,6 @@
       display: none;
     }
 
-    /* Hardware UI screenshots */
-    .demo-frame {
-      margin: 0 0 2.5rem;
-      border-radius: 0.75rem;
-      overflow: hidden;
-      border: 1px solid var(--border);
-      background: #111315;
-    }
-
-    .demo-frame img {
-      display: block;
-      width: 100%;
-      height: auto;
-    }
-
-    .demo-frame img.shot-main {
-      aspect-ratio: 2480 / 1340;
-    }
-
-    .demo-frame img.shot-routing {
-      aspect-ratio: 2480 / 1296;
-    }
-
-    .demo-frame figcaption {
-      padding: 0.6rem 0.95rem;
-      font-size: 0.84rem;
-      color: var(--muted);
-      background: var(--surface);
-      border-top: 1px solid var(--border);
-    }
-
     /* Content sections */
     section {
       margin-bottom: 2.5rem;
@@ -368,12 +311,6 @@
       font-weight: 650;
       letter-spacing: -0.015em;
       margin: 0 0 0.9rem;
-    }
-
-    h3 {
-      font-size: clamp(1rem, 0.96rem + 0.2vw, 1.08rem);
-      font-weight: 600;
-      margin: 1.35rem 0 0.55rem;
     }
 
     ul, ol {
@@ -444,7 +381,7 @@
       border-color: var(--accent);
     }
 
-    .browser-card h4 {
+    .browser-card h3 {
       margin: 0 0 0.45rem;
       font-size: 0.98rem;
       font-weight: 620;
@@ -599,14 +536,6 @@
         Multi-tap delay (<code>2–16</code> taps, <code>1–9000 ms</code>) where each playhead hosts its own <strong>VST3</strong> or <strong>AudioUnit</strong> effect.
       </p>
 
-      <div class="meta-pills" aria-label="Supported formats">
-        <span class="meta-pill">VST3</span>
-        <span class="meta-pill">AudioUnit (AU)</span>
-        <span class="meta-pill">Standalone</span>
-        <span class="meta-pill">macOS Signed &amp; Notarized</span>
-        <span class="meta-pill">Windows x64</span>
-      </div>
-
       <div class="install-box">
         <a id="primary-install-btn"
            class="primary-cta icon-start"
@@ -622,15 +551,6 @@
       </div>
     </header>
 
-    <figure class="demo-frame">
-      <img class="shot-main"
-           src="assets/editor-voice.png"
-           alt="MegaDelay MD-1 main rack view with Voice drawer open, VFD tap timeline with live VU meters, and per-tap FX and DSP voicing controls"
-           width="2480"
-           height="1340">
-      <figcaption>Main rack view with the <strong>Voice</strong> drawer open, playhead voicing ramps on the timeline, rotary <strong>LPF / HPF / RES / PAN</strong> dials, and per-tap <strong>VOX</strong> controls.</figcaption>
-    </figure>
-
     <section aria-labelledby="features-heading">
       <h2 id="features-heading">Features</h2>
       <ul>
@@ -638,20 +558,10 @@
         <li><strong>Fluid &amp; Quantized Tap Timing</strong>: Set base delay from <code>1 ms</code> to <code>9000 ms</code>, or double-click any tap's millisecond readout to type an exact time. Drag taps smoothly across the timeline (hold <code>Shift</code> to snap to musical subdivisions), or select <strong>Golden Ratio</strong>, <strong>Bouncing Ball</strong>, or <strong>Euclidean</strong> spacing.</li>
         <li><strong>Parallel, Serial &amp; Feedback Routing</strong>: Feed each tap from the input in parallel or chain taps in series. Switch <strong>FB Tap</strong> between <strong>Last</strong> (single-head repeats) and <strong>All</strong> (full multi-tap recirculation).</li>
         <li><strong>Analog &amp; Early Digital Voicing</strong>: Shape repeats with <strong>EP-3</strong>, <strong>DMM</strong>, <strong>Tube</strong>, and <strong>Tape</strong> preamps; <strong>Tape</strong>, <strong>BBD</strong>, <strong>12-Bit</strong>, <strong>16-Bit</strong>, and <strong>ADM</strong> clock models; dynamic ducking, feedback compression, buffer freeze, and momentary <strong>Rubber</strong>, <strong>Brake</strong>, and <strong>Warp</strong> switches.</li>
-        <li><strong>Per-Tap Playhead Controls</strong>: Every strip provides rotary <code>LPF</code>, <code>HPF</code>, <code>RES</code>, and <code>PAN</code> dials, <code>DB</code> fader, polarity invert (<code>Ø</code>), mute, solo, plus expandable <strong>VOX</strong> controls for reverse playhead, semitone pitch shift (<code>-12</code> to <code>+12</code>), <code>24 dB</code> filter modes, dispersion, and attack swell — visualized directly on the timeline.</li>
+        <li><strong>Per-Tap Playhead Controls</strong>: Every strip provides rotary <code>LPF</code>, <code>HPF</code>, <code>RES</code>, and <code>PAN</code> dials, <code>DB</code> fader, polarity invert (<code>Ø</code>), mute, solo, plus expandable <strong>VOX</strong> controls for reverse playhead, semitone pitch shift (<code>-12</code> to <code>+12</code>), <code>24 dB</code> filter modes, dispersion, and attack swell.</li>
         <li><strong>Row, Column &amp; Routing Views</strong>: Work in horizontal strips or vertical console columns with rotary EQ/pan knobs, or click the <strong>Mega Delay MD-1</strong> badge to inspect the signal schematic and circular tape-loop diagram.</li>
       </ul>
     </section>
-
-    <figure class="demo-frame">
-      <img class="shot-routing"
-           src="assets/routing-circular.png"
-           alt="MegaDelay MD-1 circular tape-loop view showing 8 playheads, millisecond intervals, feedback path, and per-tap CPU and RAM usage"
-           width="2480"
-           height="1296"
-           loading="lazy">
-      <figcaption>Circular tape-loop routing view showing active playheads, millisecond spans between heads, and per-head resource usage.</figcaption>
-    </figure>
 
     <hr class="divider">
 
@@ -674,29 +584,27 @@
 
     <hr class="divider">
 
-    <section class="platform-section" aria-labelledby="quickstart-heading">
-      <h2 id="quickstart-heading">Quick Start</h2>
-
-      <h3>1: Install MegaDelay MD-1</h3>
+    <section class="platform-section" aria-labelledby="installation-heading">
+      <h2 id="installation-heading">Installation</h2>
       <div class="browser-grid">
         <div id="install-macos" class="browser-card highlighted">
-          <h4>
+          <h3>
             <span>macOS (Apple Silicon)</span>
             <span id="badge-macos" class="badge-you">Your OS</span>
-          </h4>
+          </h3>
           <p>Developer ID signed &amp; Apple-notarized (<code>VST3</code>, <code>AU</code>, <code>Standalone</code>):</p>
           <ol>
             <li>Download <a href="https://github.com/cwmoriarty/megadelay/releases/latest/download/MegaDelay-macOS-arm64.zip"><code>MegaDelay-macOS-arm64.zip</code></a> and unzip it.</li>
             <li>Copy <code>VST3/MegaDelay MD-1.vst3</code> to <code>~/Library/Audio/Plug-Ins/VST3/</code> and <code>AU/MegaDelay MD-1.component</code> to <code>~/Library/Audio/Plug-Ins/Components/</code>.</li>
-            <li>Move <code>Standalone/MegaDelay MD-1.app</code> to <code>/Applications</code>, or rescan plugins in Logic Pro, Ableton Live, or Reaper.</li>
+            <li>Drag <code>Standalone/MegaDelay MD-1.app</code> to <code>/Applications</code>, or rescan plugins in your DAW.</li>
           </ol>
         </div>
 
         <div id="install-windows" class="browser-card">
-          <h4>
+          <h3>
             <span>Windows (x64)</span>
             <span id="badge-windows" class="badge-you" hidden>Your OS</span>
-          </h4>
+          </h3>
           <p>64-bit Windows archive (<code>VST3</code> &amp; <code>Standalone</code>):</p>
           <ol>
             <li>Download <a href="https://github.com/cwmoriarty/megadelay/releases/latest/download/MegaDelay-Windows-x64.zip"><code>MegaDelay-Windows-x64.zip</code></a> and extract it.</li>
@@ -705,13 +613,6 @@
           </ol>
         </div>
       </div>
-
-      <h3>2: Scan &amp; Host Plugins on Any Tap</h3>
-      <ol>
-        <li>Open <strong>MegaDelay MD-1</strong> in your DAW or launch the Standalone app.</li>
-        <li>Click <strong>Plugins</strong> in the top bar once to scan your installed VST3 and AudioUnit effects (MegaDelay also scans standard folders automatically on first launch).</li>
-        <li>Click any tap number badge (<code>01</code>–<code>16</code>) or double-click an empty strip to load a plugin onto that tap. Click <strong>FX</strong> on a strip to open its hosted GUI, bypass it, or expand per-tap pitch, reverse, and filter voicing.</li>
-      </ol>
     </section>
 
     <footer>
@@ -726,7 +627,7 @@
 
   <div class="libleft">
     <div class="libleft-brand">👨‍💻 <a href="https://cwmoriarty.com">cwmoriarty.com</a></div>
-    <a class="libleft-updated" href="https://github.com/cwmoriarty/megadelay/commit/04396e0ad0667e7011dc292b272d027e7a361cf1" target="_blank" rel="noopener noreferrer"><span>Updated</span><span class="tabular">2026-12-06 02:20</span></a>
+    <a class="libleft-updated" href="https://github.com/cwmoriarty/megadelay/commit/d2555c2eac775d63bca8bf767aeac51c48f272c9" target="_blank" rel="noopener noreferrer"><span>Updated</span><span class="tabular">2026-12-06 03:00</span></a>
   </div>
 
   <script>
