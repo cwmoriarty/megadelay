@@ -24,6 +24,7 @@ public:
     void toggleRoutingView();
     void toggleVoiceDrawer();
     void showPresetMenu();
+    void refreshUiForTest() { timerCallback(); }
     juce::DialogWindow* getScannerDialogWindow() const noexcept { return scannerWindow.getComponent(); }
 
     std::function<void (int tapIndex)> onShowLoadMenuForTest;

@@ -91,6 +91,7 @@ public:
     float getTapMacroMin (int tapIndex) const noexcept;
     float getTapMacroMax (int tapIndex) const noexcept;
     bool hasActiveTapZoneBEffects (int tapIndex) const noexcept;
+    bool hasActiveGlobalZoneBEffects() const;
     bool hasActiveTapShapeSettings() const noexcept;
     bool hasActiveLooperSettings() const noexcept;
 

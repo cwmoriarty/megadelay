@@ -1700,7 +1700,7 @@ public:
 
 void testMacroParameterPickerAndUserPresets()
 {
-    EXPECT_TRUE (juce::String (JucePlugin_VersionString) == "1.5.3");
+    EXPECT_TRUE (juce::String (JucePlugin_VersionString) == "1.5.4");
 
     MegaDelayProcessor proc;
     proc.prepareToPlay (48000.0, 128);
@@ -2401,6 +2401,87 @@ void testEchoVerbDensityAndEraVoicing()
         EXPECT_TRUE (clickedShape && clickedLoop);
     }
 }
+
+void testUiPolishAndPresetSizeGuard()
+{
+    // 1. Voice button stays lit when drawer is closed if global Zone B voicing is active
+    MegaDelayProcessor proc;
+    EXPECT_TRUE (! proc.hasActiveGlobalZoneBEffects());
+    MegaDelayEditor ed (proc);
+
+    juce::TextButton* voiceBtn = nullptr;
+    for (int i = 0; i < ed.getNumChildComponents(); ++i)
+    {
+        if (auto* b = dynamic_cast<juce::TextButton*> (ed.getChildComponent (i)))
+            if (b->getButtonText() == "Voice")
+                voiceBtn = b;
+    }
+    EXPECT_TRUE (voiceBtn != nullptr);
+    if (voiceBtn != nullptr)
+        EXPECT_TRUE (! static_cast<bool> (voiceBtn->getProperties()["chickletLedOn"]));
+
+    setChoiceParam (proc, "preampModel", 1); // EP-3
+    EXPECT_TRUE (proc.hasActiveGlobalZoneBEffects());
+    ed.refreshUiForTest();
+    if (voiceBtn != nullptr)
+        EXPECT_TRUE (static_cast<bool> (voiceBtn->getProperties()["chickletLedOn"]));
+
+    // 2. XHZ slider is disabled when XOVR == Off, and enabled when Split is selected; MORPH enables once snapshots exist
+    ed.toggleVoiceDrawer();
+    ed.refreshUiForTest();
+    juce::Slider* xhzSlider = nullptr;
+    juce::Slider* morphSlider = nullptr;
+    for (int i = 0; i < ed.getNumChildComponents(); ++i)
+    {
+        auto* drawer = ed.getChildComponent (i);
+        for (int c = 0; c < drawer->getNumChildComponents(); ++c)
+        {
+            if (auto* s = dynamic_cast<juce::Slider*> (drawer->getChildComponent (c)))
+            {
+                if (s->getTooltip() == "Crossover split frequency")
+                    xhzSlider = s;
+                else if (s->getTooltip() == "Morph between snapshots")
+                    morphSlider = s;
+            }
+        }
+    }
+    EXPECT_TRUE (xhzSlider != nullptr && morphSlider != nullptr);
+    if (xhzSlider != nullptr)
+    {
+        EXPECT_TRUE (! xhzSlider->isEnabled());
+        setChoiceParam (proc, "xoverMode", 1); // Split
+        ed.refreshUiForTest();
+        EXPECT_TRUE (xhzSlider->isEnabled());
+    }
+    if (morphSlider != nullptr)
+    {
+        EXPECT_TRUE (! morphSlider->isEnabled());
+        proc.captureMorphSnapshot (0);
+        ed.refreshUiForTest();
+        EXPECT_TRUE (morphSlider->isEnabled());
+    }
+
+    // 3. Column mode shrinks back when Voice drawer is closed
+    ed.toggleVoiceDrawer(); // close first
+    proc.setStackVerticalPref (false);
+    ed.refreshUiForTest();
+    const int baseColH = ed.getHeight();
+    ed.toggleVoiceDrawer();
+    const int openColH = ed.getHeight();
+    EXPECT_TRUE (openColH > baseColH + 80);
+    ed.toggleVoiceDrawer();
+    EXPECT_TRUE (ed.getHeight() <= baseColH + 4);
+
+    // 4. Empty and malformed/null preset/state inputs are rejected cleanly
+    const auto tmpEmpty = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                              .getChildFile ("megadelay_empty_test.mdpreset");
+    tmpEmpty.replaceWithData (nullptr, 0);
+    EXPECT_TRUE (! proc.loadUserPresetFromFile (tmpEmpty));
+    tmpEmpty.deleteFile();
+
+    proc.setStateInformation (nullptr, 0);
+    proc.setStateInformation ("x", 70 * 1024 * 1024);
+}
 } // namespace
 
 int main (int argc, char** argv)
@@ -2424,6 +2505,7 @@ int main (int argc, char** argv)
     testGrooveSkewAndTapShaping();
     testLooperOverdubHalfReverseAndMorph();
     testEchoVerbDensityAndEraVoicing();
+    testUiPolishAndPresetSizeGuard();
 
     if (argc >= 3 && juce::String (argv[1]) == "--snapshots")
     {

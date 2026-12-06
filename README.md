@@ -13,6 +13,8 @@ I will continue folding in features from vintage rack units, boutique pedals, et
 
 Stay tuned, nerds.
 
+See [GUIDE.md](./GUIDE.md) for controls and shortcuts.
+
 ### Platforms
 
 These effects all have unique features.

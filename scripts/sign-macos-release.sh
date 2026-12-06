@@ -17,12 +17,15 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 ARTEFACTS_DIR="$1"
 OUTPUT_ZIP="$2"
-ENTITLEMENTS="${REPO_ROOT}/entitlements/megadelay.entitlements"
+ENTITLEMENTS_APP="${REPO_ROOT}/entitlements/megadelay.entitlements"
+ENTITLEMENTS_PLUGIN="${REPO_ROOT}/entitlements/megadelay-plugin.entitlements"
 
-if [[ ! -f "${ENTITLEMENTS}" ]]; then
-  echo "Error: entitlements file not found at ${ENTITLEMENTS}" >&2
-  exit 1
-fi
+for ent in "${ENTITLEMENTS_APP}" "${ENTITLEMENTS_PLUGIN}"; do
+  if [[ ! -f "${ent}" ]]; then
+    echo "Error: entitlements file not found at ${ent}" >&2
+    exit 1
+  fi
+done
 
 for subdir in VST3 AU Standalone; do
   if [[ ! -d "${ARTEFACTS_DIR}/${subdir}" ]]; then
@@ -104,17 +107,22 @@ AU_BUNDLE="${STAGE_DIR}/AU/MegaDelay MD-1.component"
 APP_BUNDLE="${STAGE_DIR}/Standalone/MegaDelay MD-1.app"
 
 for bundle in "${VST3_BUNDLE}" "${AU_BUNDLE}" "${APP_BUNDLE}"; do
+  if [[ "${bundle}" == "${APP_BUNDLE}" ]]; then
+    BUNDLE_ENTITLEMENTS="${ENTITLEMENTS_APP}"
+  else
+    BUNDLE_ENTITLEMENTS="${ENTITLEMENTS_PLUGIN}"
+  fi
   echo "==> Signing $(basename "${bundle}")..."
   # Sign any nested helper Mach-O binaries inside Contents/MacOS or Contents/Resources first
   while IFS= read -r -d '' macho; do
     codesign --force --timestamp --options runtime \
-      --entitlements "${ENTITLEMENTS}" \
+      --entitlements "${BUNDLE_ENTITLEMENTS}" \
       --sign "${APP_IDENTITY}" \
       "${macho}"
   done < <(find "${bundle}/Contents" -type f -perm +111 -print0 2>/dev/null)
 
   codesign --force --timestamp --options runtime \
-    --entitlements "${ENTITLEMENTS}" \
+    --entitlements "${BUNDLE_ENTITLEMENTS}" \
     --sign "${APP_IDENTITY}" \
     "${bundle}"
 

@@ -1100,6 +1100,7 @@ MegaDelayEditor::ZoneBDrawer::ZoneBDrawer (MegaDelayEditor& ownerEditor, MegaDel
     configureVfdComboBox (xoverBox, { "Off", "Split", "Odd/Ev" }, "Frequency crossover mode");
     addAndMakeVisible (xoverBox);
     xoverModeAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, "xoverMode", xoverBox);
+    xoverBox.onChange = [this] { refreshMacroMapState(); };
 
     configureSmallLabel (xoverFreqLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
     addAndMakeVisible (xoverFreqLabel);
@@ -1239,11 +1240,32 @@ void MegaDelayEditor::ZoneBDrawer::refreshMacroMapState()
         }
     }
 
+    const bool hasA = proc.hasMorphSnapshot (0);
+    const bool hasB = proc.hasMorphSnapshot (1);
+
     syncLed (macroMapBtn, anyCustom);
     syncLed (shapeBtn, proc.hasActiveTapShapeSettings());
     syncLed (loopBtn, proc.hasActiveLooperSettings());
-    syncLed (snapABtn, proc.hasMorphSnapshot (0));
-    syncLed (snapBBtn, proc.hasMorphSnapshot (1));
+    syncLed (snapABtn, hasA);
+    syncLed (snapBBtn, hasB);
+
+    const bool xoverActive = xoverBox.getSelectedItemIndex() > 0;
+    if (xoverFreqSlider.isEnabled() != xoverActive
+        || std::abs (xoverFreqSlider.getAlpha() - (xoverActive ? 1.0f : 0.42f)) > 0.01f)
+    {
+        xoverFreqSlider.setEnabled (xoverActive);
+        xoverFreqSlider.setAlpha (xoverActive ? 1.0f : 0.42f);
+        xoverFreqLabel.setAlpha (xoverActive ? 1.0f : 0.48f);
+    }
+
+    const bool morphReady = hasA && hasB;
+    if (abMorphSlider.isEnabled() != morphReady
+        || std::abs (abMorphSlider.getAlpha() - (morphReady ? 1.0f : 0.42f)) > 0.01f)
+    {
+        abMorphSlider.setEnabled (morphReady);
+        abMorphSlider.setAlpha (morphReady ? 1.0f : 0.42f);
+        morphLabel.setAlpha (morphReady ? 1.0f : 0.48f);
+    }
 }
 
 void MegaDelayEditor::ZoneBDrawer::paint (juce::Graphics& g)
@@ -4025,7 +4047,7 @@ void MegaDelayEditor::toggleVoiceDrawer()
         voiceDrawer.releaseMomentarySwitches();
 
     voiceDrawer.setVisible (voiceDrawerOpen && ! routingViewOpen);
-    voiceDrawerBtn.getProperties().set ("chickletLedOn", voiceDrawerOpen);
+    voiceDrawerBtn.getProperties().set ("chickletLedOn", voiceDrawerOpen || proc.hasActiveGlobalZoneBEffects());
     voiceDrawerBtn.repaint();
 
     applyDynamicWindowLimits (true);
@@ -4134,8 +4156,9 @@ void MegaDelayEditor::applyDynamicWindowLimits (bool snapToIdealSize)
         setResizeLimits (minW, minH, maxW, maxH);
 
         const int idealW = juce::jlimit (minW, juce::jmin (maxW, 1560), 24 + idealColsW);
+        const int idealH = juce::jlimit (minH, maxH, 680 + drawerExtraH + fxColExtraH);
         const int targetW = snapToIdealSize ? idealW : juce::jlimit (minW, maxW, prevW > 0 ? prevW : idealW);
-        const int targetH = juce::jlimit (minH, maxH, prevH >= minH ? prevH : (680 + drawerExtraH + fxColExtraH));
+        const int targetH = snapToIdealSize ? idealH : juce::jlimit (minH, maxH, prevH >= minH ? prevH : idealH);
         setSize (targetW, targetH);
     }
 }
@@ -4426,6 +4449,13 @@ void MegaDelayEditor::timerCallback()
     proc.pollVstMacroAutomation();
     proc.pollMorphAutomation();
     voiceDrawer.refreshMacroMapState();
+
+    const bool voiceLit = voiceDrawerOpen || proc.hasActiveGlobalZoneBEffects();
+    if (static_cast<bool> (voiceDrawerBtn.getProperties()["chickletLedOn"]) != voiceLit)
+    {
+        voiceDrawerBtn.getProperties().set ("chickletLedOn", voiceLit);
+        voiceDrawerBtn.repaint();
+    }
 
     const bool prefVertical = proc.getStackVerticalPref();
     if (prefVertical != stackVertical)

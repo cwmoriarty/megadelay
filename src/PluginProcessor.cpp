@@ -1414,7 +1414,35 @@ bool MegaDelayProcessor::hasActiveTapZoneBEffects (int tapIndex) const noexcept
     const int msMode = rp.msMode != nullptr ? juce::roundToInt (rp.msMode->load (std::memory_order_relaxed)) : 0;
 
     return rev || (pitch != 3) || (flt != 0) || (disp > 0.01f) || (atk > 0.01f)
-        || (band != 0) || (msMode != 0) || (getTapMacroParamIndex (tapIndex) >= 0);
+        || (band != 0) || (msMode != 0) || (getTapMacroParamIndex (tapIndex) >= 0)
+        || (getTapMacroMin (tapIndex) > 0.005f) || (getTapMacroMax (tapIndex) < 0.995f);
+}
+
+bool MegaDelayProcessor::hasActiveGlobalZoneBEffects() const
+{
+    const int sp     = rawGlobal.spacingMode != nullptr ? juce::roundToInt (rawGlobal.spacingMode->load (std::memory_order_relaxed)) : 0;
+    const float tapr = rawGlobal.taper != nullptr ? rawGlobal.taper->load (std::memory_order_relaxed) : 0.0f;
+    const float drg  = rawGlobal.drag != nullptr ? rawGlobal.drag->load (std::memory_order_relaxed) : 0.0f;
+    const int pre    = rawGlobal.preampModel != nullptr ? juce::roundToInt (rawGlobal.preampModel->load (std::memory_order_relaxed)) : 0;
+    const float swl  = rawGlobal.inputSwell != nullptr ? rawGlobal.inputSwell->load (std::memory_order_relaxed) : 0.0f;
+    const int dac    = rawGlobal.dacModel != nullptr ? juce::roundToInt (rawGlobal.dacModel->load (std::memory_order_relaxed)) : 0;
+    const int clk    = rawGlobal.clockMult != nullptr ? juce::roundToInt (rawGlobal.clockMult->load (std::memory_order_relaxed)) : 0;
+    const float dck  = rawGlobal.duck != nullptr ? rawGlobal.duck->load (std::memory_order_relaxed) : 0.0f;
+    const bool fbc   = rawGlobal.fbComp != nullptr && rawGlobal.fbComp->load (std::memory_order_relaxed) > 0.5f;
+    const bool frz   = rawGlobal.freeze != nullptr && rawGlobal.freeze->load (std::memory_order_relaxed) > 0.5f;
+    const bool doff  = rawGlobal.delayOff != nullptr && rawGlobal.delayOff->load (std::memory_order_relaxed) > 0.5f;
+    const int xov    = rawGlobal.xoverMode != nullptr ? juce::roundToInt (rawGlobal.xoverMode->load (std::memory_order_relaxed)) : 0;
+    const int st     = rawGlobal.stereoMode != nullptr ? juce::roundToInt (rawGlobal.stereoMode->load (std::memory_order_relaxed)) : 0;
+    const float wid  = rawGlobal.stereoWidth != nullptr ? rawGlobal.stereoWidth->load (std::memory_order_relaxed) : 1.0f;
+    const int era    = rawGlobal.eraMode != nullptr ? juce::roundToInt (rawGlobal.eraMode->load (std::memory_order_relaxed)) : 0;
+    const float dens = rawGlobal.echoDensity != nullptr ? rawGlobal.echoDensity->load (std::memory_order_relaxed) : 0.0f;
+
+    return (sp != 0) || (std::abs (tapr) > 0.005f) || (drg > 0.005f) || (pre != 0)
+        || (swl > 0.005f) || (dac != 0) || (clk != 0) || (dck > 0.005f)
+        || fbc || frz || doff || (xov != 0) || (st != 0) || (std::abs (wid - 1.0f) > 0.005f)
+        || (era != 0) || (dens > 0.005f)
+        || hasActiveTapShapeSettings() || hasActiveLooperSettings()
+        || hasMorphSnapshot (0) || hasMorphSnapshot (1);
 }
 
 bool MegaDelayProcessor::hasActiveTapShapeSettings() const noexcept
@@ -1959,6 +1987,10 @@ void MegaDelayProcessor::loadStateFromXml (const juce::XmlElement& root)
 
 void MegaDelayProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
+    constexpr int kMaxStateBytes = 64 * 1024 * 1024;
+    if (data == nullptr || sizeInBytes <= 0 || sizeInBytes > kMaxStateBytes)
+        return;
+
     if (auto root = getXmlFromBinary (data, sizeInBytes))
         loadStateFromXml (*root);
 }
@@ -2037,7 +2069,12 @@ bool MegaDelayProcessor::saveUserPreset (const juce::String& presetName, juce::F
 
 bool MegaDelayProcessor::loadUserPresetFromFile (const juce::File& file)
 {
+    constexpr juce::int64 kMaxPresetFileBytes = 64LL * 1024LL * 1024LL;
     if (! file.existsAsFile())
+        return false;
+
+    const auto fileBytes = file.getSize();
+    if (fileBytes <= 0 || fileBytes > kMaxPresetFileBytes)
         return false;
 
     auto xml = juce::parseXML (file);
