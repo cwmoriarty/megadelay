@@ -1,0 +1,37 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+    paths: ['src/**', 'CMakeLists.txt', '.github/workflows/test.yml']
+  pull_request:
+    paths: ['src/**', 'CMakeLists.txt', '.github/workflows/test.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  macos_tests:
+    name: Build and test (macOS arm64)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Clone JUCE 9.0.6
+        run: |
+          git clone --depth 1 --branch 9.0.6 https://github.com/juce-framework/JUCE.git "$HOME/JUCE"
+
+      - name: Configure and build
+        run: |
+          cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64
+          cmake --build build --config Release --target MegaDelayTests --parallel
+
+      - name: Run headless tests
+        run: |
+          if [ -x build/MegaDelayTests_artefacts/Release/MegaDelayTests ]; then
+            ./build/MegaDelayTests_artefacts/Release/MegaDelayTests
+          elif [ -x build/MegaDelayTests_artefacts/MegaDelayTests ]; then
+            ./build/MegaDelayTests_artefacts/MegaDelayTests
+          else
+            echo "MegaDelayTests binary not found" && exit 1
+          fi

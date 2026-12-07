@@ -217,9 +217,11 @@ private:
     void processChunk (int chunkSamples, juce::AudioPlayHead* activePlayHead, bool isBypassed);
     void applyTapRestores (std::array<PendingTapRestore, kNumTaps> restores);
     std::unique_ptr<juce::XmlElement> createStateXml (const juce::String& presetNameAttr = {}) const;
-    void loadStateFromXml (const juce::XmlElement& root);
+    bool loadStateFromXml (const juce::XmlElement& root);
     void startDefaultPluginScanIfEmpty();
 
+    class AutomationPoller;
+    std::unique_ptr<AutomationPoller> automationPoller;
     class AutoPluginScanner;
     std::unique_ptr<AutoPluginScanner> autoScanner;
 

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <vector>
+
 #include "PluginHostSlot.h"
 #include <juce_dsp/juce_dsp.h>
 #include <array>
@@ -10,6 +12,8 @@ static constexpr int kDefaultTaps = 8;
 static constexpr int kMaxTaps = 16;
 static constexpr int kNumTaps = kMaxTaps;
 static constexpr double kMaxDelaySec = 9.0;
+// Audio is processed in chunks of at most this many samples, so feedback timing does not depend on the host buffer size.
+static constexpr int kMaxInternalChunk = 128;
 static constexpr int kNumSubdivs = 15;
 static constexpr int kNumPitchChoices = 7;
 
@@ -75,7 +79,7 @@ public:
 
     float getMaxDelaySamples() const noexcept { return maxDelaySamples; }
     double getSampleRate() const noexcept { return sampleRate; }
-    float getPerformanceTimeScale() const noexcept { return currentPerfTimeScale; }
+    float getPerformanceTimeScale() const noexcept { return currentPerfTimeScale.load (std::memory_order_relaxed); }
 
 private:
     static float readLagrange (const float* buf, int totalSize, int writeIdx, float delaySamples) noexcept;
@@ -104,9 +108,10 @@ private:
     double wowPhase = 0.0;
     double flutterPhase = 0.0;
     float currentWowSamples = 0.0f;
+    std::vector<float> modLagPerSample; // wow/flutter + brake lag for each sample of the current block
 
     // Momentary Rubberneck & Tape Brake state
-    float currentPerfTimeScale = 1.0f;
+    std::atomic<float> currentPerfTimeScale { 1.0f };
     float brakeSpeed = 1.0f;
     float brakeFreezeLag = 0.0f;
 
@@ -231,7 +236,7 @@ private:
     juce::dsp::StateVariableTPTFilter<float> synthFilter2;
     juce::AudioBuffer<float> drySlotBuffer;
 
-    static constexpr int kHaasBufSize = 2048;
+    static constexpr int kHaasBufSize = 8192;
     juce::AudioBuffer<float> haasBuffer;
     int haasWritePos = 0;
 

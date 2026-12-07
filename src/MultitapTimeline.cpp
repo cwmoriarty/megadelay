@@ -229,6 +229,11 @@ void MultitapTimeline::endActiveGestures() noexcept
         activeFreeGestureParam->endChangeGesture();
         activeFreeGestureParam = nullptr;
     }
+    if (activeFreeFlagGestureParam != nullptr)
+    {
+        activeFreeFlagGestureParam->endChangeGesture();
+        activeFreeFlagGestureParam = nullptr;
+    }
 }
 
 juce::String MultitapTimeline::getTooltip()
@@ -894,6 +899,10 @@ void MultitapTimeline::mouseDrag (const juce::MouseEvent& e)
             activeTimeGestureParam->beginChangeGesture();
         if (activeFreeGestureParam != nullptr)
             activeFreeGestureParam->beginChangeGesture();
+
+        activeFreeFlagGestureParam = apvts.getParameter (tapId (draggedTap, "freeTime"));
+        if (activeFreeFlagGestureParam != nullptr)
+            activeFreeFlagGestureParam->beginChangeGesture();
     }
 
     const auto plot = getPlotBounds();
@@ -901,8 +910,14 @@ void MultitapTimeline::mouseDrag (const juce::MouseEvent& e)
 
     // 1. Vertical -> Tap Gain (0.0 .. 2.0)
     const float normY = juce::jlimit (0.0f, 1.0f, (plot.getBottom() - e.position.y) / plot.getHeight());
+    // The drawn handle shows the tapered gain, so undo the taper to make the handle follow the cursor
+    float taperAmt = 0.0f;
+    if (const auto* taperRaw = apvts.getRawParameterValue ("taper"))
+        taperAmt = taperRaw->load (std::memory_order_relaxed);
+    const float taperFactor = juce::jmax (0.05f, Layer2Routing::computeTaperGain (taperAmt, draggedTap, proc.getActiveTapCount()));
+    const float rawGainTarget = juce::jlimit (0.0f, 2.0f, (normY * 2.0f) / taperFactor);
     if (auto* gainParam = apvts.getParameter (tapId (draggedTap, "gain")))
-        gainParam->setValueNotifyingHost (gainParam->convertTo0to1 (normY * 2.0f));
+        gainParam->setValueNotifyingHost (gainParam->convertTo0to1 (rawGainTarget));
 
     // 2. Horizontal -> Fluid free delay by default; snap to subdivision when Shift is held
     const float normX = juce::jlimit (0.0f, 4.0f, (e.position.x - plot.getX()) / plot.getWidth());

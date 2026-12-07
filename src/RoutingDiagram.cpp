@@ -109,7 +109,7 @@ void drawLs2OutputTerminal (juce::Graphics& g, float arrowTailX, float cy)
                 false);
 }
 
-void drawTimePillOnConnector (juce::Graphics& g, juce::Point<float> centre, const juce::String& text, bool bright)
+juce::Rectangle<float> drawTimePillOnConnector (juce::Graphics& g, juce::Point<float> centre, const juce::String& text, bool bright)
 {
     g.setFont (juce::FontOptions ("Google Sans", 9.0f, juce::Font::bold));
     const float w = juce::jmax (38.0f, std::ceil (juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), text)) + 8.0f);
@@ -122,6 +122,7 @@ void drawTimePillOnConnector (juce::Graphics& g, juce::Point<float> centre, cons
 
     g.setColour (bright ? juce::Colour (kRdAccentGreen) : juce::Colour (kRdTextSecond));
     g.drawText (text, pill, juce::Justification::centred, false);
+    return pill;
 }
 
 // Physical chamfered magnetic tape head mounted against the tape ribbon at `tapePt` along `outwardNormal`
@@ -408,6 +409,7 @@ RoutingDiagram::RoutingDiagram (MegaDelayProcessor& processor)
 
 RoutingDiagram::~RoutingDiagram()
 {
+    cancelTimeEdit();
     cancelNameEdit();
     endActiveGesture();
 }
@@ -570,11 +572,172 @@ void RoutingDiagram::cancelNameEdit()
     repaint();
 }
 
+void RoutingDiagram::addPill (juce::Rectangle<float> rect, int tap, float baseMs, float valueMs) const
+{
+    if (numPillHits < kNumTaps)
+        pillHits[static_cast<size_t> (numPillHits++)] = { rect, tap, baseMs, valueMs };
+}
+
+int RoutingDiagram::hitTestTimePill (juce::Point<float> pt) const noexcept
+{
+    for (int i = 0; i < numPillHits; ++i)
+        if (pillHits[static_cast<size_t> (i)].rect.expanded (2.0f).contains (pt))
+            return i;
+    return -1;
+}
+
+void RoutingDiagram::beginTimeEdit (int pillIndex)
+{
+    if (pillIndex < 0 || pillIndex >= numPillHits)
+        return;
+
+    const auto pill = pillHits[static_cast<size_t> (pillIndex)];
+    if (pill.tap < 0 || pill.tap >= proc.getActiveTapCount())
+        return;
+
+    commitNameEdit();
+    cancelTimeEdit();
+
+    editingTimeTap = pill.tap;
+    editingTimeBaseMs = pill.baseMs;
+    editingTimeStartMs = juce::Time::getMillisecondCounter();
+
+    auto ed = std::make_unique<juce::TextEditor> ("TimeEditor");
+    ed->setMultiLine (false);
+    ed->setReturnKeyStartsNewLine (false);
+    ed->setScrollbarsShown (false);
+    ed->setWantsKeyboardFocus (true);
+    ed->setInputRestrictions (8, "0123456789.");
+    ed->setJustification (juce::Justification::centred);
+    ed->setFont (juce::FontOptions ("Google Sans", 10.0f, juce::Font::bold));
+    ed->setIndents (2, 1);
+    ed->setBorder (juce::BorderSize<int> (1));
+    ed->setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff0a0e0c));
+    ed->setColour (juce::TextEditor::textColourId, juce::Colour (kRdAccentGreen));
+    ed->setColour (juce::TextEditor::highlightColourId, juce::Colour (0x4474c69d));
+    ed->setColour (juce::TextEditor::highlightedTextColourId, juce::Colour (kRdTextWhite));
+    ed->setColour (juce::TextEditor::outlineColourId, juce::Colour (kRdAccentGreen));
+    ed->setColour (juce::TextEditor::focusedOutlineColourId, juce::Colour (0xff8fd4b2));
+    ed->setText (juce::String (pill.valueMs, 1), false);
+    ed->selectAll();
+
+    const auto area = pill.rect.withSizeKeepingCentre (juce::jmax (64.0f, pill.rect.getWidth()), 16.0f)
+                          .toNearestInt().constrainedWithin (getLocalBounds().reduced (4));
+    ed->setBounds (area);
+
+    juce::Component::SafePointer<RoutingDiagram> safeThis (this);
+    ed->onReturnKey = [safeThis] { if (safeThis != nullptr) safeThis->commitTimeEdit(); };
+    ed->onEscapeKey = [safeThis] { if (safeThis != nullptr) safeThis->cancelTimeEdit(); };
+    ed->onFocusLost = [safeThis]
+    {
+        if (safeThis == nullptr || safeThis->timeEditor == nullptr)
+            return;
+
+        if ((juce::Time::getMillisecondCounter() - safeThis->editingTimeStartMs) < 180u)
+        {
+            safeThis->timeEditor->grabKeyboardFocus();
+            return;
+        }
+        safeThis->commitTimeEdit();
+    };
+
+    timeEditor = std::move (ed);
+    addAndMakeVisible (*timeEditor);
+    timeEditor->toFront (true);
+
+    juce::Component::SafePointer<juce::TextEditor> safeEd (timeEditor.get());
+    juce::MessageManager::callAsync ([safeEd]
+    {
+        if (safeEd != nullptr && safeEd->isShowing())
+        {
+            safeEd->grabKeyboardFocus();
+            safeEd->selectAll();
+        }
+    });
+    repaint();
+}
+
+void RoutingDiagram::commitTimeEdit()
+{
+    if (timeEditor == nullptr)
+        return;
+
+    const int tap = editingTimeTap;
+    const float baseMs = editingTimeBaseMs;
+    editingTimeTap = -1;
+
+    auto ed = std::move (timeEditor);
+    ed->onReturnKey = nullptr;
+    ed->onEscapeKey = nullptr;
+    ed->onFocusLost = nullptr;
+
+    const auto text = ed->getText().trim();
+    removeChildComponent (ed.get());
+
+    if (tap >= 0 && tap < proc.getActiveTapCount() && text.containsAnyOf ("0123456789"))
+    {
+        const float typed = static_cast<float> (text.getDoubleValue());
+        if (std::isfinite (typed) && typed > 0.0f)
+            proc.setTapFreeDelayMs (tap, baseMs + typed);
+    }
+    repaint();
+}
+
+void RoutingDiagram::cancelTimeEdit()
+{
+    if (timeEditor == nullptr)
+        return;
+
+    editingTimeTap = -1;
+    auto ed = std::move (timeEditor);
+    ed->onReturnKey = nullptr;
+    ed->onEscapeKey = nullptr;
+    ed->onFocusLost = nullptr;
+    removeChildComponent (ed.get());
+    repaint();
+}
+
+void RoutingDiagram::quantizeTapDelay (int tapIndex)
+{
+    if (tapIndex < 0 || tapIndex >= proc.getActiveTapCount())
+        return;
+
+    auto& apvts = proc.getAPVTS();
+    const float currentMs = proc.getTapEffectiveDelayMs (tapIndex);
+
+    float baseMs = 500.0f;
+    if (const auto* timeRaw = apvts.getRawParameterValue ("timeMs"))
+        baseMs = juce::jmax (1.0f, timeRaw->load (std::memory_order_relaxed));
+
+    int bestIdx = 0;
+    double bestDiff = 1.0e9;
+    for (int s = 0; s < kNumSubdivs; ++s)
+    {
+        const double candidateMs = static_cast<double> (baseMs) * static_cast<double> (kSubdivTable[static_cast<size_t> (s)].multiplier);
+        const double diff = std::abs (candidateMs - static_cast<double> (currentMs));
+        if (diff < bestDiff)
+        {
+            bestDiff = diff;
+            bestIdx = s;
+        }
+    }
+
+    proc.clearTapFreeTime (tapIndex);
+    if (auto* subdivParam = apvts.getParameter (rdTapParamId (tapIndex, "subdiv")))
+    {
+        subdivParam->beginChangeGesture();
+        subdivParam->setValueNotifyingHost (subdivParam->convertTo0to1 (static_cast<float> (bestIdx)));
+        subdivParam->endChangeGesture();
+    }
+    repaint();
+}
+
 void RoutingDiagram::setCircularMode (bool circular) noexcept
 {
     if (circularMode != circular)
     {
         commitNameEdit();
+        cancelTimeEdit();
         circularMode = circular;
         hoveredTap = -1;
         repaint();
@@ -672,6 +835,9 @@ int RoutingDiagram::hitTestTapNode (juce::Point<float> pt) const noexcept
 
 juce::String RoutingDiagram::getTooltip()
 {
+    if (hoveredPill >= 0 && activeTap < 0)
+        return "Click: edit. Shift: quantize";
+
     const int idx = activeTap >= 0 ? activeTap : hoveredTap;
     if (idx >= 0 && idx < proc.getActiveTapCount())
         return "Click to rename";
@@ -892,8 +1058,8 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
             outLoop->order[k] = headOrder[k];
     }
 
-    const float startAng = -1.78f; // ~11:20
-    const float endAng   =  2.76f; // ~8:15 (leaves left-side return arc back to REC head)
+    const float startAng = -0.95f; // ~1:30, heads sit on the right and bottom of the loop
+    const float endAng   =  2.10f; // ~6:45
     const float cardW = (outActiveCount > 10) ? 116.0f : 148.0f;
     const float cardH = (outActiveCount > 10) ? 23.0f : 28.0f;
     const juce::Rectangle<float> safeZone (14.0f, 14.0f, juce::jmax (cardW + 16.0f, W - 126.0f), juce::jmax (cardH + 16.0f, H - 28.0f));
@@ -920,6 +1086,7 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
         }
         else
         {
+            info.segmentBaseMs = (rank == 0) ? 0.0f : prevParallelDelay;
             info.segmentMs = (rank == 0) ? info.delayMs : juce::jmax (0.0f, info.delayMs - prevParallelDelay);
             prevParallelDelay = info.delayMs;
         }
@@ -1003,6 +1170,8 @@ void RoutingDiagram::paint (juce::Graphics& g)
     g.setColour (juce::Colour (0x0e74c69d));
     for (float gx = glass.getX() + 28.0f; gx < glass.getRight() - 16.0f; gx += 36.0f)
         g.drawVerticalLine (juce::roundToInt (gx), glass.getY() + 10.0f, glass.getBottom() - 10.0f);
+
+    numPillHits = 0;
 
     std::array<TapLayoutInfo, kNumTaps> layout {};
     int activeCount = 0;
@@ -1135,7 +1304,7 @@ void RoutingDiagram::paintSchematic (juce::Graphics& g,
             g.fillEllipse (busInX - 2.5f, info.connStart.y - 2.5f, 5.0f, 5.0f);
 
         const auto connMid = (info.connStart + info.connEnd) * 0.5f;
-        drawTimePillOnConnector (g, connMid, formatMsShort (info.delayMs), info.audible);
+        addPill (drawTimePillOnConnector (g, connMid, formatMsShort (info.delayMs), info.audible), i, 0.0f, info.delayMs);
 
         const bool isChainEnd = (i == activeCount - 1) || ! layout[static_cast<size_t> (i + 1)].isSerial;
         if (isChainEnd)
@@ -1262,14 +1431,48 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
     const float outArrowTailX = outCollectX + 14.0f;
     const juce::Point<float> outCollectPt (outCollectX, cy);
 
-    for (int i = 0; i < activeCount; ++i)
+    // Output wires: each card leaves to the right, runs down its own vertical lane, and joins the
+    // output node on one shared line. Cards farther from the node's height use lanes closer to the
+    // node, so wires never cross. Corners are rounded.
     {
-        const bool isChainEnd = (i == activeCount - 1) || ! layout[static_cast<size_t> (i + 1)].isSerial;
-        if (isChainEnd && layout[static_cast<size_t> (i)].audible)
+        std::vector<int> wired;
+        for (int i = 0; i < activeCount; ++i)
         {
-            const auto fromPt = layout[static_cast<size_t> (i)].box.getConstrainedPoint (outCollectPt);
-            g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.18f));
-            g.drawLine (fromPt.x, fromPt.y, outCollectPt.x - 8.0f, outCollectPt.y, 1.0f);
+            const bool isChainEnd = (i == activeCount - 1) || ! layout[static_cast<size_t> (i + 1)].isSerial;
+            if (isChainEnd && layout[static_cast<size_t> (i)].audible)
+                wired.push_back (i);
+        }
+
+        std::stable_sort (wired.begin(), wired.end(), [&] (int a, int b)
+        {
+            return std::abs (layout[static_cast<size_t> (a)].box.getCentreY() - cy)
+                 < std::abs (layout[static_cast<size_t> (b)].box.getCentreY() - cy);
+        });
+
+        const float laneMin = maxTagRight + 10.0f;
+        const float laneMax = outCollectX - 16.0f;
+        const float laneStep = wired.size() > 1
+                                   ? juce::jlimit (2.0f, 6.0f, (laneMax - laneMin) / static_cast<float> (wired.size() - 1))
+                                   : 0.0f;
+
+        for (size_t k = 0; k < wired.size(); ++k)
+        {
+            const auto& box = layout[static_cast<size_t> (wired[k])].box;
+            const float yc = box.getCentreY();
+            const float laneX = juce::jmin (laneMin + static_cast<float> (k) * laneStep, laneMax);
+
+            juce::Path wire;
+            wire.startNewSubPath (box.getRight(), yc);
+            if (std::abs (yc - cy) > 1.0f)
+            {
+                wire.lineTo (laneX, yc);
+                wire.lineTo (laneX, cy);
+            }
+            wire.lineTo (outCollectPt.x - 8.0f, cy);
+
+            g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.4f));
+            g.strokePath (wire.createPathWithRoundedCorners (8.0f),
+                          juce::PathStrokeType (1.3f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
     }
 
@@ -1317,7 +1520,7 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
             g.strokePath (serialArc, juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
             const juce::Point<float> midSerialPt = (p0 + ctrl * 2.0f + p2) * 0.25f;
-            drawTimePillOnConnector (g, midSerialPt, formatMsShort (info.segmentMs), info.audible);
+            addPill (drawTimePillOnConnector (g, midSerialPt, formatMsShort (info.segmentMs), info.audible), tapIdx, 0.0f, info.segmentMs);
         }
         else
         {
@@ -1326,7 +1529,7 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
             const juce::String msLabel = (rank == 0)
                                              ? formatMsShort (info.segmentMs)
                                              : ("+" + formatMsShort (info.segmentMs));
-            drawTimePillOnConnector (g, midTapePt, msLabel, info.audible);
+            addPill (drawTimePillOnConnector (g, midTapePt, msLabel, info.audible), tapIdx, info.segmentBaseMs, info.segmentMs);
         }
 
         // Short lead wire from the rear of the magnetic head to its label/level tag
@@ -1373,19 +1576,22 @@ void RoutingDiagram::resized()
 
 void RoutingDiagram::mouseMove (const juce::MouseEvent& e)
 {
-    const int hit = hitTestTapNode (e.position);
-    if (hit != hoveredTap)
+    const int pill = hitTestTimePill (e.position);
+    const int hit = pill >= 0 ? -1 : hitTestTapNode (e.position);
+    if (hit != hoveredTap || pill != hoveredPill)
     {
         hoveredTap = hit;
+        hoveredPill = pill;
         repaint();
     }
 }
 
 void RoutingDiagram::mouseExit (const juce::MouseEvent&)
 {
-    if (hoveredTap != -1)
+    if (hoveredTap != -1 || hoveredPill != -1)
     {
         hoveredTap = -1;
+        hoveredPill = -1;
         repaint();
     }
 }
@@ -1393,7 +1599,18 @@ void RoutingDiagram::mouseExit (const juce::MouseEvent&)
 void RoutingDiagram::mouseDown (const juce::MouseEvent& e)
 {
     commitNameEdit();
+    commitTimeEdit();
     endActiveGesture();
+
+    pressedPill = hitTestTimePill (e.position);
+    if (pressedPill >= 0)
+    {
+        activeTap = -1;
+        hoveredTap = -1;
+        dragThresholdMet = false;
+        return;
+    }
+
     activeTap = hitTestTapNode (e.position);
     hoveredTap = activeTap;
     dragThresholdMet = false;
@@ -1433,6 +1650,20 @@ void RoutingDiagram::mouseDrag (const juce::MouseEvent& e)
 
 void RoutingDiagram::mouseUp (const juce::MouseEvent& e)
 {
+    if (pressedPill >= 0)
+    {
+        const int pill = pressedPill;
+        pressedPill = -1;
+        if (pill < numPillHits && hitTestTimePill (e.position) == pill && ! e.mouseWasDraggedSinceMouseDown())
+        {
+            if (e.mods.isShiftDown())
+                quantizeTapDelay (pillHits[static_cast<size_t> (pill)].tap);
+            else
+                beginTimeEdit (pill);
+        }
+        return;
+    }
+
     const bool wasDragged = dragThresholdMet;
     const int releasedTap = activeTap;
 
@@ -1468,6 +1699,9 @@ void RoutingDiagram::mouseUp (const juce::MouseEvent& e)
 
 void RoutingDiagram::mouseDoubleClick (const juce::MouseEvent& e)
 {
+    if (hitTestTimePill (e.position) >= 0)
+        return;
+
     cancelNameEdit();
     const int hit = hitTestTapNode (e.position);
     if (hit >= 0 && onOpenTapGui != nullptr)

@@ -51,6 +51,7 @@ private:
         juce::Point<float> headNormal { 0.0f, -1.0f };
         float headAngle = 0.0f;
         float segmentMs = 0.0f;
+        float segmentBaseMs = 0.0f; // delay already used by the previous parallel head
         float delayMs = 0.0f;
         float gainLinear = 0.75f;
         float cpuPercent = 0.0f;
@@ -103,6 +104,21 @@ private:
                         const TapeLoopMetrics& loop) const;
 
     int hitTestTapNode (juce::Point<float> pt) const noexcept;
+
+    // Clickable time pills (recorded while painting)
+    struct PillHit
+    {
+        juce::Rectangle<float> rect;
+        int tap = -1;
+        float baseMs = 0.0f;  // added to the typed value to get the tap's absolute delay
+        float valueMs = 0.0f; // value shown in the pill
+    };
+    void addPill (juce::Rectangle<float> rect, int tap, float baseMs, float valueMs) const;
+    int hitTestTimePill (juce::Point<float> pt) const noexcept;
+    void beginTimeEdit (int pillIndex);
+    void commitTimeEdit();
+    void cancelTimeEdit();
+    void quantizeTapDelay (int tapIndex);
     void beginNameEdit (int tapIndex);
     void updateNameEditorBounds();
     void endActiveGesture() noexcept;
@@ -112,6 +128,15 @@ private:
     float playheadPhase = 0.08f;
     std::array<float, kNumTaps> tapPulseEnv {};
     uint64_t lastVisualHash = 0;
+
+    mutable std::array<PillHit, kNumTaps> pillHits {};
+    mutable int numPillHits = 0;
+    int hoveredPill = -1;
+    int pressedPill = -1;
+    std::unique_ptr<juce::TextEditor> timeEditor;
+    int editingTimeTap = -1;
+    float editingTimeBaseMs = 0.0f;
+    juce::uint32 editingTimeStartMs = 0;
 
     std::unique_ptr<juce::TextEditor> nameEditor;
     int editingTap = -1;

@@ -358,6 +358,7 @@ private:
         bool mutedState = false;
         float fxDividerY = 0.0f;
         juce::Rectangle<float> badgeBounds;
+        int badgeClickToken = 0;
         juce::Point<float> ledCentre;
         std::array<float, 4> stageArrowPos { 0.0f, 0.0f, 0.0f, 0.0f };
 

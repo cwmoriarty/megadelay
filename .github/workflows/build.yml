@@ -26,6 +26,13 @@ jobs:
           ref: ${{ inputs.git_ref }}
           path: repo
 
+      - name: Check version matches CMakeLists.txt
+        run: |
+          CMAKE_VERSION=$(grep -E '^project\(MegaDelay VERSION' repo/CMakeLists.txt | sed -E 's/.*VERSION ([0-9.]+).*/\1/')
+          if [ "$CMAKE_VERSION" != "${{ inputs.version }}" ]; then
+            echo "Input version ${{ inputs.version }} does not match CMakeLists.txt version $CMAKE_VERSION" && exit 1
+          fi
+
       - name: Clone JUCE 9.0.6
         run: |
           git clone --depth 1 --branch 9.0.6 https://github.com/juce-framework/JUCE.git "$HOME/JUCE"
@@ -43,6 +50,8 @@ jobs:
             ./build/MegaDelayTests_artefacts/Release/MegaDelayTests
           elif [ -x build/MegaDelayTests_artefacts/MegaDelayTests ]; then
             ./build/MegaDelayTests_artefacts/MegaDelayTests
+          else
+            echo "MegaDelayTests binary not found" && exit 1
           fi
 
       - name: Package macos_arm64 zip (signed & notarized if secrets present)
@@ -58,7 +67,7 @@ jobs:
           else
             ART="build/MegaDelay_artefacts"
           fi
-          if [ -n "$DEVELOPER_ID_CERT_BASE64" ] && [ -n "$DEVELOPER_ID_CERT_PASSWORD" ] && [ -n "$APPLE_NOTARY_KEY_BASE64" ]; then
+          if [ -n "$DEVELOPER_ID_CERT_BASE64" ] && [ -n "$DEVELOPER_ID_CERT_PASSWORD" ] && [ -n "$APPLE_NOTARY_KEY_BASE64" ] && [ -n "$APPLE_NOTARY_KEY_ID" ] && [ -n "$APPLE_NOTARY_ISSUER_ID" ]; then
             ./repo/scripts/sign-macos-release.sh "$ART" "MegaDelay-${{ inputs.version }}-macos_arm64.zip"
           else
             mkdir -p stage_mac
@@ -112,6 +121,9 @@ jobs:
           } elseif (Test-Path "build/MegaDelayTests_artefacts/MegaDelayTests.exe") {
             & "build/MegaDelayTests_artefacts/MegaDelayTests.exe"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            Write-Error "MegaDelayTests.exe not found"
+            exit 1
           }
 
       - name: Package win32 zip

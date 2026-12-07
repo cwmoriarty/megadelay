@@ -1024,7 +1024,7 @@ MegaDelayEditor::ZoneBDrawer::ZoneBDrawer (MegaDelayEditor& ownerEditor, MegaDel
 
     configureSmallLabel (dacLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
     addAndMakeVisible (dacLabel);
-    configureVfdComboBox (dacBox, { "Clean", "Tape", "BBD", "12-Bit", "16-Bit", "ADM" }, "Delay clock voicing");
+    configureVfdComboBox (dacBox, { "Clean", "Tape", "BBD", "12-Bit", "10-Bit", "ADM" }, "Delay clock voicing");
     addAndMakeVisible (dacBox);
     dacAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, "dacModel", dacBox);
 
@@ -1776,8 +1776,27 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
 
 MegaDelayEditor::TapStrip::~TapStrip()
 {
-    cancelNameEdit();
-    cancelDelayEdit();
+    // Tear the inline editors down without touching the parent editor, whose members may already be gone.
+    // A pending rename is kept, not reverted.
+    if (nameEditor != nullptr)
+    {
+        auto ed = std::move (nameEditor);
+        ed->onTextChange = nullptr;
+        ed->onReturnKey = nullptr;
+        ed->onEscapeKey = nullptr;
+        ed->onFocusLost = nullptr;
+        proc.setTapCustomName (index, ed->getText());
+        removeChildComponent (ed.get());
+    }
+
+    if (delayEditor != nullptr)
+    {
+        auto ed = std::move (delayEditor);
+        ed->onReturnKey = nullptr;
+        ed->onEscapeKey = nullptr;
+        ed->onFocusLost = nullptr;
+        removeChildComponent (ed.get());
+    }
 }
 
 void MegaDelayEditor::TapStrip::updateDelayEditorBounds()
@@ -1888,10 +1907,12 @@ void MegaDelayEditor::TapStrip::commitDelayEdit()
     ed->onEscapeKey = nullptr;
     ed->onFocusLost = nullptr;
 
-    const auto cleaned = ed->getText().toUpperCase().trimCharactersAtEnd ("MS ").trim();
+    const auto upper = ed->getText().toUpperCase().trim();
+    const bool inSeconds = upper.endsWithChar ('S') && ! upper.endsWith ("MS"); // "0.5 s" means seconds
+    const auto cleaned = upper.trimCharactersAtEnd ("MS ").trim();
     if (cleaned.isNotEmpty() && cleaned.containsAnyOf ("0123456789"))
     {
-        const float parsedMs = static_cast<float> (cleaned.getDoubleValue());
+        const float parsedMs = static_cast<float> (cleaned.getDoubleValue()) * (inSeconds ? 1000.0f : 1.0f);
         if (std::isfinite (parsedMs) && parsedMs > 0.0f)
         {
             proc.setTapFreeDelayMs (index, parsedMs);
@@ -2057,7 +2078,10 @@ juce::String MegaDelayEditor::TapStrip::getTooltip()
     if (! fxBayActive && delayReadoutLabel.isVisible() && delayReadoutLabel.getBounds().expanded (2).contains (mouseLocal))
         return "Double-click to edit";
 
-    return "Click to rename";
+    if (titleLabel.getBounds().expanded (2).contains (mouseLocal))
+        return "Click to rename";
+
+    return {};
 }
 
 void MegaDelayEditor::TapStrip::mouseMove (const juce::MouseEvent& e)
@@ -2099,7 +2123,21 @@ void MegaDelayEditor::TapStrip::mouseUp (const juce::MouseEvent& e)
     {
         if (badgeBounds.expanded (2.0f).contains (e.position))
         {
-            triggerLoadOrClear();
+            if (proc.getSlot (index).hasInstance())
+            {
+                // Wait out the double-click window so a double-click opens the GUI instead of clearing the plugin
+                const int token = ++badgeClickToken;
+                juce::Component::SafePointer<TapStrip> safeThis (this);
+                juce::Timer::callAfterDelay (juce::MouseEvent::getDoubleClickTimeout() + 40, [safeThis, token]
+                {
+                    if (safeThis != nullptr && safeThis->badgeClickToken == token)
+                        safeThis->triggerLoadOrClear();
+                });
+            }
+            else
+            {
+                triggerLoadOrClear();
+            }
             return;
         }
 
@@ -2111,6 +2149,7 @@ void MegaDelayEditor::TapStrip::mouseUp (const juce::MouseEvent& e)
 
 void MegaDelayEditor::TapStrip::mouseDoubleClick (const juce::MouseEvent& e)
 {
+    ++badgeClickToken; // cancels a pending badge clear
     cancelNameEdit();
     if (! fxBayActive && delayReadoutLabel.isVisible() && delayReadoutLabel.getBounds().expanded (2).toFloat().contains (e.position))
     {
@@ -3963,7 +4002,7 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
     killDryAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, "killDry", killDryBtn);
 
     configureToggleTextButton (trailsBtn);
-    trailsBtn.setTooltip ("Bypass delay trails");
+    trailsBtn.setTooltip ("Echoes ring after bypass");
     addAndMakeVisible (trailsBtn);
     trailsAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, "trails", trailsBtn);
 
@@ -4092,6 +4131,16 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
         tapStrips[static_cast<size_t> (i)] = std::move (strip);
     }
 
+    {
+        juce::Component::SafePointer<MegaDelayEditor> safeEd (this);
+        for (int i = 0; i < kNumTaps; ++i)
+            proc.getSlot (i).onPluginReplaced = [safeEd, i]
+            {
+                if (safeEd != nullptr)
+                    safeEd->closeHostWindow (i);
+            };
+    }
+
     sendLookAndFeelChange();
 
     setResizable (true, true);
@@ -4103,6 +4152,8 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
 MegaDelayEditor::~MegaDelayEditor()
 {
     stopTimer();
+    for (int i = 0; i < kNumTaps; ++i)
+        proc.getSlot (i).onPluginReplaced = nullptr;
     voiceDrawer.releaseMomentarySwitches();
     activeFileChooser.reset();
     closeScannerDialog();
@@ -4565,8 +4616,6 @@ void MegaDelayEditor::timerCallback()
         presetBtn.repaint();
     }
 
-    proc.pollVstMacroAutomation();
-    proc.pollMorphAutomation();
     voiceDrawer.refreshMacroMapState();
 
     const bool voiceLit = voiceDrawerOpen || proc.hasActiveGlobalZoneBEffects();
@@ -5276,6 +5325,8 @@ void MegaDelayEditor::openScannerDialog()
     opts.resizable = true;
 
     scannerWindow = opts.launchAsync();
+    if (scannerWindow != nullptr)
+        scannerWindow->setResizeLimits (480, 320, 2000, 1400);
 }
 
 void MegaDelayEditor::closeScannerDialog()

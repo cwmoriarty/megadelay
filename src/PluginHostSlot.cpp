@@ -164,6 +164,10 @@ bool HostedSlot::loadPluginInstance (std::unique_ptr<juce::AudioPluginInstance> 
         newInst->setChannelLayoutOfBus (false, 0, juce::AudioChannelSet::stereo());
     }
 
+    // The tap path is stereo. Refuse plugins whose main buses ended up wider than that.
+    if (newInst->getMainBusNumInputChannels() > 2 || newInst->getMainBusNumOutputChannels() > 2)
+        return false;
+
     newInst->setRateAndBufferSizeDetails (sr, bs);
 
     if (initialState != nullptr && initialState->getSize() > 0)
@@ -194,42 +198,48 @@ bool HostedSlot::loadPluginInstance (std::unique_ptr<juce::AudioPluginInstance> 
         description = desc;
     }
 
-    auto* oldHandle = handle.exchange (newHandle.release(), std::memory_order_acq_rel);
+    if (onPluginReplaced != nullptr && handle.load (std::memory_order_acquire) != nullptr)
+        onPluginReplaced();
+
+    auto* oldHandle = handle.exchange (newHandle.release(), std::memory_order_seq_cst);
     if (oldHandle != nullptr)
-    {
-        if (deletionPool != nullptr)
-            deletionPool->retire (oldHandle, &activeReaders);
-        else
-        {
-            if (oldHandle->plugin != nullptr)
-                oldHandle->plugin->releaseResources();
-            delete oldHandle;
-        }
-    }
+        retireHandle (oldHandle, deletionPool);
 
     return true;
 }
 
 void HostedSlot::unload (DeletionPool* deletionPool)
 {
-    latencySamples.store (0, std::memory_order_release);
-    estimatedRamBytes.store (0, std::memory_order_release);
+    if (onPluginReplaced != nullptr && handle.load (std::memory_order_acquire) != nullptr)
+        onPluginReplaced();
+
     {
         const juce::ScopedLock sl (metaLock);
         description.reset();
     }
 
-    if (auto* oldHandle = handle.exchange (nullptr, std::memory_order_acq_rel))
+    if (auto* oldHandle = handle.exchange (nullptr, std::memory_order_seq_cst))
+        retireHandle (oldHandle, deletionPool);
+
+    latencySamples.store (0, std::memory_order_release);
+    estimatedRamBytes.store (0, std::memory_order_release);
+}
+
+void HostedSlot::retireHandle (LoadedPluginHandle* oldHandle, DeletionPool* deletionPool)
+{
+    if (deletionPool != nullptr)
     {
-        if (deletionPool != nullptr)
-            deletionPool->retire (oldHandle, &activeReaders);
-        else
-        {
-            if (oldHandle->plugin != nullptr)
-                oldHandle->plugin->releaseResources();
-            delete oldHandle;
-        }
+        deletionPool->retire (oldHandle, &activeReaders);
+        return;
     }
+
+    // No pool: wait (briefly) for the audio thread to leave the old plugin before deleting it
+    for (int i = 0; i < 200 && activeReaders.load (std::memory_order_seq_cst) > 0; ++i)
+        juce::Thread::sleep (1);
+
+    if (oldHandle->plugin != nullptr)
+        oldHandle->plugin->releaseResources();
+    delete oldHandle;
 }
 
 void HostedSlot::prepare (double sampleRate, int blockSize)
@@ -265,9 +275,9 @@ void HostedSlot::processAudio (juce::AudioBuffer<float>& stereoBuffer,
                                juce::MidiBuffer& scratchMidi,
                                juce::AudioPlayHead* playHead)
 {
-    activeReaders.fetch_add (1, std::memory_order_acquire);
+    activeReaders.fetch_add (1, std::memory_order_seq_cst);
 
-    if (auto* current = handle.load (std::memory_order_acquire))
+    if (auto* current = handle.load (std::memory_order_seq_cst))
     {
         if (auto* inst = current->plugin.get())
         {
@@ -288,7 +298,8 @@ void HostedSlot::processAudio (juce::AudioBuffer<float>& stereoBuffer,
                 juce::AudioBuffer<float> pluginView (current->scratchBuffer.getArrayOfWritePointers(), usedCh, n);
                 inst->processBlock (pluginView, scratchMidi);
 
-                latencySamples.store (juce::jmax (0, inst->getLatencySamples()), std::memory_order_release);
+                if (handle.load (std::memory_order_acquire) == current)
+                    latencySamples.store (juce::jmax (0, inst->getLatencySamples()), std::memory_order_release);
 
                 const int outCh = inst->getTotalNumOutputChannels();
                 if (outCh >= 2)
@@ -349,9 +360,11 @@ bool HostedSlot::getState (juce::PluginDescription& outDesc, juce::MemoryBlock& 
     }
 
     outChunk.reset();
-    if (auto* current = handle.load (std::memory_order_acquire))
+    activeReaders.fetch_add (1, std::memory_order_seq_cst);
+    if (auto* current = handle.load (std::memory_order_seq_cst))
         if (current->plugin != nullptr)
             current->plugin->getStateInformation (outChunk);
+    activeReaders.fetch_sub (1, std::memory_order_release);
 
     return true;
 }

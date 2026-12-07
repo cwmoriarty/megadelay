@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <atomic>
 #include <memory>
@@ -45,6 +47,10 @@ public:
     };
 
     HostedSlot() = default;
+
+    // Called on the message thread just before the loaded plugin is replaced or unloaded,
+    // so the editor can close windows that show the old plugin.
+    std::function<void()> onPluginReplaced;
     ~HostedSlot();
 
     bool loadPlugin (const juce::PluginDescription& desc,
@@ -87,6 +93,8 @@ public:
 private:
     mutable juce::CriticalSection metaLock;
     std::optional<juce::PluginDescription> description;
+
+    void retireHandle (LoadedPluginHandle* oldHandle, DeletionPool* deletionPool);
 
     std::atomic<LoadedPluginHandle*> handle { nullptr };
     mutable std::atomic<int> activeReaders { 0 };

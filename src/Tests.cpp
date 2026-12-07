@@ -1743,7 +1743,7 @@ public:
 
 void testMacroParameterPickerAndUserPresets()
 {
-    EXPECT_TRUE (juce::String (JucePlugin_VersionString) == "1.5.5");
+    EXPECT_TRUE (juce::String (JucePlugin_VersionString) == "1.5.6");
 
     MegaDelayProcessor proc;
     proc.prepareToPlay (48000.0, 128);
@@ -2525,6 +2525,63 @@ void testUiPolishAndPresetSizeGuard()
     proc.setStateInformation (nullptr, 0);
     proc.setStateInformation ("x", 70 * 1024 * 1024);
 }
+
+void testAuditFixes()
+{
+    // Host bypass passes the input through, even with Kill Dry on
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (48000.0, 128);
+        setBoolParam (p, "killDry", true);
+        setBoolParam (p, "trails", false);
+        juce::MidiBuffer midi;
+        juce::AudioBuffer<float> buf (2, 128);
+        for (int ch = 0; ch < 2; ++ch)
+            for (int s = 0; s < 128; ++s)
+                buf.setSample (ch, s, 0.5f);
+        p.processBlockBypassed (buf, midi);
+        EXPECT_NEAR (buf.getSample (0, 64), 0.5f, 1.0e-6);
+        EXPECT_NEAR (buf.getSample (1, 64), 0.5f, 1.0e-6);
+    }
+
+    // Reported tail covers the echoes even with Trails off
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (48000.0, 128);
+        setBoolParam (p, "trails", false);
+        setFloatParam (p, "feedback", 0.5f);
+        EXPECT_TRUE (p.getTailLengthSeconds() > 0.1);
+        EXPECT_TRUE (p.getTailLengthSeconds() <= 60.0);
+    }
+
+    // XML that is not a MegaDelay state is rejected
+    {
+        MegaDelayProcessor p;
+        const auto bogus = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("megadelay_bogus_test.mdpreset");
+        bogus.replaceWithText ("<NotAMegaDelayState/>");
+        EXPECT_TRUE (! p.loadUserPresetFromFile (bogus));
+        bogus.deleteFile();
+    }
+
+    // Names that map to the same legal file name do not overwrite each other
+    {
+        MegaDelayProcessor p;
+        const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("megadelay_collision_test");
+        dir.deleteRecursively();
+        dir.createDirectory();
+        p.setUserPresetsDirectoryForTest (dir);
+        juce::File f1, f2;
+        EXPECT_TRUE (p.saveUserPreset ("A/B", &f1));
+        EXPECT_TRUE (p.saveUserPreset ("A:B", &f2));
+        EXPECT_TRUE (f1 != f2);
+        EXPECT_TRUE (p.getUserPresetFiles().size() == 2);
+        // Saving the same name again reuses its own file
+        juce::File f3;
+        EXPECT_TRUE (p.saveUserPreset ("A/B", &f3));
+        EXPECT_TRUE (f3 == f1);
+        dir.deleteRecursively();
+    }
+}
 } // namespace
 
 int main (int argc, char** argv)
@@ -2537,6 +2594,7 @@ int main (int argc, char** argv)
     testStateV2AndV1Migration();
     testMultitapTimeline();
     testIdleViewsSkipRepaint();
+    testAuditFixes();
     testEditorDynamicShrinkLinearSlidersAndLabels();
     testNaNAndInfDoNotPoisonTapFilters();
     testTimelineDragThresholdAndGestures();

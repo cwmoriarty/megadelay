@@ -64,6 +64,7 @@ private:
     juce::RangedAudioParameter* activeGainGestureParam = nullptr;
     juce::RangedAudioParameter* activeTimeGestureParam = nullptr;
     juce::RangedAudioParameter* activeFreeGestureParam = nullptr;
+    juce::RangedAudioParameter* activeFreeFlagGestureParam = nullptr;
     std::array<float, kNumTaps> tapVuEnv {};
     std::array<float, kNumTaps> tapPeakHold {};
     uint64_t lastVisualHash = 0;

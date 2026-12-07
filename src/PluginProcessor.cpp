@@ -15,6 +15,23 @@ juce::String tapParamName (int tapIndex, const char* suffix)
 }
 } // namespace
 
+// Applies A/B Morph and VST Macro automation on the message thread even when no editor is open.
+class MegaDelayProcessor::AutomationPoller : private juce::Timer
+{
+public:
+    explicit AutomationPoller (MegaDelayProcessor& ownerProc) : proc (ownerProc) { startTimerHz (30); }
+    ~AutomationPoller() override { stopTimer(); }
+
+private:
+    void timerCallback() override
+    {
+        proc.pollVstMacroAutomation();
+        proc.pollMorphAutomation();
+    }
+
+    MegaDelayProcessor& proc;
+};
+
 class MegaDelayProcessor::AutoPluginScanner : private juce::Timer
 {
 public:
@@ -157,7 +174,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
 
     layout.add (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { "dacModel", 1 }, "Clock Voicing",
-        juce::StringArray { "Clean", "Tape", "BBD", "12-Bit", "16-Bit", "ADM" }, 0));
+        juce::StringArray { "Clean", "Tape", "BBD", "12-Bit", "10-Bit", "ADM" }, 0));
 
     layout.add (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { "clockMult", 1 }, "Clock Multiply",
@@ -446,10 +463,12 @@ MegaDelayProcessor::MegaDelayProcessor()
 
     prepareToPlay (44100.0, 512);
     startDefaultPluginScanIfEmpty();
+    automationPoller = std::make_unique<AutomationPoller> (*this);
 }
 
 MegaDelayProcessor::~MegaDelayProcessor()
 {
+    automationPoller.reset();
     autoScanner.reset();
     knownPlugins.removeChangeListener (this);
     saveKnownPluginsCache();
@@ -568,8 +587,20 @@ bool MegaDelayProcessor::isBusesLayoutSupported (const BusesLayout& layouts) con
 
 double MegaDelayProcessor::getTailLengthSeconds() const
 {
-    const bool trailsEnabled = rawGlobal.trails != nullptr && rawGlobal.trails->load (std::memory_order_relaxed) > 0.5f;
-    return trailsEnabled ? kMaxDelaySec : 0.0;
+    // Longest tap delay, repeated until feedback decays below about -60 dB (capped at 60 s)
+    double longestSec = 0.0;
+    const int active = getActiveTapCount();
+    for (int i = 0; i < active; ++i)
+        longestSec = juce::jmax (longestSec, static_cast<double> (getTapEffectiveDelayMs (i)) * 0.001);
+
+    const double fb = rawGlobal.feedback != nullptr ? static_cast<double> (rawGlobal.feedback->load (std::memory_order_relaxed)) : 0.0;
+    double repeats = 1.0;
+    if (fb >= 0.99)
+        repeats = 60.0;
+    else if (fb > 0.01)
+        repeats = 1.0 + std::log (0.001) / std::log (fb);
+
+    return juce::jlimit (0.0, 60.0, longestSec * repeats);
 }
 
 namespace
@@ -936,11 +967,7 @@ void MegaDelayProcessor::processInternal (juce::AudioBuffer<float>& buffer, juce
         }
         wasBypassedLastBlock = true;
         inputSendNeedsSnap = true;
-
-        const bool killDry = rawGlobal.killDry->load (std::memory_order_relaxed) > 0.5f;
-        if (killDry)
-            buffer.clear();
-        return;
+        return; // host bypass passes the input straight through
     }
 
     wasBypassedLastBlock = isBypassed;
@@ -948,7 +975,7 @@ void MegaDelayProcessor::processInternal (juce::AudioBuffer<float>& buffer, juce
     int offset = 0;
     while (offset < totalSamples)
     {
-        const int chunk = juce::jmin (allocatedBlockSize, totalSamples - offset);
+        const int chunk = juce::jmin (allocatedBlockSize, kMaxInternalChunk, totalSamples - offset);
 
         const float* inL = buffer.getReadPointer (0, offset);
         const float* inR = numHostCh >= 2 ? buffer.getReadPointer (1, offset) : inL;
@@ -960,7 +987,15 @@ void MegaDelayProcessor::processInternal (juce::AudioBuffer<float>& buffer, juce
 
         buffer.copyFrom (0, offset, outScratchBuf, 0, 0, chunk);
         if (numHostCh >= 2)
+        {
             buffer.copyFrom (1, offset, outScratchBuf, 1, 0, chunk);
+        }
+        else
+        {
+            // Mono host layout: fold the stereo wet/dry result instead of dropping the right channel
+            buffer.addFrom (0, offset, outScratchBuf, 1, 0, chunk);
+            buffer.applyGain (0, offset, chunk, 0.5f);
+        }
 
         for (int ch = 2; ch < numHostCh; ++ch)
             buffer.clear (ch, offset, chunk);
@@ -1327,7 +1362,11 @@ void MegaDelayProcessor::setTapSerialBlendParam (int tapIndex, float blend)
 
     const float clamped = juce::jlimit (0.0f, 1.0f, blend);
     if (auto* param = apvts.getParameter (tapParamId (tapIndex, "serial")))
+    {
+        param->beginChangeGesture();
         param->setValueNotifyingHost (param->convertTo0to1 (clamped));
+        param->endChangeGesture();
+    }
 }
 
 bool MegaDelayProcessor::isFeedbackAllTaps() const noexcept
@@ -1862,16 +1901,16 @@ void MegaDelayProcessor::applyTapRestores (std::array<PendingTapRestore, kNumTap
     }
 }
 
-void MegaDelayProcessor::loadStateFromXml (const juce::XmlElement& root)
+bool MegaDelayProcessor::loadStateFromXml (const juce::XmlElement& root)
 {
     if (root.hasTagName (apvts.state.getType()))
     {
         apvts.replaceState (juce::ValueTree::fromXml (root));
-        return;
+        return true;
     }
 
     if (! root.hasTagName ("MegaDelayState"))
-        return;
+        return false;
 
     const int stateVersion = root.getIntAttribute ("version", 1);
 
@@ -2017,6 +2056,7 @@ void MegaDelayProcessor::loadStateFromXml (const juce::XmlElement& root)
                 safeThis->applyTapRestores (std::move (r));
         });
     }
+    return true;
 }
 
 void MegaDelayProcessor::setStateInformation (const void* data, int sizeInBytes)
@@ -2026,7 +2066,15 @@ void MegaDelayProcessor::setStateInformation (const void* data, int sizeInBytes)
         return;
 
     if (auto root = getXmlFromBinary (data, sizeInBytes))
-        loadStateFromXml (*root);
+    {
+        if (loadStateFromXml (*root))
+        {
+            // Host recall replaces whatever user preset was active
+            const juce::ScopedLock sl (userPresetLock);
+            activeUserPresetFile = juce::File();
+            activeUserPresetName.clear();
+        }
+    }
 }
 
 juce::File MegaDelayProcessor::getUserPresetsDirectory() const
@@ -2092,7 +2140,21 @@ bool MegaDelayProcessor::saveUserPreset (const juce::String& presetName, juce::F
     if (safeStem.isEmpty())
         return false;
 
-    const auto target = getUserPresetsDirectory().getChildFile (safeStem + ".mdpreset");
+    // Different names can map to the same legal file name, so never overwrite another preset's file
+    const auto dir = getUserPresetsDirectory();
+    auto target = dir.getChildFile (safeStem + ".mdpreset");
+    for (int n = 2; n < 1000 && target.existsAsFile(); ++n)
+    {
+        bool sameName = false;
+        if (auto existing = juce::parseXML (target))
+        {
+            const auto stored = existing->getStringAttribute ("presetName").trim();
+            sameName = stored.isEmpty() ? (target.getFileNameWithoutExtension() == cleanName) : (stored == cleanName);
+        }
+        if (sameName)
+            break;
+        target = dir.getChildFile (safeStem + " (" + juce::String (n) + ").mdpreset");
+    }
     if (! saveUserPresetToFile (target, cleanName))
         return false;
 
@@ -2121,7 +2183,8 @@ bool MegaDelayProcessor::loadUserPresetFromFile (const juce::File& file)
     if (xml == nullptr)
         return false;
 
-    loadStateFromXml (*xml);
+    if (! loadStateFromXml (*xml))
+        return false;
 
     {
         const juce::ScopedLock sl (userPresetLock);

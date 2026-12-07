@@ -43,7 +43,7 @@ Quick reference for controls, routing, and shortcuts in **MegaDelay MD-1** (`VST
 - **`GRID` & `Shape`**: Choose `Subdiv`, `Golden`, `Bounce`, or `Euclid` tap spacing. Click `Shape` for `SWING`, `FEEL` (rush/drag), `SPREAD`, `SKEW` (non-linear curve), and `RAND` jitter.
 - **`TAPER` & `DRAG`**: Tilt tap levels across early/late taps (`TAPER`) or cluster taps into smeared bursts (`DRAG`).
 - **`PRE`, `DRIVE`, `SWELL`**: Input preamp saturation (`Clean`, `EP-3`, `DMM`, `Tube`, `Tape`), drive amount, and input auto-swell.
-- **`DAC` & `CLK`**: Repeat path character (`Clean`, `Tape`, `BBD`, `12-Bit`, `16-Bit`, `ADM`) and delay clock multiplier (`1X`, `2X`, `4X`, `8X` — higher multipliers lower the repeat sample rate for a darker, grittier tone; they do not extend max delay time).
+- **`DAC` & `CLK`**: Repeat path character (`Clean`, `Tape`, `BBD`, `12-Bit`, `10-Bit`, `ADM`) and delay clock multiplier (`1X`, `2X`, `4X`, `8X` — higher multipliers lower the repeat sample rate for a darker, grittier tone; they do not extend max delay time).
 - **`DUCK`, `FB Comp`, `Freeze`, `Loop`, `Dly Off`**:
   - `DUCK` lowers wet repeats while input plays; `FB Comp` tames runaway feedback.
   - `Freeze` locks the buffer; `Loop` sets freeze behavior (`Lock`, `Overdub`, `Replace`) plus `1/2 Spd` and `Reverse` playback.

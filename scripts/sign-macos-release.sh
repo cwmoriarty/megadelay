@@ -5,7 +5,7 @@
 #   ./scripts/sign-macos-release.sh <artefacts_dir> <output_zip>
 #
 # Example:
-#   ./scripts/sign-macos-release.sh build/MegaDelay_artefacts/Release dist/MegaDelay-1.5.0-macos_arm64.zip
+#   ./scripts/sign-macos-release.sh build/MegaDelay_artefacts/Release dist/MegaDelay-<version>-macos_arm64.zip
 set -euo pipefail
 
 if [[ $# -lt 2 ]]; then
