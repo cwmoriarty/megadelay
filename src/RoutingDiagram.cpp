@@ -109,6 +109,29 @@ void drawLs2OutputTerminal (juce::Graphics& g, float arrowTailX, float cy)
                 false);
 }
 
+// The tape loop is a rounded rectangle (a superellipse), like a tape path around two reels
+constexpr float kLoopExp = 3.0f;
+
+juce::Point<float> loopPoint (float cx, float cy, float rx, float ry, float ang) noexcept
+{
+    const float c = std::cos (ang);
+    const float s = std::sin (ang);
+    const float e = 2.0f / kLoopExp;
+    return { cx + std::copysign (std::pow (std::abs (c), e), c) * rx,
+             cy + std::copysign (std::pow (std::abs (s), e), s) * ry };
+}
+
+juce::Point<float> loopNormal (float cx, float cy, float rx, float ry, float ang) noexcept
+{
+    const auto p = loopPoint (cx, cy, rx, ry, ang);
+    const float dx = (p.x - cx) / rx;
+    const float dy = (p.y - cy) / ry;
+    juce::Point<float> n (std::copysign (std::pow (std::abs (dx), kLoopExp - 1.0f), dx) / rx,
+                          std::copysign (std::pow (std::abs (dy), kLoopExp - 1.0f), dy) / ry);
+    const float len = n.getDistanceFromOrigin();
+    return len > 1.0e-5f ? n / len : juce::Point<float> (0.0f, -1.0f);
+}
+
 juce::Rectangle<float> drawTimePillOnConnector (juce::Graphics& g, juce::Point<float> centre, const juce::String& text, bool bright)
 {
     g.setFont (juce::FontOptions ("Google Sans", 9.0f, juce::Font::bold));
@@ -1074,11 +1097,8 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
         const float frac = (static_cast<float> (rank) + 0.35f) / (static_cast<float> (outActiveCount) + 0.2f);
         const float ang = startAng + frac * (endAng - startAng);
         info.headAngle = ang;
-        info.headTapePt = { cx + std::cos (ang) * rx, cy + std::sin (ang) * ry };
-
-        juce::Point<float> norm (std::cos (ang) / rx, std::sin (ang) / ry);
-        const float nLen = norm.getDistanceFromOrigin();
-        info.headNormal = (nLen > 1.0e-5f) ? (norm / nLen) : juce::Point<float> (0.0f, -1.0f);
+        info.headTapePt = loopPoint (cx, cy, rx, ry, ang);
+        info.headNormal = loopNormal (cx, cy, rx, ry, ang);
 
         if (info.isSerial)
         {
@@ -1110,10 +1130,10 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
             const auto c = bi.getCentre();
             const float ex = (c.x - cx) / (keepOutRx + bi.getWidth() * 0.46f);
             const float ey = (c.y - cy) / (keepOutRy + bi.getHeight() * 0.46f);
-            const float eDistSq = ex * ex + ey * ey;
-            if (eDistSq < 1.0f)
+            const float eDist = std::pow (std::abs (ex), kLoopExp) + std::pow (std::abs (ey), kLoopExp);
+            if (eDist < 1.0f)
             {
-                const float len = std::sqrt (juce::jmax (1.0e-4f, eDistSq));
+                const float len = std::pow (juce::jmax (1.0e-4f, eDist), 1.0f / kLoopExp);
                 const float pushScale = (1.0f / len) - 1.0f;
                 bi = bi.translated ((c.x - cx) * pushScale * 0.65f, (c.y - cy) * pushScale * 0.65f)
                        .constrainedWithin (safeZone);
@@ -1122,8 +1142,8 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
             for (int j = i + 1; j < outActiveCount; ++j)
             {
                 auto& bj = outLayout[static_cast<size_t> (j)].box;
-                const auto expI = bi.expanded (2.5f);
-                const auto expJ = bj.expanded (2.5f);
+                const auto expI = bi.expanded (5.0f);
+                const auto expJ = bj.expanded (5.0f);
                 if (expI.intersects (expJ))
                 {
                     const float overlapX = juce::jmin (expI.getRight(), expJ.getRight()) - juce::jmax (expI.getX(), expJ.getX());
@@ -1346,8 +1366,8 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
         feedbackPct = fbRaw->load (std::memory_order_relaxed) * 100.0f;
 
     // 1. Interior tape transport reels & guide rollers so the loop reads as a physical endless tape transport
-    const float reelOffset = rx * 0.40f;
-    const float reelR = juce::jlimit (22.0f, 36.0f, juce::jmin (rx, ry) * 0.27f);
+    const float reelOffset = rx * 0.42f;
+    const float reelR = juce::jlimit (26.0f, 46.0f, juce::jmin (rx, ry) * 0.34f);
     for (float side : { -1.0f, 1.0f })
     {
         const float rcx = cx + side * reelOffset;
@@ -1369,15 +1389,14 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
     }
 
     // Precision tape guide rollers inside the loop corners
-    for (float ga : { -2.65f, -0.50f, 0.65f, 2.50f })
+    for (float ga : { -2.65f, -0.50f, 0.65f })
     {
-        const float gx = cx + std::cos (ga) * (rx - 10.0f);
-        const float gy = cy + std::sin (ga) * (ry - 10.0f);
+        const auto gp = loopPoint (cx, cy, rx - 12.0f, ry - 12.0f, ga);
         g.setColour (juce::Colour (0xff121a16));
-        g.fillEllipse (gx - 5.5f, gy - 5.5f, 11.0f, 11.0f);
+        g.fillEllipse (gp.x - 5.5f, gp.y - 5.5f, 11.0f, 11.0f);
         g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.45f));
-        g.drawEllipse (gx - 5.5f, gy - 5.5f, 11.0f, 11.0f, 1.1f);
-        g.fillEllipse (gx - 1.6f, gy - 1.6f, 3.2f, 3.2f);
+        g.drawEllipse (gp.x - 5.5f, gp.y - 5.5f, 11.0f, 11.0f, 1.1f);
+        g.fillEllipse (gp.x - 1.6f, gp.y - 1.6f, 3.2f, 3.2f);
     }
 
     // Center loop length readout
@@ -1388,10 +1407,21 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
                 juce::Justification::centred, false);
 
     // 2. Continuous magnetic tape ribbon + animated moving tape-oxide dashes
+    juce::Path tapePath;
+    constexpr int kTapeSteps = 160;
+    for (int k = 0; k <= kTapeSteps; ++k)
+    {
+        const auto pt = loopPoint (cx, cy, rx, ry, twoPi * static_cast<float> (k) / static_cast<float> (kTapeSteps));
+        if (k == 0)
+            tapePath.startNewSubPath (pt);
+        else
+            tapePath.lineTo (pt);
+    }
+    tapePath.closeSubPath();
     g.setColour (juce::Colour (0xff0b120f));
-    g.drawEllipse (cx - rx - 2.0f, cy - ry - 2.0f, (rx + 2.0f) * 2.0f, (ry + 2.0f) * 2.0f, 5.0f);
+    g.strokePath (tapePath, juce::PathStrokeType (5.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.72f));
-    g.drawEllipse (cx - rx, cy - ry, rx * 2.0f, ry * 2.0f, 2.2f);
+    g.strokePath (tapePath, juce::PathStrokeType (2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
     constexpr int kTapeMarks = 36;
     for (int m = 0; m < kTapeMarks; ++m)
@@ -1399,14 +1429,14 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
         const float a0 = (static_cast<float> (m) / static_cast<float> (kTapeMarks) + playheadPhase) * twoPi;
         const float a1 = a0 + 0.045f;
         g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.38f));
-        g.drawLine (cx + std::cos (a0) * (rx - 3.0f), cy + std::sin (a0) * (ry - 3.0f),
-                    cx + std::cos (a1) * (rx - 3.0f), cy + std::sin (a1) * (ry - 3.0f), 1.3f);
+        const auto m0 = loopPoint (cx, cy, rx - 3.0f, ry - 3.0f, a0);
+        const auto m1 = loopPoint (cx, cy, rx - 3.0f, ry - 3.0f, a1);
+        g.drawLine (m0.x, m0.y, m1.x, m1.y, 1.3f);
     }
 
     // 3. Record Head (REC) + LS-2 "INPUT ->" terminal at top-left of tape loop
-    const juce::Point<float> recTapePt (cx + std::cos (loop.recAngle) * rx, cy + std::sin (loop.recAngle) * ry);
-    juce::Point<float> recNorm (std::cos (loop.recAngle) / rx, std::sin (loop.recAngle) / ry);
-    recNorm /= juce::jmax (1.0e-5f, recNorm.getDistanceFromOrigin());
+    const auto recTapePt = loopPoint (cx, cy, rx, ry, loop.recAngle);
+    const auto recNorm = loopNormal (cx, cy, rx, ry, loop.recAngle);
     const auto recOuterPt = recTapePt + recNorm * 14.0f;
 
     const float inTipX = juce::jmax (74.0f, recOuterPt.x - 28.0f);
@@ -1497,8 +1527,9 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
 
         // Directional chevron on the tape entering this head
         const float enterAng = currAng - 0.07f;
-        const juce::Point<float> enterPt (cx + std::cos (enterAng) * rx, cy + std::sin (enterAng) * ry);
-        const float tangentAng = std::atan2 (std::cos (enterAng) * ry, -std::sin (enterAng) * rx);
+        const auto enterPt = loopPoint (cx, cy, rx, ry, enterAng);
+        const auto enterNext = loopPoint (cx, cy, rx, ry, enterAng + 0.02f);
+        const float tangentAng = std::atan2 (enterNext.y - enterPt.y, enterNext.x - enterPt.x);
         drawArrowHead (g, enterPt, tangentAng, 5.2f, 3.0f,
                        info.audible ? juce::Colour (kRdAccentGreen) : juce::Colour (kRdWireDim));
 
@@ -1508,8 +1539,7 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
             const auto& prevInfo = layout[static_cast<size_t> (loop.order[static_cast<size_t> (rank - 1)])];
             const juce::Point<float> p0 = prevInfo.headTapePt;
             const juce::Point<float> p2 = info.headTapePt;
-            const juce::Point<float> ctrl (cx + std::cos (midAng) * (rx * 0.66f),
-                                           cy + std::sin (midAng) * (ry * 0.64f));
+            const auto ctrl = loopPoint (cx, cy, rx * 0.66f, ry * 0.64f, midAng);
 
             juce::Path serialArc;
             serialArc.startNewSubPath (p0);
@@ -1525,7 +1555,7 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
         else
         {
             // Parallel head: MS written directly on the tape line segment between the previous head and this head
-            const juce::Point<float> midTapePt (cx + std::cos (midAng) * rx, cy + std::sin (midAng) * ry);
+            const auto midTapePt = loopPoint (cx, cy, rx, ry, midAng);
             const juce::String msLabel = (rank == 0)
                                              ? formatMsShort (info.segmentMs)
                                              : ("+" + formatMsShort (info.segmentMs));
@@ -1548,7 +1578,7 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
     {
         const float lastAng = layout[static_cast<size_t> (loop.order[static_cast<size_t> (activeCount - 1)])].headAngle;
         const float returnMidAng = 0.5f * (lastAng + (loop.recAngle + twoPi));
-        const juce::Point<float> fbTapePt (cx + std::cos (returnMidAng) * rx, cy + std::sin (returnMidAng) * ry);
+        const auto fbTapePt = loopPoint (cx, cy, rx, ry, returnMidAng);
         const juce::String fbPrefix = proc.isFeedbackAllTaps() ? "FB ALL " : "FB LAST ";
         drawTimePillOnConnector (g, fbTapePt, fbPrefix + juce::String (juce::roundToInt (feedbackPct)) + "%", feedbackPct > 0.5f);
     }

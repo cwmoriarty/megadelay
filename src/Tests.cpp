@@ -1743,7 +1743,7 @@ public:
 
 void testMacroParameterPickerAndUserPresets()
 {
-    EXPECT_TRUE (juce::String (JucePlugin_VersionString) == "1.5.6");
+    EXPECT_TRUE (juce::String (JucePlugin_VersionString) == "1.5.7");
 
     MegaDelayProcessor proc;
     proc.prepareToPlay (48000.0, 128);
