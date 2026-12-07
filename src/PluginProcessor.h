@@ -129,6 +129,11 @@ public:
     float getTapCpuPercent (int index) const noexcept;
     size_t getTapMemoryBytes (int index) const noexcept;
 
+    // Cheap fingerprint of everything the timeline / routing views draw (parameters, tap names,
+    // sleeping and plugin state). The editor repaints only when this changes or audio is moving.
+    // includeStats also folds in the CPU % / RAM text shown by the routing view.
+    uint64_t getVisualStateHash (bool includeStats) const noexcept;
+
 private:
     struct RawGlobalParams
     {

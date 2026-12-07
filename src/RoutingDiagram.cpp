@@ -581,7 +581,7 @@ void RoutingDiagram::setCircularMode (bool circular) noexcept
     }
 }
 
-void RoutingDiagram::advancePlayhead (float deltaSeconds) noexcept
+bool RoutingDiagram::advancePlayhead (float deltaSeconds) noexcept
 {
     std::array<TapLayoutInfo, kNumTaps> layout {};
     int active = 0, chains = 0;
@@ -589,12 +589,10 @@ void RoutingDiagram::advancePlayhead (float deltaSeconds) noexcept
     computeLayout (layout, active, chains, maxMs);
 
     const float loopSec = juce::jmax (0.25f, maxMs * 0.001f);
-    playheadPhase = std::fmod (playheadPhase + (deltaSeconds / loopSec), 1.0f);
-    if (playheadPhase < 0.0f)
-        playheadPhase += 1.0f;
 
     // Update lock-free real-time per-tap playback pulse envelope (~110 ms smooth release)
     const float releaseDecay = std::exp (-juce::jmax (0.001f, deltaSeconds) * 9.0f);
+    bool anyLit = false;
     for (int i = 0; i < kNumTaps; ++i)
     {
         const float peak = proc.getTap (i).consumeOutputPeak();
@@ -609,12 +607,37 @@ void RoutingDiagram::advancePlayhead (float deltaSeconds) noexcept
         env = juce::jmax (targetPulse, env * releaseDecay);
         if (env < 0.005f)
             env = 0.0f;
+
+        anyLit = anyLit || env > 0.0f;
     }
+
+    // The playhead only moves while audio is flowing, so a silent diagram stays still.
+    if (anyLit)
+    {
+        playheadPhase = std::fmod (playheadPhase + (deltaSeconds / loopSec), 1.0f);
+        if (playheadPhase < 0.0f)
+            playheadPhase += 1.0f;
+    }
+
+    return anyLit;
 }
 
 void RoutingDiagram::refresh()
 {
     repaint();
+}
+
+bool RoutingDiagram::refreshIfNeeded (bool animating)
+{
+    const auto hash = proc.getVisualStateHash (true);
+    const bool changed = hash != lastVisualHash;
+    lastVisualHash = hash;
+
+    if (! (animating || changed))
+        return false;
+
+    repaint();
+    return true;
 }
 
 juce::Rectangle<float> RoutingDiagram::getTapNodeBounds (int tapIndex) const noexcept

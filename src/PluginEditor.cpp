@@ -4606,13 +4606,13 @@ void MegaDelayEditor::timerCallback()
     limiterLed.updateGainReduction (proc.consumeGainReductionDb());
     if (routingViewOpen)
     {
-        routingDiagram.advancePlayhead (1.0f / 30.0f);
-        routingDiagram.refresh();
+        const bool animating = routingDiagram.advancePlayhead (1.0f / 30.0f);
+        routingDiagram.refreshIfNeeded (animating);
     }
     else
     {
-        timeline.advanceMeters (1.0f / 30.0f);
-        timeline.refresh();
+        const bool metersMoved = timeline.advanceMeters (1.0f / 30.0f);
+        timeline.refreshIfNeeded (metersMoved);
     }
 
     for (int i = 0; i < activeTaps; ++i)

@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "MultitapTimeline.h"
+#include "RoutingDiagram.h"
 #include "PluginEditor.h"
 #include <juce_graphics/juce_graphics.h>
 #include <cmath>
@@ -189,6 +190,48 @@ void testStateV2AndV1Migration()
     v1Loaded.setStateInformation (v1Block.getData(), static_cast<int> (v1Block.getSize()));
     for (int i = 1; i < 8; ++i)
         EXPECT_NEAR (v1Loaded.getTapSerialBlend (i), 0.0f, 1e-4);
+}
+
+void testIdleViewsSkipRepaint()
+{
+    MegaDelayProcessor proc;
+    MultitapTimeline timeline (proc);
+    timeline.setBounds (0, 0, 1200, 104);
+    RoutingDiagram routing (proc);
+    routing.setBounds (0, 0, 900, 500);
+
+    // First call sees a new fingerprint, so it repaints once.
+    EXPECT_TRUE (timeline.refreshIfNeeded (false));
+    EXPECT_TRUE (routing.refreshIfNeeded (false));
+
+    // Silent and unchanged: meters are dark and nothing repaints.
+    for (int i = 0; i < 10; ++i)
+    {
+        EXPECT_TRUE (! timeline.advanceMeters (1.0f / 30.0f));
+        EXPECT_TRUE (! timeline.refreshIfNeeded (false));
+        EXPECT_TRUE (! routing.advancePlayhead (1.0f / 30.0f));
+        EXPECT_TRUE (! routing.refreshIfNeeded (false));
+    }
+
+    // A parameter, a tap count, or a tap name change repaints once, then goes quiet again.
+    if (auto* p = proc.getAPVTS().getParameter ("feedback"))
+        p->setValueNotifyingHost (0.7f);
+    EXPECT_TRUE (timeline.refreshIfNeeded (false));
+    EXPECT_TRUE (! timeline.refreshIfNeeded (false));
+    EXPECT_TRUE (routing.refreshIfNeeded (false));
+
+    proc.setTapCustomName (0, "Idle Check");
+    EXPECT_TRUE (timeline.refreshIfNeeded (false));
+    EXPECT_TRUE (routing.refreshIfNeeded (false));
+    EXPECT_TRUE (! routing.refreshIfNeeded (false));
+
+    proc.setActiveTapCount (proc.getActiveTapCount() == 4 ? 5 : 4);
+    EXPECT_TRUE (timeline.refreshIfNeeded (false));
+    EXPECT_TRUE (routing.refreshIfNeeded (false));
+
+    // Moving meters or animation always repaints.
+    EXPECT_TRUE (timeline.refreshIfNeeded (true));
+    EXPECT_TRUE (routing.refreshIfNeeded (true));
 }
 
 void testMultitapTimeline()
@@ -1700,7 +1743,7 @@ public:
 
 void testMacroParameterPickerAndUserPresets()
 {
-    EXPECT_TRUE (juce::String (JucePlugin_VersionString) == "1.5.4");
+    EXPECT_TRUE (juce::String (JucePlugin_VersionString) == "1.5.5");
 
     MegaDelayProcessor proc;
     proc.prepareToPlay (48000.0, 128);
@@ -2493,6 +2536,7 @@ int main (int argc, char** argv)
     testSafetyMeterHotAndNaN();
     testStateV2AndV1Migration();
     testMultitapTimeline();
+    testIdleViewsSkipRepaint();
     testEditorDynamicShrinkLinearSlidersAndLabels();
     testNaNAndInfDoNotPoisonTapFilters();
     testTimelineDragThresholdAndGestures();

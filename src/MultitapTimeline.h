@@ -15,8 +15,11 @@ public:
 
     std::function<void (int tapIndex)> onOpenTapGui;
 
-    void advanceMeters (float deltaSeconds) noexcept;
+    // Returns true while any meter is still lit or decaying.
+    bool advanceMeters (float deltaSeconds) noexcept;
     void refresh();
+    // Repaints only if meters moved, a tap is being dragged, or the drawn state changed.
+    bool refreshIfNeeded (bool metersMoved);
     float getAxisMaxMs() const noexcept;
     float getTapVuLevel (int tapIndex) const noexcept;
     float getFeedbackVisualLevel() const noexcept;
@@ -63,6 +66,7 @@ private:
     juce::RangedAudioParameter* activeFreeGestureParam = nullptr;
     std::array<float, kNumTaps> tapVuEnv {};
     std::array<float, kNumTaps> tapPeakHold {};
+    uint64_t lastVisualHash = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MultitapTimeline)
 };

@@ -15,8 +15,11 @@ public:
     void setCircularMode (bool circular) noexcept;
     bool isCircularMode() const noexcept { return circularMode; }
 
-    void advancePlayhead (float deltaSeconds) noexcept;
+    // Returns true while the playhead is animating (any tap pulse is lit or decaying).
+    bool advancePlayhead (float deltaSeconds) noexcept;
     void refresh();
+    // Repaints only if animating or the drawn state changed.
+    bool refreshIfNeeded (bool animating);
 
     bool isEditingTapName() const noexcept { return nameEditor != nullptr && editingTap >= 0; }
     int getEditingTapIndex() const noexcept { return editingTap; }
@@ -108,6 +111,7 @@ private:
     bool circularMode = false;
     float playheadPhase = 0.08f;
     std::array<float, kNumTaps> tapPulseEnv {};
+    uint64_t lastVisualHash = 0;
 
     std::unique_ptr<juce::TextEditor> nameEditor;
     int editingTap = -1;

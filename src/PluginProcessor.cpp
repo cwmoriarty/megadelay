@@ -1692,6 +1692,40 @@ float MegaDelayProcessor::getTapCpuPercent (int index) const noexcept
     return juce::jlimit (0.0f, 999.0f, tapCpuPct[static_cast<size_t> (index)].load (std::memory_order_relaxed));
 }
 
+uint64_t MegaDelayProcessor::getVisualStateHash (bool includeStats) const noexcept
+{
+    uint64_t h = 1469598103934665603ull;
+    const auto mix = [&h] (uint64_t v)
+    {
+        h ^= v;
+        h *= 1099511628211ull;
+    };
+
+    for (auto* p : apvts.processor.getParameters())
+        mix (static_cast<uint64_t> (std::lround (p->getValue() * 1.0e6f)));
+
+    const int active = getActiveTapCount();
+    mix (static_cast<uint64_t> (active));
+
+    for (int i = 0; i < active; ++i)
+    {
+        mix (static_cast<uint64_t> (std::lround (getTapEffectiveDelayMs (i) * 100.0f)));
+        mix (static_cast<uint64_t> (std::lround (getTapTaperedGain (i) * 1.0e5f)));
+        mix (static_cast<uint64_t> (taps[static_cast<size_t> (i)].isSleeping()));
+        mix (static_cast<uint64_t> (taps[static_cast<size_t> (i)].getSlot().hasInstance()));
+        mix (static_cast<uint64_t> (getTapCustomName (i).hashCode64()));
+        mix (static_cast<uint64_t> (taps[static_cast<size_t> (i)].getSlot().getPluginName().hashCode64()));
+
+        if (includeStats)
+        {
+            mix (static_cast<uint64_t> (std::lround (getTapCpuPercent (i))));
+            mix (static_cast<uint64_t> (getTapMemoryBytes (i) >> 18));
+        }
+    }
+
+    return h;
+}
+
 size_t MegaDelayProcessor::getTapMemoryBytes (int index) const noexcept
 {
     if (index < 0 || index >= kNumTaps)

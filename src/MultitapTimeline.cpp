@@ -240,7 +240,7 @@ juce::String MultitapTimeline::getTooltip()
     return "Drag taps freely";
 }
 
-void MultitapTimeline::advanceMeters (float deltaSeconds) noexcept
+bool MultitapTimeline::advanceMeters (float deltaSeconds) noexcept
 {
     const int active = proc.getActiveTapCount();
     bool anySolo = false;
@@ -260,6 +260,7 @@ void MultitapTimeline::advanceMeters (float deltaSeconds) noexcept
     const float vuDecay = std::exp (-dt * 8.5f);
     const float holdDecay = std::exp (-dt * 2.4f);
 
+    bool anyLit = false;
     for (int i = 0; i < kNumTaps; ++i)
     {
         const float peak = proc.getTap (i).consumeOutputPeak();
@@ -279,7 +280,11 @@ void MultitapTimeline::advanceMeters (float deltaSeconds) noexcept
         hold = juce::jmax (env, hold * holdDecay);
         if (hold < 0.01f)
             hold = 0.0f;
+
+        anyLit = anyLit || env > 0.0f || hold > 0.0f;
     }
+
+    return anyLit;
 }
 
 float MultitapTimeline::getTapVuLevel (int tapIndex) const noexcept
@@ -305,6 +310,19 @@ float MultitapTimeline::getFeedbackVisualLevel() const noexcept
 void MultitapTimeline::refresh()
 {
     repaint();
+}
+
+bool MultitapTimeline::refreshIfNeeded (bool metersMoved)
+{
+    const auto hash = proc.getVisualStateHash (false);
+    const bool changed = hash != lastVisualHash;
+    lastVisualHash = hash;
+
+    if (! (metersMoved || changed || draggedTap >= 0))
+        return false;
+
+    repaint();
+    return true;
 }
 
 juce::Rectangle<float> MultitapTimeline::getPlotBounds() const noexcept

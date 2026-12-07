@@ -43,14 +43,14 @@ Quick reference for controls, routing, and shortcuts in **MegaDelay MD-1** (`VST
 - **`GRID` & `Shape`**: Choose `Subdiv`, `Golden`, `Bounce`, or `Euclid` tap spacing. Click `Shape` for `SWING`, `FEEL` (rush/drag), `SPREAD`, `SKEW` (non-linear curve), and `RAND` jitter.
 - **`TAPER` & `DRAG`**: Tilt tap levels across early/late taps (`TAPER`) or cluster taps into smeared bursts (`DRAG`).
 - **`PRE`, `DRIVE`, `SWELL`**: Input preamp saturation (`Clean`, `EP-3`, `DMM`, `Tube`, `Tape`), drive amount, and input auto-swell.
-- **`DAC` & `CLK`**: Repeat path character (`Clean`, `Tape`, `BBD`, `12-Bit`, `16-Bit`, `ADM`) and delay clock multiplier (`1X`, `2X`, `4X`, `8X` — higher multipliers extend max delay time with classic bandwidth/clock character).
+- **`DAC` & `CLK`**: Repeat path character (`Clean`, `Tape`, `BBD`, `12-Bit`, `16-Bit`, `ADM`) and delay clock multiplier (`1X`, `2X`, `4X`, `8X` — higher multipliers lower the repeat sample rate for a darker, grittier tone; they do not extend max delay time).
 - **`DUCK`, `FB Comp`, `Freeze`, `Loop`, `Dly Off`**:
   - `DUCK` lowers wet repeats while input plays; `FB Comp` tames runaway feedback.
   - `Freeze` locks the buffer; `Loop` sets freeze behavior (`Lock`, `Overdub`, `Replace`) plus `1/2 Spd` and `Reverse` playback.
   - `Dly Off` sets zero base delay so MegaDelay works as a multi-slot parallel/serial FX rack.
 - **`HOLD` (`Rubber`, `Brake`, `Warp`)**: Momentary performance switches — hold mouse button for octave-up time glide (`Rubber`), tape motor stop (`Brake`), or runaway feedback swell (`Warp`).
 - **`MACRO` & `Map`**: One-slider control over mapped hosted plugin parameters across all taps (`Map` edits all taps in one table).
-- **`XOVR` & `XHZ`**: `24 dB/oct` Linkwitz-Riley frequency split (`Split` keeps lows clean and delays highs, or `Odd/Ev` alternates low/high bands across odd/even taps).
+- **`XOVR` & `XHZ`**: `24 dB/oct` Linkwitz-Riley frequency split (`Split` sends the first half of the taps to the low band and the second half to the high band, or `Odd/Ev` alternates low and high bands: taps 1, 3, 5… low, taps 2, 4, 6… high).
 - **`STEREO` & `WIDTH`**: Global stereo matrix (`Normal`, `PingPong`, `CrissX`, `Mid/Side`, `Haas`, `Dim-W`) and `0–200%` stereo width.
 - **`ERA` & `DENS`**: Global converter voicing (`Present`, `Past`, `Future`) and cross-coupled EchoVerb diffusion (`DENS 0–100%`) that turns discrete taps into dense reverb washes.
 - **`MORPH` (`Set A` / `Set B`)**: Click `Set A` on one sound, dial a second sound and click `Set B`, then sweep `MORPH` (`0–100%`) to blend smoothly between both states.
