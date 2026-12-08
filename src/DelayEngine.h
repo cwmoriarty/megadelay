@@ -77,7 +77,7 @@ public:
     void pushFeedback (const float* fbL, const float* fbR, int numSamples, bool freezeEnabled = false);
     void readTapSample (int sampleIdxInBlock, int blockSamples, float delaySamples, float& outL, float& outR) const noexcept;
 
-    float getMaxDelaySamples() const noexcept { return maxDelaySamples; }
+    float getMaxDelaySamples() const noexcept { return maxDelaySamples.load (std::memory_order_relaxed); }
     double getSampleRate() const noexcept { return sampleRate; }
     float getPerformanceTimeScale() const noexcept { return currentPerfTimeScale.load (std::memory_order_relaxed); }
 
@@ -91,7 +91,7 @@ private:
     int totalSize = 0;
     int writePos = 0;
     int blockStartPos = 0;
-    float maxDelaySamples = 441000.0f;
+    std::atomic<float> maxDelaySamples { 441000.0f };
     double sampleRate = 44100.0;
 
     // Input Auto-Swell state
@@ -167,7 +167,8 @@ public:
                        float targetDelaySamples,
                        const juce::AudioBuffer<float>& serialPrevBuf,
                        juce::AudioBuffer<float>& destTapBuf,
-                       int numSamples) noexcept;
+                       int numSamples,
+                       float pdcClockOffsetSamples = 0.0f) noexcept;
 
     float getEffectiveDelayMs (int tapIndex, double sampleRate) const noexcept;
 
@@ -236,13 +237,13 @@ private:
     juce::dsp::StateVariableTPTFilter<float> synthFilter2;
     juce::AudioBuffer<float> drySlotBuffer;
 
-    static constexpr int kHaasBufSize = 8192;
+    int haasBufLen = 8192;
     juce::AudioBuffer<float> haasBuffer;
     int haasWritePos = 0;
 
     // Pre-allocated granular pitch/reverse buffer (zero audio-thread allocations)
-    static constexpr int kGrainBufSize = 4096;
-    static constexpr int kGrainWindow  = 2048;
+    int grainBufLen = 4096;
+    int grainWindowSamples = 2048;
     juce::AudioBuffer<float> grainBuffer;
     int grainWritePos = 0;
     double grainPhase = 0.0;
@@ -305,7 +306,7 @@ public:
     }
 
 private:
-    static constexpr int kDimBufSize = 2048;
+    int dimBufLen = 2048;
     static constexpr int kNumDiffStages = 4;
 
     std::array<juce::dsp::IIR::Filter<float>, 2> dcBlockFb;

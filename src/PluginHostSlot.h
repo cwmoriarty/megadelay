@@ -12,6 +12,7 @@ struct LoadedPluginHandle
 {
     std::unique_ptr<juce::AudioPluginInstance> plugin;
     juce::AudioBuffer<float> scratchBuffer;
+    juce::PluginDescription description;
 };
 
 class DeletionPool : private juce::Timer
@@ -101,8 +102,9 @@ private:
     std::atomic<int> latencySamples { 0 };
     std::atomic<size_t> estimatedRamBytes { 0 };
 
-    double currentSampleRate = 44100.0;
-    int currentBlockSize = 512;
+    std::atomic<double> currentSampleRate { 44100.0 };
+    std::atomic<int> currentBlockSize { 512 };
+    std::atomic<bool> hasPreparedRate { false };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (HostedSlot)
 };

@@ -654,6 +654,14 @@ const juce::String MegaDelayProcessor::getProgramName (int index)
 {
     if (index < 0 || index >= kNumFactoryPresets)
         return {};
+
+    if (index == getCurrentProgram() && isUserPresetActive())
+    {
+        const juce::ScopedLock sl (userPresetLock);
+        if (activeUserPresetName.isNotEmpty())
+            return activeUserPresetName;
+    }
+
     return kFactoryPresetNames[index];
 }
 
@@ -882,6 +890,10 @@ void MegaDelayProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     preparedBlockSize.store (samplesPerBlock > 0 ? samplesPerBlock : 512, std::memory_order_release);
     allocatedBlockSize = safeBlock;
 
+    dryPdcRing.setSize (2, kMaxPdcRingSamples, false, true, false);
+    dryPdcRing.clear();
+    dryPdcWritePos = 0;
+
     dryBuf.setSize (2, allocatedBlockSize, false, true, false);
     tapBuf.setSize (2, allocatedBlockSize, false, true, false);
     wetAccum.setSize (2, allocatedBlockSize, false, true, false);
@@ -917,6 +929,8 @@ void MegaDelayProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 void MegaDelayProcessor::releaseResources()
 {
     clock.clear();
+    dryPdcRing.clear();
+    dryPdcWritePos = 0;
     for (auto& tap : taps)
     {
         tap.reset();
@@ -951,6 +965,8 @@ void MegaDelayProcessor::processInternal (juce::AudioBuffer<float>& buffer, juce
         if (! wasBypassedLastBlock)
         {
             clock.clear();
+            dryPdcRing.clear();
+            dryPdcWritePos = 0;
             lastTapBuf.clear();
             feedbackBuf.clear();
             serialPrevBuf.clear();
@@ -1009,6 +1025,8 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
     if (safety.consumePanic())
     {
         clock.clear();
+        dryPdcRing.clear();
+        dryPdcWritePos = 0;
         lastTapBuf.clear();
         feedbackBuf.clear();
         serialPrevBuf.clear();
@@ -1142,18 +1160,88 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
     }
 
     const double invBlockBudgetPct = (n > 0 && sr > 0.0) ? (100.0 * sr / static_cast<double> (n)) : 0.0;
+    const float maxDelaySamp = clock.getMaxDelaySamples();
+
+    // Pre-pass: compute raw tap delays and active hosted plugin latencies so uncompensated latency
+    // (such as in Delay Off multi-FX mode) is reported to the host and aligned across dry and wet paths.
+    std::array<float, kNumTaps> rawTapDelays {};
+    std::array<float, kNumTaps> tapSerialBlends {};
+    std::array<int, kNumTaps> tapPluginLats {};
+    std::array<int, kNumTaps> chainTotalLat {};
 
     for (int i = 0; i < activeTaps; ++i)
     {
-        const auto tStart = std::chrono::steady_clock::now();
-
         const auto& rp = rawTaps[static_cast<size_t> (i)];
         const int subdivIdx = juce::jlimit (0, kNumSubdivs - 1, juce::roundToInt (rp.subdiv->load (std::memory_order_relaxed)));
         const bool useFree = rp.freeTime != nullptr && rp.freeTime->load (std::memory_order_relaxed) > 0.5f;
         const float subdivMult = (useFree && rp.freeRatio != nullptr)
                                      ? rp.freeRatio->load (std::memory_order_relaxed)
                                      : kSubdivTable[static_cast<size_t> (subdivIdx)].multiplier;
+        const bool hostBypass = rp.bypass->load (std::memory_order_relaxed) > 0.5f;
+        auto& tap = taps[static_cast<size_t> (i)];
+        const bool pluginActive = tap.getSlot().hasInstance() && ! hostBypass;
 
+        rawTapDelays[static_cast<size_t> (i)] = routing.computeTapDelaySamples (
+            sr, masterTimeMs, false, 120.0, subdivMult,
+            0, false, maxDelaySamp,
+            spacingMode, i, activeTaps, dragAmt, delayOff, perfScale,
+            grooveSwing, grooveFeel, tapSpread, tapSkew, tapRandom);
+
+        tapSerialBlends[static_cast<size_t> (i)] = (i == 0 || rp.serial == nullptr)
+                                                       ? 0.0f
+                                                       : rp.serial->load (std::memory_order_relaxed);
+        tapPluginLats[static_cast<size_t> (i)] = pluginActive ? juce::jmax (0, tap.getSlot().getLatencySamples()) : 0;
+    }
+
+    int hostPdcSamples = 0;
+    {
+        int i = 0;
+        while (i < activeTaps)
+        {
+            const int root = i;
+            int sumLat = tapPluginLats[static_cast<size_t> (root)];
+            int end = root;
+            while (end + 1 < activeTaps && tapSerialBlends[static_cast<size_t> (end + 1)] >= 0.5f)
+            {
+                ++end;
+                sumLat += tapPluginLats[static_cast<size_t> (end)];
+            }
+
+            for (int k = root; k <= end; ++k)
+                chainTotalLat[static_cast<size_t> (k)] = sumLat;
+
+            bool chainAudible = false;
+            for (int k = root; k <= end; ++k)
+            {
+                const auto& rpk = rawTaps[static_cast<size_t> (k)];
+                const bool mk = rpk.mute->load (std::memory_order_relaxed) > 0.5f;
+                const bool sk = rpk.solo->load (std::memory_order_relaxed) > 0.5f;
+                if (! mk && (! anySolo || sk))
+                    chainAudible = true;
+            }
+
+            if (chainAudible)
+            {
+                const int rawFloor = static_cast<int> (std::floor (rawTapDelays[static_cast<size_t> (root)]));
+                hostPdcSamples = juce::jmax (hostPdcSamples, juce::jmax (0, sumLat - rawFloor));
+            }
+            i = end + 1;
+        }
+    }
+    hostPdcSamples = juce::jlimit (0, kMaxPdcRingSamples - 8, hostPdcSamples);
+    if (hostPdcSamples != lastReportedHostLatency)
+    {
+        lastReportedHostLatency = hostPdcSamples;
+        setLatencySamples (hostPdcSamples);
+    }
+
+    float sumAudibleTapGain = 0.0f;
+
+    for (int i = 0; i < activeTaps; ++i)
+    {
+        const auto tStart = std::chrono::steady_clock::now();
+
+        const auto& rp = rawTaps[static_cast<size_t> (i)];
         const bool hostBypass = rp.bypass->load (std::memory_order_relaxed) > 0.5f;
         const float loCutHz   = rp.loCut->load (std::memory_order_relaxed);
         const float hiCutHz   = rp.hiCut->load (std::memory_order_relaxed);
@@ -1205,20 +1293,11 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
         const float taperedGain = juce::jlimit (0.0f, 2.0f, rawGain * Layer2Routing::computeTaperGain (taperAmt, i, activeTaps));
 
         auto& tap = taps[static_cast<size_t> (i)];
-        const bool pluginActive = tap.getSlot().hasInstance() && ! hostBypass;
-        const int pluginLatency = tap.getSlot().getLatencySamples();
-
-        const float targetDelaySamples = routing.computeTapDelaySamples (
-            sr, masterTimeMs, false, 120.0, subdivMult,
-            pluginLatency, pluginActive, clock.getMaxDelaySamples(),
-            spacingMode, i, activeTaps, dragAmt, delayOff, perfScale,
-            grooveSwing, grooveFeel, tapSpread, tapSkew, tapRandom);
-
-        const float serialBlend = (i == 0 || rp.serial == nullptr)
-                                    ? 0.0f
-                                    : rp.serial->load (std::memory_order_relaxed);
+        const float targetDelaySamples = rawTapDelays[static_cast<size_t> (i)];
+        const float serialBlend = tapSerialBlends[static_cast<size_t> (i)];
+        const float pdcClockOffset = static_cast<float> (hostPdcSamples - chainTotalLat[static_cast<size_t> (i)]);
         routing.setTapSerialBlend (i, serialBlend);
-        routing.fillTapInput (i, clock, targetDelaySamples, serialView, tapView, n);
+        routing.fillTapInput (i, clock, targetDelaySamples, serialView, tapView, n, pdcClockOffset);
 
         tap.processBlock (tapView, scratchMidi, activePlayHead, hostBypass,
                           loCutHz, hiCutHz, phaseFlip, pan, taperedGain, muted, autoSleep,
@@ -1231,6 +1310,7 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
         const bool audible = ! muted && (! anySolo || soloed);
         if (audible)
         {
+            sumAudibleTapGain += taperedGain;
             wetView.addFrom (0, 0, tapView, 0, 0, n);
             wetView.addFrom (1, 0, tapView, 1, 0, n);
             lastView.copyFrom (0, 0, tapView, 0, 0, n);
@@ -1255,16 +1335,51 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
         tapCpuPct[static_cast<size_t> (i)].store (0.0f, std::memory_order_relaxed);
     }
 
+    // Keep dry PDC ring warm and delay dryView by hostPdcSamples when uncompensated hosted latency is active
+    if (dryPdcRing.getNumSamples() >= kMaxPdcRingSamples)
+    {
+        float* ringL = dryPdcRing.getWritePointer (0);
+        float* ringR = dryPdcRing.getWritePointer (1);
+        float* dViewL = dryView.getWritePointer (0);
+        float* dViewR = dryView.getWritePointer (1);
+        for (int s = 0; s < n; ++s)
+        {
+            const float inL = dViewL[s];
+            const float inR = dViewR[s];
+            ringL[dryPdcWritePos] = inL;
+            ringR[dryPdcWritePos] = inR;
+            if (hostPdcSamples > 0)
+            {
+                int rd = dryPdcWritePos - hostPdcSamples;
+                if (rd < 0)
+                    rd += kMaxPdcRingSamples;
+                dViewL[s] = ringL[rd];
+                dViewR[s] = ringR[rd];
+            }
+            if (++dryPdcWritePos >= kMaxPdcRingSamples)
+                dryPdcWritePos = 0;
+        }
+    }
+
     safety.processEchoVerbDiffusion (wetView, n, echoDensity);
 
-    const auto& fbSrc = fbAllTaps ? wetView : lastView;
-    fbView.copyFrom (0, 0, fbSrc, 0, 0, n);
-    fbView.copyFrom (1, 0, fbSrc, 1, 0, n);
-    if (! fbAllTaps && echoDensity > 0.001f)
+    const float allTapsNorm = 1.0f / juce::jmax (1.0f, sumAudibleTapGain);
+    if (fbAllTaps)
     {
-        const float fdnFeed = 0.62f * echoDensity;
-        fbView.addFrom (0, 0, wetView, 0, 0, n, fdnFeed);
-        fbView.addFrom (1, 0, wetView, 1, 0, n, fdnFeed);
+        fbView.copyFrom (0, 0, wetView, 0, 0, n);
+        fbView.copyFrom (1, 0, wetView, 1, 0, n);
+        fbView.applyGain (0, n, allTapsNorm);
+    }
+    else
+    {
+        fbView.copyFrom (0, 0, lastView, 0, 0, n);
+        fbView.copyFrom (1, 0, lastView, 1, 0, n);
+        if (echoDensity > 0.001f)
+        {
+            const float fdnFeed = 0.62f * echoDensity * allTapsNorm;
+            fbView.addFrom (0, 0, wetView, 0, 0, n, fdnFeed);
+            fbView.addFrom (1, 0, wetView, 1, 0, n, fdnFeed);
+        }
     }
     safety.processFeedbackReturn (fbView, n, feedbackAmt, fbComp, stereoMode);
     clock.pushFeedback (fbView.getReadPointer (0), fbView.getReadPointer (1), n, freezeEnabled);
@@ -1304,7 +1419,11 @@ void MegaDelayProcessor::setActiveTapCount (int count)
 {
     const int clamped = juce::jlimit (kMinTaps, kMaxTaps, count);
     if (auto* param = apvts.getParameter ("numTaps"))
+    {
+        param->beginChangeGesture();
         param->setValueNotifyingHost (param->convertTo0to1 (static_cast<float> (clamped)));
+        param->endChangeGesture();
+    }
 }
 
 bool MegaDelayProcessor::isAutoScanning() const noexcept
@@ -1377,7 +1496,11 @@ bool MegaDelayProcessor::isFeedbackAllTaps() const noexcept
 void MegaDelayProcessor::setFeedbackAllTaps (bool allTaps)
 {
     if (auto* param = apvts.getParameter ("fbAllTaps"))
+    {
+        param->beginChangeGesture();
         param->setValueNotifyingHost (allTaps ? 1.0f : 0.0f);
+        param->endChangeGesture();
+    }
 }
 
 void MegaDelayProcessor::applyVstMacroEscalation (float macroNormalized)

@@ -8,8 +8,9 @@ void Layer1Clock::prepare (double sr, int maxBlock)
 {
     sampleRate = sr > 0.0 ? sr : 44100.0;
     const int safeMaxBlock = juce::jmax (64, maxBlock);
-    maxDelaySamples = static_cast<float> (sampleRate * kMaxDelaySec);
-    totalSize = static_cast<int> (std::ceil (maxDelaySamples)) + safeMaxBlock + 16;
+    const float maxSamp = static_cast<float> (sampleRate * kMaxDelaySec);
+    maxDelaySamples.store (maxSamp, std::memory_order_relaxed);
+    totalSize = static_cast<int> (std::ceil (maxSamp)) + safeMaxBlock + 16;
 
     dryBuffer.setSize (2, totalSize, false, true, false);
     fbBuffer.setSize (2, totalSize, false, true, false);
@@ -236,6 +237,9 @@ void Layer1Clock::beginBlock (const float* dryL,
 
     const float targetBrakeSpeed = momentaryBrake ? 0.0f : 1.0f;
     const float brakeSlew = static_cast<float> (1.0 - std::exp (-1.0 / (0.18 * sampleRate)));
+    const float brakeReleaseDecay = static_cast<float> (std::exp (-1.0 / (0.0052 * sampleRate)));
+    const float swellSlowDecay = static_cast<float> (std::exp (-1.0 / (0.0139 * sampleRate)));
+    const float maxDelaySamp = maxDelaySamples.load (std::memory_order_relaxed);
 
     // Tape / BBD analog drift LFOs
     const double twoPi = juce::MathConstants<double>::twoPi;
@@ -256,9 +260,9 @@ void Layer1Clock::beginBlock (const float* dryL,
 
         brakeSpeed += brakeSlew * (targetBrakeSpeed - brakeSpeed);
         if (brakeSpeed < 0.999f)
-            brakeFreezeLag = juce::jmin (maxDelaySamples * 0.45f, brakeFreezeLag + (1.0f - brakeSpeed));
+            brakeFreezeLag = juce::jmin (maxDelaySamp * 0.45f, brakeFreezeLag + (1.0f - brakeSpeed));
         else
-            brakeFreezeLag *= 0.996f;
+            brakeFreezeLag *= brakeReleaseDecay;
 
         if (static_cast<size_t> (i) < modLagPerSample.size())
             modLagPerSample[static_cast<size_t> (i)] = currentWowSamples + brakeFreezeLag;
@@ -273,7 +277,7 @@ void Layer1Clock::beginBlock (const float* dryL,
                                                  : (fastRel * swellFastEnv + (1.0f - fastRel) * peak);
             if (peak > swellSlowEnv * 2.4f + 0.015f)
                 swellGain = 0.0f;
-            swellSlowEnv = 0.9985f * swellSlowEnv + 0.0015f * peak;
+            swellSlowEnv = swellSlowDecay * swellSlowEnv + (1.0f - swellSlowDecay) * peak;
             swellGain += swellRiseCoeff * (1.0f - swellGain);
             const float effSwell = (1.0f - inputSwell) + inputSwell * swellGain;
             sL *= effSwell;
@@ -449,8 +453,9 @@ void Layer1Clock::readTapSample (int sampleIdxInBlock, int blockSamples, float d
                              ? modLagPerSample[static_cast<size_t> (sampleIdxInBlock)]
                              : currentWowSamples + brakeFreezeLag;
     const float totalModDelay = delaySamples + modLag;
-    const float clampedDelay = juce::jlimit (0.0f, maxDelaySamples, totalModDelay);
-    const float fbDelay = juce::jlimit (static_cast<float> (blockSamples + 1), maxDelaySamples, clampedDelay);
+    const float maxDelaySamp = maxDelaySamples.load (std::memory_order_relaxed);
+    const float clampedDelay = juce::jlimit (0.0f, maxDelaySamp, totalModDelay);
+    const float fbDelay = juce::jlimit (static_cast<float> (blockSamples + 1), maxDelaySamp, clampedDelay);
 
     const float* dL = dryBuffer.getReadPointer (0);
     const float* dR = dryBuffer.getReadPointer (1);
@@ -651,7 +656,8 @@ void Layer2Routing::fillTapInput (int tapIndex,
                                   float targetDelaySamples,
                                   const juce::AudioBuffer<float>& serialPrevBuf,
                                   juce::AudioBuffer<float>& destTapBuf,
-                                  int numSamples) noexcept
+                                  int numSamples,
+                                  float pdcClockOffsetSamples) noexcept
 {
     const auto idx = static_cast<size_t> (tapIndex);
     auto& delaySmoother = delaySmoothers[idx];
@@ -674,7 +680,7 @@ void Layer2Routing::fillTapInput (int tapIndex,
     {
         for (int s = 0; s < numSamples; ++s)
         {
-            const float d = delaySmoother.getNextValue();
+            const float d = delaySmoother.getNextValue() + pdcClockOffsetSamples;
             clock.readTapSample (s, numSamples, d, outL[s], outR[s]);
         }
         serialSmoother.skip (numSamples);
@@ -686,7 +692,7 @@ void Layer2Routing::fillTapInput (int tapIndex,
 
     for (int s = 0; s < numSamples; ++s)
     {
-        const float d = delaySmoother.getNextValue();
+        const float d = delaySmoother.getNextValue() + pdcClockOffsetSamples;
         const float sb = serialSmoother.getNextValue();
 
         float clockL = 0.0f;
@@ -730,8 +736,13 @@ void Layer3TapStrip::prepare (double sr, int maxBlock)
     synthFilter2.setResonance (0.70710678f);
 
     drySlotBuffer.setSize (2, safeMaxBlock, false, true, false);
-    grainBuffer.setSize (2, kGrainBufSize, false, true, false);
-    haasBuffer.setSize (1, kHaasBufSize, false, true, false);
+    grainWindowSamples = juce::jmax (512, static_cast<int> (std::round (sampleRate * (2048.0 / 48000.0))));
+    grainBufLen = grainWindowSamples * 2;
+    haasBufLen = juce::jmax (2048, static_cast<int> (std::ceil (sampleRate * 0.025)));
+    grainBuffer.setSize (2, grainBufLen, false, true, false);
+    haasBuffer.setSize (1, haasBufLen, false, true, false);
+    grainWritePos = 0;
+    haasWritePos = 0;
 
     // Prime-length stereo all-pass stages for Tera-style transient dispersion
     constexpr std::array<int, kNumAllpassStages> kBasePrimeLens { 113, 197, 337, 541 };
@@ -803,7 +814,7 @@ void Layer3TapStrip::processPlayheadPitchAndReverse (juce::AudioBuffer<float>& b
                                                      bool reverse,
                                                      int pitchSemitones) noexcept
 {
-    if (grainBuffer.getNumSamples() < kGrainBufSize)
+    if (grainBuffer.getNumSamples() < grainBufLen || grainBufLen <= 8)
         return;
 
     float* gL = grainBuffer.getWritePointer (0);
@@ -818,7 +829,7 @@ void Layer3TapStrip::processPlayheadPitchAndReverse (juce::AudioBuffer<float>& b
         {
             gL[grainWritePos] = Layer4Safety::sanitizeSample (ioL[i]);
             gR[grainWritePos] = Layer4Safety::sanitizeSample (ioR[i]);
-            if (++grainWritePos >= kGrainBufSize)
+            if (++grainWritePos >= grainBufLen)
                 grainWritePos = 0;
         }
         return;
@@ -826,17 +837,18 @@ void Layer3TapStrip::processPlayheadPitchAndReverse (juce::AudioBuffer<float>& b
 
     const double pitchRatio = std::pow (2.0, static_cast<double> (juce::jlimit (-24, 24, pitchSemitones)) / 12.0);
     const double signedRatio = reverse ? -pitchRatio : pitchRatio;
-    const double phaseInc = (1.0 - signedRatio) / static_cast<double> (kGrainWindow);
+    const double phaseInc = (1.0 - signedRatio) / static_cast<double> (grainWindowSamples);
 
-    auto readGrainInterp = [] (const float* ring, int writePos, double delaySamp) noexcept -> float
+    const int bufLen = grainBufLen;
+    auto readGrainInterp = [bufLen] (const float* ring, int writePos, double delaySamp) noexcept -> float
     {
-        const double clamped = juce::jlimit (1.0, static_cast<double> (kGrainBufSize - 4), delaySamp);
+        const double clamped = juce::jlimit (1.0, static_cast<double> (bufLen - 4), delaySamp);
         const int d0 = static_cast<int> (std::floor (clamped));
         const float frac = static_cast<float> (clamped - static_cast<double> (d0));
         int idx0 = writePos - d0;
-        while (idx0 < 0) idx0 += kGrainBufSize;
+        while (idx0 < 0) idx0 += bufLen;
         int idx1 = idx0 - 1;
-        if (idx1 < 0) idx1 += kGrainBufSize;
+        if (idx1 < 0) idx1 += bufLen;
         return ring[idx0] * (1.0f - frac) + ring[idx1] * frac;
     };
 
@@ -856,13 +868,13 @@ void Layer3TapStrip::processPlayheadPitchAndReverse (juce::AudioBuffer<float>& b
         const float wA = winA * winA;
         const float wB = winB * winB;
 
-        const double dA = 32.0 + pA * static_cast<double> (kGrainWindow);
-        const double dB = 32.0 + pB * static_cast<double> (kGrainWindow);
+        const double dA = 32.0 + pA * static_cast<double> (grainWindowSamples);
+        const double dB = 32.0 + pB * static_cast<double> (grainWindowSamples);
 
         ioL[i] = readGrainInterp (gL, grainWritePos, dA) * wA + readGrainInterp (gL, grainWritePos, dB) * wB;
         ioR[i] = readGrainInterp (gR, grainWritePos, dA) * wA + readGrainInterp (gR, grainWritePos, dB) * wB;
 
-        if (++grainWritePos >= kGrainBufSize)
+        if (++grainWritePos >= grainBufLen)
             grainWritePos = 0;
     }
 }
@@ -917,6 +929,8 @@ void Layer3TapStrip::processAttackSoftener (juce::AudioBuffer<float>& buf, int n
     const float amt = juce::jlimit (0.0f, 1.0f, attackAmt);
     const double riseSec = 0.008 + static_cast<double> (amt) * 0.34;
     const float riseCoeff = static_cast<float> (1.0 - std::exp (-1.0 / (riseSec * sampleRate)));
+    const float tapFastAtt = static_cast<float> (std::exp (-1.0 / (0.000128 * sampleRate)));
+    const float tapFastRel = static_cast<float> (std::exp (-1.0 / (0.0260 * sampleRate)));
 
     float* l = buf.getWritePointer (0);
     float* r = buf.getWritePointer (1);
@@ -926,7 +940,8 @@ void Layer3TapStrip::processAttackSoftener (juce::AudioBuffer<float>& buf, int n
         const float pk = juce::jmax (std::abs (l[i]), std::abs (r[i]));
         if (pk > tapFastEnv * 2.3f + 0.012f)
             tapAttackGain = 0.0f;
-        tapFastEnv = (pk > tapFastEnv) ? (0.85f * tapFastEnv + 0.15f * pk) : (0.9992f * tapFastEnv + 0.0008f * pk);
+        tapFastEnv = (pk > tapFastEnv) ? (tapFastAtt * tapFastEnv + (1.0f - tapFastAtt) * pk)
+                                       : (tapFastRel * tapFastEnv + (1.0f - tapFastRel) * pk);
         tapAttackGain += riseCoeff * (1.0f - tapAttackGain);
 
         const float envG = (1.0f - amt) + amt * tapAttackGain;
@@ -937,22 +952,22 @@ void Layer3TapStrip::processAttackSoftener (juce::AudioBuffer<float>& buf, int n
 
 void Layer3TapStrip::processHaasOffset (juce::AudioBuffer<float>& buf, int numSamples, bool lagRightChannel) noexcept
 {
-    if (haasBuffer.getNumSamples() < kHaasBufSize)
+    if (haasBuffer.getNumSamples() < haasBufLen || haasBufLen <= 16)
         return;
 
     float* ring = haasBuffer.getWritePointer (0);
     float* lagCh = buf.getWritePointer (lagRightChannel ? 1 : 0);
     const double targetMs = lagRightChannel ? 9.5 : 13.5;
-    const int lagSamples = juce::jlimit (8, kHaasBufSize - 8, static_cast<int> (std::round (sampleRate * targetMs * 0.001)));
+    const int lagSamples = juce::jlimit (8, haasBufLen - 8, static_cast<int> (std::round (sampleRate * targetMs * 0.001)));
 
     for (int i = 0; i < numSamples; ++i)
     {
         ring[haasWritePos] = Layer4Safety::sanitizeSample (lagCh[i]);
         int rd = haasWritePos - lagSamples;
         if (rd < 0)
-            rd += kHaasBufSize;
+            rd += haasBufLen;
         lagCh[i] = ring[rd];
-        if (++haasWritePos >= kHaasBufSize)
+        if (++haasWritePos >= haasBufLen)
             haasWritePos = 0;
     }
 }
@@ -1246,7 +1261,8 @@ void Layer4Safety::prepare (double sampleRate, int maxBlock)
     limiter.setThreshold (-0.3f);
     limiter.setRelease (50.0f);
 
-    dimBuffer.setSize (2, kDimBufSize, false, true, false);
+    dimBufLen = juce::jmax (2048, static_cast<int> (std::ceil (sr * 0.020)));
+    dimBuffer.setSize (2, dimBufLen, false, true, false);
 
     // Stereo cross-coupled EchoVerb prime all-pass stages (distinct primes per channel for wide stereo cloud)
     static constexpr std::array<std::array<int, kNumDiffStages>, 2> kDiffBasePrimes {{
@@ -1389,6 +1405,9 @@ void Layer4Safety::processFeedbackReturn (juce::AudioBuffer<float>& fbBuffer,
 
     float* l = fbBuffer.getWritePointer (0);
     float* r = fbBuffer.getWritePointer (1);
+    const double sr = currentSampleRate > 0.0 ? currentSampleRate : 48000.0;
+    const float fbCompAtt = static_cast<float> (std::exp (-1.0 / (0.00138 * sr)));
+    const float fbCompRel = static_cast<float> (std::exp (-1.0 / (0.0347 * sr)));
 
     for (int i = 0; i < numSamples; ++i)
     {
@@ -1414,8 +1433,8 @@ void Layer4Safety::processFeedbackReturn (juce::AudioBuffer<float>& fbBuffer,
         if (fbCompressorEnabled)
         {
             const float pk = juce::jmax (std::abs (inL), std::abs (inR));
-            fbCompEnv = (pk > fbCompEnv) ? (0.985f * fbCompEnv + 0.015f * pk)
-                                         : (0.9994f * fbCompEnv + 0.0006f * pk);
+            fbCompEnv = (pk > fbCompEnv) ? (fbCompAtt * fbCompEnv + (1.0f - fbCompAtt) * pk)
+                                         : (fbCompRel * fbCompEnv + (1.0f - fbCompRel) * pk);
             constexpr float kThresh = 0.35f; // ~ -9 dBFS
             if (fbCompEnv > kThresh)
             {
@@ -1469,7 +1488,7 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
     const float* wetL = wetBuffer.getReadPointer (0);
     const float* wetR = wetBuffer.getReadPointer (1);
 
-    const bool useDimWidener = (stereoMode == 5) && (dimBuffer.getNumSamples() >= kDimBufSize);
+    const bool useDimWidener = (stereoMode == 5) && (dimBuffer.getNumSamples() >= dimBufLen) && (dimBufLen > 8);
     float* dimL = useDimWidener ? dimBuffer.getWritePointer (0) : nullptr;
     float* dimR = useDimWidener ? dimBuffer.getWritePointer (1) : nullptr;
     const double sr = currentSampleRate > 0.0 ? currentSampleRate : 44100.0;
@@ -1478,15 +1497,18 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
     const float dimBaseSamp = static_cast<float> (sr * 0.0068);
     const float dimDepthSamp = static_cast<float> (sr * 0.0019);
     const float hpCrossCoeff = static_cast<float> (1.0 - std::exp (-juce::MathConstants<double>::twoPi * 280.0 / sr));
+    const float duckAtt = static_cast<float> (std::exp (-1.0 / (0.00082 * sr)));
+    const float duckRel = static_cast<float> (std::exp (-1.0 / (0.0208 * sr)));
 
-    auto readDimInterp = [] (const float* ring, int wPos, float dSamp) noexcept -> float
+    const int dBufLen = dimBufLen;
+    auto readDimInterp = [dBufLen] (const float* ring, int wPos, float dSamp) noexcept -> float
     {
-        const float clamped = juce::jlimit (1.0f, static_cast<float> (kDimBufSize - 4), dSamp);
+        const float clamped = juce::jlimit (1.0f, static_cast<float> (dBufLen - 4), dSamp);
         const int d0 = static_cast<int> (std::floor (clamped));
         const float frac = clamped - static_cast<float> (d0);
         int i0 = wPos - d0;
-        while (i0 < 0) i0 += kDimBufSize;
-        int i1 = (i0 == 0) ? (kDimBufSize - 1) : (i0 - 1);
+        while (i0 < 0) i0 += dBufLen;
+        int i1 = (i0 == 0) ? (dBufLen - 1) : (i0 - 1);
         return ring[i0] * (1.0f - frac) + ring[i1] * frac;
     };
 
@@ -1501,8 +1523,8 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
         if (safeDuck > 0.001f)
         {
             const float dryPk = juce::jmax (std::abs (dL), std::abs (dR));
-            duckEnv = (dryPk > duckEnv) ? (0.975f * duckEnv + 0.025f * dryPk)
-                                        : (0.9990f * duckEnv + 0.0010f * dryPk);
+            duckEnv = (dryPk > duckEnv) ? (duckAtt * duckEnv + (1.0f - duckAtt) * dryPk)
+                                        : (duckRel * duckEnv + (1.0f - duckRel) * dryPk);
             duckGain = 1.0f / (1.0f + safeDuck * duckEnv * 9.0f);
         }
 
@@ -1538,7 +1560,7 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
             wL = 0.72f * wL + 0.45f * modL - 0.24f * hpR;
             wR = 0.72f * wR + 0.45f * modR - 0.24f * hpL;
 
-            if (++dimWritePos >= kDimBufSize)
+            if (++dimWritePos >= dimBufLen)
                 dimWritePos = 0;
         }
 

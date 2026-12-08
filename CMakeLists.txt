@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(MegaDelay VERSION 1.5.7 LANGUAGES C CXX)
+project(MegaDelay VERSION 1.5.8 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -14,7 +14,13 @@ else()
     add_subdirectory("$ENV{HOME}/JUCE" JUCE EXCLUDE_FROM_ALL)
 endif()
 
-string(TIMESTAMP MEGADELAY_BUILD_TIME "%Y%m%d-%H:%M")
+set(MEGADELAY_STAMP_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/MegaDelayBuildStamp.h")
+add_custom_target(MegaDelayBuildStamp ALL
+    COMMAND "${CMAKE_COMMAND}" "-DSTAMP_HEADER=${MEGADELAY_STAMP_HEADER}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GenerateBuildStamp.cmake"
+    BYPRODUCTS "${MEGADELAY_STAMP_HEADER}"
+    COMMENT "Updating build timestamp"
+    VERBATIM
+)
 
 juce_add_plugin(MegaDelay
     PLUGIN_NAME "MegaDelay MD-1"
@@ -50,11 +56,11 @@ target_sources(MegaDelay PRIVATE
     src/PluginEditor.cpp
 )
 
-target_include_directories(MegaDelay PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-
-set_source_files_properties(src/PluginEditor.cpp PROPERTIES
-    COMPILE_DEFINITIONS "MEGADELAY_BUILD_TIME=\"${MEGADELAY_BUILD_TIME}\""
+target_include_directories(MegaDelay PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_BINARY_DIR}/generated
 )
+add_dependencies(MegaDelay MegaDelayBuildStamp)
 
 target_compile_definitions(MegaDelay PRIVATE
     JUCE_PLUGINHOST_VST3=1

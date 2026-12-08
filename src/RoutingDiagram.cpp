@@ -701,7 +701,16 @@ void RoutingDiagram::commitTimeEdit()
     {
         const float typed = static_cast<float> (text.getDoubleValue());
         if (std::isfinite (typed) && typed > 0.0f)
+        {
+            auto& apvts = proc.getAPVTS();
+            auto* ft = apvts.getParameter (rdTapParamId (tap, "freeTime"));
+            auto* fr = apvts.getParameter (rdTapParamId (tap, "freeRatio"));
+            if (ft != nullptr) ft->beginChangeGesture();
+            if (fr != nullptr) fr->beginChangeGesture();
             proc.setTapFreeDelayMs (tap, baseMs + typed);
+            if (fr != nullptr) fr->endChangeGesture();
+            if (ft != nullptr) ft->endChangeGesture();
+        }
     }
     repaint();
 }

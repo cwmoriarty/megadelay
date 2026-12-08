@@ -1743,7 +1743,7 @@ public:
 
 void testMacroParameterPickerAndUserPresets()
 {
-    EXPECT_TRUE (juce::String (JucePlugin_VersionString) == "1.5.7");
+    EXPECT_TRUE (juce::String (JucePlugin_VersionString) == "1.5.8");
 
     MegaDelayProcessor proc;
     proc.prepareToPlay (48000.0, 128);
@@ -2582,6 +2582,315 @@ void testAuditFixes()
         dir.deleteRecursively();
     }
 }
+
+class DummyLatencyTestPlugin : public juce::AudioPluginInstance
+{
+public:
+    explicit DummyLatencyTestPlugin (int fixedLatencySamples)
+        : AudioPluginInstance (BusesProperties()
+                                   .withInput ("Input", juce::AudioChannelSet::stereo(), true)
+                                   .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+          latency (fixedLatencySamples)
+    {
+        setLatencySamples (latency);
+    }
+
+    const juce::String getName() const override { return "DummyLatencyTestPlugin"; }
+    void fillInPluginDescription (juce::PluginDescription& d) const override
+    {
+        d.name = "DummyLatencyTestPlugin";
+        d.pluginFormatName = "Internal";
+        d.manufacturerName = "CWMFX";
+    }
+    void prepareToPlay (double sr, int bs) override
+    {
+        lastPreparedRate = sr;
+        lastPreparedBlock = bs;
+        ring.setSize (2, juce::jmax (16, latency + 1), false, true, false);
+        ring.clear();
+        wPos = 0;
+    }
+    void releaseResources() override {}
+    void processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer&) override
+    {
+        if (latency <= 0 || ring.getNumSamples() <= latency)
+            return;
+
+        const int ringLen = ring.getNumSamples();
+        const int n = buf.getNumSamples();
+        for (int s = 0; s < n; ++s)
+        {
+            int rPos = wPos - latency;
+            if (rPos < 0)
+                rPos += ringLen;
+            for (int ch = 0; ch < juce::jmin (2, buf.getNumChannels()); ++ch)
+            {
+                const float inVal = buf.getSample (ch, s);
+                const float outVal = ring.getSample (ch, rPos);
+                ring.setSample (ch, wPos, inVal);
+                buf.setSample (ch, s, outVal);
+            }
+            if (++wPos >= ringLen)
+                wPos = 0;
+        }
+    }
+    double getTailLengthSeconds() const override { return 0.0; }
+    bool acceptsMidi() const override { return false; }
+    bool producesMidi() const override { return false; }
+    juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+    bool hasEditor() const override { return false; }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+    void getStateInformation (juce::MemoryBlock&) override {}
+    void setStateInformation (const void*, int) override {}
+
+    int latency = 0;
+    double lastPreparedRate = 0.0;
+    int lastPreparedBlock = 0;
+    juce::AudioBuffer<float> ring;
+    int wPos = 0;
+};
+
+struct GestureCountListener : public juce::AudioProcessorParameter::Listener
+{
+    void parameterValueChanged (int, float) override {}
+    void parameterGestureChanged (int, bool gestureIsStarting) override
+    {
+        if (gestureIsStarting)
+            ++begins;
+        else
+            ++ends;
+    }
+    int begins = 0;
+    int ends = 0;
+};
+
+void collectComboBoxesRecursive (juce::Component& root, std::vector<juce::ComboBox*>& out)
+{
+    for (int i = 0; i < root.getNumChildComponents(); ++i)
+    {
+        auto* c = root.getChildComponent (i);
+        if (c == nullptr || ! c->isVisible())
+            continue;
+        if (auto* cb = dynamic_cast<juce::ComboBox*> (c))
+            out.push_back (cb);
+        collectComboBoxesRecursive (*c, out);
+    }
+}
+
+void testRemainingAuditFixes17To25()
+{
+    // #17: HostedSlot::loadPluginInstance uses latest prepared rate/block if prepare() ran before swap
+    {
+        HostedSlot slot;
+        slot.prepare (96000.0, 256);
+        auto plug = std::make_unique<DummyLatencyTestPlugin> (0);
+        auto* rawPlug = plug.get();
+        juce::PluginDescription desc;
+        rawPlug->fillInPluginDescription (desc);
+        EXPECT_TRUE (slot.loadPluginInstance (std::move (plug), desc, 44100.0, 512, nullptr));
+        EXPECT_NEAR (rawPlug->lastPreparedRate, 96000.0, 1.0e-3);
+        EXPECT_TRUE (rawPlug->lastPreparedBlock == 256);
+    }
+
+    // #19: Uncompensated hosted plugin latency (e.g. in delayOff mode) is reported to host and dry/wet align
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (48000.0, 128);
+        p.setActiveTapCount (2);
+        setBoolParam (p, "delayOff", true);
+        setFloatParam (p, "feedback", 0.0f);
+        setFloatParam (p, "mix", 0.5f);
+        setBoolParam (p, "killDry", false);
+        setFloatParam (p, "tap0gain", 1.0f);
+        setFloatParam (p, "tap1gain", 0.0f);
+
+        auto plug = std::make_unique<DummyLatencyTestPlugin> (64);
+        juce::PluginDescription desc;
+        plug->fillInPluginDescription (desc);
+        EXPECT_TRUE (p.getSlot (0).loadPluginInstance (std::move (plug), desc, 48000.0, 128, &p.getDeletionPool()));
+
+        // Settle smoothers for one silent block first
+        juce::MidiBuffer midi;
+        juce::AudioBuffer<float> warm (2, 128);
+        warm.clear();
+        p.processBlock (warm, midi);
+        EXPECT_TRUE (p.getLatencySamples() == 64);
+
+        juce::AudioBuffer<float> imp (2, 128);
+        imp.clear();
+        imp.setSample (0, 0, 0.7f);
+        imp.setSample (1, 0, 0.7f);
+        p.processBlock (imp, midi);
+
+        // Dry signal must NOT leak un-delayed at sample 0; dry + wet arrive aligned at sample 64
+        EXPECT_TRUE (std::abs (imp.getSample (0, 0)) < 0.02f);
+        EXPECT_TRUE (std::abs (imp.getSample (0, 64)) > 0.45f);
+    }
+
+    // #20: Host program display reflects the active user preset name
+    {
+        MegaDelayProcessor p;
+        const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("megadelay_progdisplay_test");
+        dir.deleteRecursively();
+        dir.createDirectory();
+        p.setUserPresetsDirectoryForTest (dir);
+        juce::File saved;
+        EXPECT_TRUE (p.saveUserPreset ("My Tape Custom", &saved));
+        EXPECT_TRUE (p.loadUserPresetFromFile (saved));
+        EXPECT_TRUE (p.getProgramName (p.getCurrentProgram()) == "My Tape Custom");
+        p.setCurrentProgram (0);
+        EXPECT_TRUE (p.getProgramName (0) == "Clean 8-Tap");
+        dir.deleteRecursively();
+    }
+
+    // #21: FB Tap: All does not self-oscillate at 55% feedback when many taps are active
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (48000.0, 128);
+        p.setActiveTapCount (12);
+        setFloatParam (p, "timeMs", 36.0f);
+        setFloatParam (p, "feedback", 0.55f);
+        setFloatParam (p, "mix", 1.0f);
+        setBoolParam (p, "killDry", true);
+        setBoolParam (p, "fbAllTaps", true);
+        setBoolParam (p, "fbComp", false);
+        for (int t = 0; t < 12; ++t)
+            setChoiceParam (p, "tap" + juce::String (t) + "subdiv", 2); // 1/16 -> 9 ms each
+
+        juce::MidiBuffer midi;
+        float earlyPeak = 0.0f;
+        float latePeak = 0.0f;
+        for (int b = 0; b < 85; ++b)
+        {
+            juce::AudioBuffer<float> blk (2, 128);
+            blk.clear();
+            if (b == 0)
+            {
+                for (int s = 0; s < 64; ++s)
+                {
+                    const float v = 0.6f * std::sin (0.2f * static_cast<float> (s));
+                    blk.setSample (0, s, v);
+                    blk.setSample (1, s, v);
+                }
+            }
+            p.processBlock (blk, midi);
+            for (int s = 0; s < 128; ++s)
+            {
+                const float a = std::abs (blk.getSample (0, s));
+                if (b >= 6 && b <= 18)
+                    earlyPeak = juce::jmax (earlyPeak, a);
+                if (b >= 70 && b <= 84)
+                    latePeak = juce::jmax (latePeak, a);
+            }
+        }
+        EXPECT_TRUE (earlyPeak > 0.05f);
+        EXPECT_TRUE (latePeak < earlyPeak * 0.75f);
+    }
+
+    // #22: Ducking release timing is consistent across sample rates (48 kHz vs 192 kHz)
+    {
+        auto measureDuckRecovery = [] (double sr) -> float
+        {
+            Layer4Safety safety;
+            safety.prepare (sr, 256);
+            const int burstSamples = static_cast<int> (std::round (sr * 0.040));   // 40 ms hot dry
+            const int releaseSamples = static_cast<int> (std::round (sr * 0.035)); // 35 ms silence
+            juce::AudioBuffer<float> dry (2, 128), wet (2, 128), out (2, 128);
+            for (int ch = 0; ch < 2; ++ch)
+                for (int s = 0; s < 128; ++s)
+                    wet.setSample (ch, s, 0.3f);
+
+            int rem = burstSamples;
+            while (rem > 0)
+            {
+                const int n = juce::jmin (128, rem);
+                for (int ch = 0; ch < 2; ++ch)
+                    for (int s = 0; s < n; ++s)
+                        dry.setSample (ch, s, 0.8f);
+                safety.processMasterOutput (out, dry, wet, n, 1.0f, true, 1.0f, 0, 1.0f);
+                rem -= n;
+            }
+
+            dry.clear();
+            float lastSample = 0.0f;
+            rem = releaseSamples;
+            while (rem > 0)
+            {
+                const int n = juce::jmin (128, rem);
+                safety.processMasterOutput (out, dry, wet, n, 1.0f, true, 1.0f, 0, 1.0f);
+                lastSample = out.getSample (0, n - 1);
+                rem -= n;
+            }
+            return lastSample;
+        };
+
+        const float rec48  = measureDuckRecovery (48000.0);
+        const float rec192 = measureDuckRecovery (192000.0);
+        EXPECT_NEAR (rec48, rec192, 0.04);
+    }
+
+    // #23: CLK combo fits inside Voice drawer at 932 px editor width, and Row mode has no horizontal scrollbar at 1064 px
+    {
+        MegaDelayProcessor pCol;
+        pCol.setStackVerticalPref (false);
+        pCol.setActiveTapCount (6);
+        MegaDelayEditor edCol (pCol);
+        edCol.toggleVoiceDrawer();
+        edCol.setSize (932, edCol.getHeight());
+
+        std::vector<juce::ComboBox*> combos;
+        collectComboBoxesRecursive (edCol, combos);
+        EXPECT_TRUE (! combos.empty());
+        for (auto* cb : combos)
+        {
+            if (auto* parent = cb->getParentComponent())
+            {
+                EXPECT_TRUE (cb->getWidth() >= 46);
+                EXPECT_TRUE (cb->getRight() <= parent->getWidth() - 4);
+            }
+        }
+
+        MegaDelayProcessor pRow;
+        pRow.setStackVerticalPref (true);
+        pRow.setActiveTapCount (16);
+        MegaDelayEditor edRow (pRow);
+        edRow.setSize (1064, 500);
+        bool foundVp = false;
+        for (int i = 0; i < edRow.getNumChildComponents(); ++i)
+        {
+            if (auto* vp = dynamic_cast<juce::Viewport*> (edRow.getChildComponent (i)))
+            {
+                foundVp = true;
+                EXPECT_TRUE (vp->getVerticalScrollBar().isVisible());
+                EXPECT_TRUE (! vp->getHorizontalScrollBar().isVisible());
+            }
+        }
+        EXPECT_TRUE (foundVp);
+    }
+
+    // #24: Direct processor helpers used by UI buttons send parameter change gestures
+    {
+        MegaDelayProcessor p;
+        GestureCountListener listener;
+        auto* numTapsParam = p.getAPVTS().getParameter ("numTaps");
+        auto* fbAllParam   = p.getAPVTS().getParameter ("fbAllTaps");
+        EXPECT_TRUE (numTapsParam != nullptr && fbAllParam != nullptr);
+        numTapsParam->addListener (&listener);
+        fbAllParam->addListener (&listener);
+
+        p.setActiveTapCount (6);
+        p.setFeedbackAllTaps (true);
+
+        numTapsParam->removeListener (&listener);
+        fbAllParam->removeListener (&listener);
+        EXPECT_TRUE (listener.begins == 2);
+        EXPECT_TRUE (listener.ends == 2);
+    }
+}
 } // namespace
 
 int main (int argc, char** argv)
@@ -2595,6 +2904,7 @@ int main (int argc, char** argv)
     testMultitapTimeline();
     testIdleViewsSkipRepaint();
     testAuditFixes();
+    testRemainingAuditFixes17To25();
     testEditorDynamicShrinkLinearSlidersAndLabels();
     testNaNAndInfDoNotPoisonTapFilters();
     testTimelineDragThresholdAndGestures();

@@ -1,4 +1,10 @@
 #include "PluginEditor.h"
+#if __has_include("MegaDelayBuildStamp.h")
+ #include "MegaDelayBuildStamp.h"
+#endif
+#ifndef MEGADELAY_BUILD_TIME
+ #define MEGADELAY_BUILD_TIME "dev"
+#endif
 #include <cmath>
 #include <cstring>
 
@@ -1338,7 +1344,7 @@ void MegaDelayEditor::ZoneBDrawer::resized()
         auto place1 = [&] (juce::Rectangle<int> slot, int h = 24) { return slot.withSizeKeepingCentre (slot.getWidth(), juce::jmin (h, slot.getHeight())); };
 
         constexpr int kFixedRow1 = 34 + 70 + 4 + 46 + 6 + 40 + 6 + 36 + 10 + 28 + 62 + 6 + 38 + 6 + 40 + 10 + 28 + 62 + 5 + 26 + 48;
-        const int s1W = juce::jmax (76, (row1.getWidth() - kFixedRow1) / 4);
+        const int s1W = juce::jmax (64, (row1.getWidth() - kFixedRow1) / 4);
 
         spacingLabel.setBounds (row1.removeFromLeft (34));
         spacingBox.setBounds (place1 (row1.removeFromLeft (70)));
@@ -1371,7 +1377,7 @@ void MegaDelayEditor::ZoneBDrawer::resized()
         row1.removeFromLeft (5);
 
         clockLabel.setBounds (row1.removeFromLeft (26));
-        clockBox.setBounds (place1 (row1.removeFromLeft (juce::jmax (46, row1.getWidth()))));
+        clockBox.setBounds (place1 (row1));
 
         constexpr int kFixedRow2 = 36 + 6 + 58 + 4 + 50 + 4 + 42 + 4 + 50 + 10 + 34 + 52 + 4 + 46 + 4 + 44 + 10 + 46 + 5 + 40;
         const int flexRow2 = juce::jmax (160, row2.getWidth() - kFixedRow2);
@@ -1915,7 +1921,14 @@ void MegaDelayEditor::TapStrip::commitDelayEdit()
         const float parsedMs = static_cast<float> (cleaned.getDoubleValue()) * (inSeconds ? 1000.0f : 1.0f);
         if (std::isfinite (parsedMs) && parsedMs > 0.0f)
         {
+            auto& apvtsRef = proc.getAPVTS();
+            auto* ft = apvtsRef.getParameter ("tap" + juce::String (index) + "freeTime");
+            auto* fr = apvtsRef.getParameter ("tap" + juce::String (index) + "freeRatio");
+            if (ft != nullptr) ft->beginChangeGesture();
+            if (fr != nullptr) fr->beginChangeGesture();
             proc.setTapFreeDelayMs (index, parsedMs);
+            if (fr != nullptr) fr->endChangeGesture();
+            if (ft != nullptr) ft->endChangeGesture();
             editor.timeline.refresh();
             editor.routingDiagram.refresh();
         }
@@ -2195,6 +2208,8 @@ void MegaDelayEditor::TapStrip::setFxBayActive (bool active)
     fxBtn.setButtonText (fxBayActive ? "DLY" : "FX");
     fxBtn.getProperties().set ("chickletLedOn", fxBayActive);
     fxBtn.repaint();
+    if (fxBayActive)
+        resourceMeter.updateMetrics (index, proc.getTapCpuPercent (index), proc.getTapMemoryBytes (index));
     updateBayVisibility();
     resized();
     repaint();
@@ -2640,7 +2655,8 @@ void MegaDelayEditor::TapStrip::refreshDynamicState (bool guiWindowOpen)
 
     const float ms = proc.getTapEffectiveDelayMs (index);
     delayReadoutLabel.setText (juce::String (ms, 1) + " MS", juce::dontSendNotification);
-    resourceMeter.updateMetrics (index, proc.getTapCpuPercent (index), proc.getTapMemoryBytes (index));
+    if (fxBayActive)
+        resourceMeter.updateMetrics (index, proc.getTapCpuPercent (index), proc.getTapMemoryBytes (index));
 
     const auto name = slot.getPluginName();
     const auto custom = proc.getTapCustomName (index);
@@ -3569,7 +3585,11 @@ public:
             auto resetParam = [this] (const char* id, float plainVal)
             {
                 if (auto* p = proc->getAPVTS().getParameter (id))
+                {
+                    p->beginChangeGesture();
                     p->setValueNotifyingHost (p->convertTo0to1 (plainVal));
+                    p->endChangeGesture();
+                }
             };
             resetParam ("grooveSwing", 0.0f);
             resetParam ("grooveFeel", 0.0f);
@@ -4181,7 +4201,16 @@ void MegaDelayEditor::toggleRoutingView()
 {
     routingViewOpen = ! routingViewOpen;
     if (routingViewOpen)
+    {
         voiceDrawer.releaseMomentarySwitches();
+    }
+    else
+    {
+        const int activeTaps = proc.getActiveTapCount();
+        for (int i = 0; i < activeTaps; ++i)
+            if (auto* strip = tapStrips[static_cast<size_t> (i)].get())
+                strip->refreshDynamicState (hostWindows[static_cast<size_t> (i)] != nullptr);
+    }
     routingDiagram.setCircularMode (routingCircularMode);
     routingDiagram.setVisible (routingViewOpen);
     voiceDrawer.setVisible (voiceDrawerOpen && ! routingViewOpen);
@@ -4213,7 +4242,9 @@ void MegaDelayEditor::toggleVoiceDrawer()
         voiceDrawerOpen = ! voiceDrawerOpen;
     }
 
-    if (! voiceDrawerOpen)
+    if (voiceDrawerOpen)
+        voiceDrawer.refreshMacroMapState();
+    else
         voiceDrawer.releaseMomentarySwitches();
 
     voiceDrawer.setVisible (voiceDrawerOpen && ! routingViewOpen);
@@ -4233,7 +4264,7 @@ int MegaDelayEditor::getTopBarHeight() const noexcept
 
 int MegaDelayEditor::getVoiceDrawerHeight() const noexcept
 {
-    return (getWidth() > 0 && getWidth() < 900) ? 180 : 146;
+    return (getWidth() > 0 && getWidth() < 924) ? 180 : 146;
 }
 
 void MegaDelayEditor::onTapFxExpansionChanged()
@@ -4540,7 +4571,7 @@ void MegaDelayEditor::layoutTaps()
         const int rowH = juce::jlimit (kMinRowH, kMaxRowH, naturalRowH);
         const int totalH = activeTaps * rowH + fxExtraTotal + gap * (activeTaps - 1);
         const int scrollW = totalH > availH ? tapViewport.getScrollBarThickness() : 0;
-        const int contentW = juce::jmax (1040, vpBounds.getWidth() - scrollW);
+        const int contentW = juce::jmax (1020, vpBounds.getWidth() - scrollW);
 
         tapContainer.setSize (contentW, totalH);
         int y = 0;
@@ -4616,7 +4647,8 @@ void MegaDelayEditor::timerCallback()
         presetBtn.repaint();
     }
 
-    voiceDrawer.refreshMacroMapState();
+    if (voiceDrawerOpen)
+        voiceDrawer.refreshMacroMapState();
 
     const bool voiceLit = voiceDrawerOpen || proc.hasActiveGlobalZoneBEffects();
     if (static_cast<bool> (voiceDrawerBtn.getProperties()["chickletLedOn"]) != voiceLit)
@@ -4651,7 +4683,6 @@ void MegaDelayEditor::timerCallback()
         layoutTaps();
     }
 
-    (void) proc.consumeOutputPeakLinear();
     limiterLed.updateGainReduction (proc.consumeGainReductionDb());
     if (routingViewOpen)
     {
@@ -4662,14 +4693,14 @@ void MegaDelayEditor::timerCallback()
     {
         const bool metersMoved = timeline.advanceMeters (1.0f / 30.0f);
         timeline.refreshIfNeeded (metersMoved);
-    }
 
-    for (int i = 0; i < activeTaps; ++i)
-    {
-        if (auto* strip = tapStrips[static_cast<size_t> (i)].get())
+        for (int i = 0; i < activeTaps; ++i)
         {
-            const bool guiOpen = hostWindows[static_cast<size_t> (i)] != nullptr;
-            strip->refreshDynamicState (guiOpen);
+            if (auto* strip = tapStrips[static_cast<size_t> (i)].get())
+            {
+                const bool guiOpen = hostWindows[static_cast<size_t> (i)] != nullptr;
+                strip->refreshDynamicState (guiOpen);
+            }
         }
     }
 }
@@ -4739,7 +4770,8 @@ void MegaDelayEditor::refreshAfterPresetLoaded()
 {
     presetBtn.getProperties().set ("chickletLedOn", proc.getCurrentProgram() > 0 || proc.isUserPresetActive());
     presetBtn.repaint();
-    voiceDrawer.refreshMacroMapState();
+    if (voiceDrawerOpen)
+        voiceDrawer.refreshMacroMapState();
     applyDynamicWindowLimits (true);
     resized();
     layoutTaps();

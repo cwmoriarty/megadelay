@@ -242,6 +242,11 @@ private:
     std::array<Layer3TapStrip, kNumTaps> taps;
     Layer4Safety safety;
 
+    static constexpr int kMaxPdcRingSamples = 65536;
+    juce::AudioBuffer<float> dryPdcRing;
+    int dryPdcWritePos = 0;
+    int lastReportedHostLatency = 0;
+
     juce::AudioBuffer<float> dryBuf;
     juce::AudioBuffer<float> tapBuf;
     juce::AudioBuffer<float> wetAccum;

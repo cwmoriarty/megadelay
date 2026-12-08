@@ -84,8 +84,8 @@ jobs:
           path: MegaDelay-${{ inputs.version }}-macos_arm64.zip
           if-no-files-found: error
 
-  win32:
-    name: Build win32 (${{ inputs.version }})
+  windows_x64:
+    name: Build windows_x64 (${{ inputs.version }})
     runs-on: windows-latest
     steps:
       - name: Checkout target ref
@@ -93,6 +93,16 @@ jobs:
         with:
           ref: ${{ inputs.git_ref }}
           path: repo
+
+      - name: Check version matches CMakeLists.txt
+        shell: pwsh
+        run: |
+          $m = Select-String -Path "repo/CMakeLists.txt" -Pattern '^project\(MegaDelay VERSION ([0-9.]+)'
+          $cmakeVer = $m.Matches[0].Groups[1].Value
+          if ($cmakeVer -ne "${{ inputs.version }}") {
+            Write-Error "Input version ${{ inputs.version }} does not match CMakeLists.txt version $cmakeVer"
+            exit 1
+          }
 
       - name: Clone JUCE 9.0.6
         shell: pwsh
@@ -126,18 +136,18 @@ jobs:
             exit 1
           }
 
-      - name: Package win32 zip
+      - name: Package windows_x64 zip
         shell: pwsh
         run: |
           $art = if (Test-Path "build/MegaDelay_artefacts/Release") { "build/MegaDelay_artefacts/Release" } else { "build/MegaDelay_artefacts" }
           New-Item -ItemType Directory -Force -Path stage_win | Out-Null
           Copy-Item -Recurse "$art/VST3" "stage_win/VST3"
           Copy-Item -Recurse "$art/Standalone" "stage_win/Standalone"
-          7z a -tzip "MegaDelay-${{ inputs.version }}-win32.zip" "./stage_win/*"
+          7z a -tzip "MegaDelay-${{ inputs.version }}-windows_x64.zip" "./stage_win/*"
 
-      - name: Upload win32 artifact
+      - name: Upload windows_x64 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MegaDelay-${{ inputs.version }}-win32
-          path: MegaDelay-${{ inputs.version }}-win32.zip
+          name: MegaDelay-${{ inputs.version }}-windows_x64
+          path: MegaDelay-${{ inputs.version }}-windows_x64.zip
           if-no-files-found: error
