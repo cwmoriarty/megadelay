@@ -914,7 +914,15 @@ void MultitapTimeline::mouseDrag (const juce::MouseEvent& e)
     float taperAmt = 0.0f;
     if (const auto* taperRaw = apvts.getRawParameterValue ("taper"))
         taperAmt = taperRaw->load (std::memory_order_relaxed);
-    const float taperFactor = juce::jmax (0.05f, Layer2Routing::computeTaperGain (taperAmt, draggedTap, proc.getActiveTapCount()));
+    int accCurve = 0;
+    if (const auto* accRaw = apvts.getRawParameterValue ("accentCurve"))
+        accCurve = juce::roundToInt (accRaw->load (std::memory_order_relaxed));
+    float accDepth = 0.5f;
+    if (const auto* accDRaw = apvts.getRawParameterValue ("accentDepth"))
+        accDepth = accDRaw->load (std::memory_order_relaxed);
+    const int activeN = proc.getActiveTapCount();
+    const float taperFactor = juce::jmax (0.05f, Layer2Routing::computeTaperGain (taperAmt, draggedTap, activeN)
+                                                 * Layer2Routing::computeAccentGain (accCurve, accDepth, draggedTap, activeN));
     const float rawGainTarget = juce::jlimit (0.0f, 2.0f, (normY * 2.0f) / taperFactor);
     if (auto* gainParam = apvts.getParameter (tapId (draggedTap, "gain")))
         gainParam->setValueNotifyingHost (gainParam->convertTo0to1 (rawGainTarget));
@@ -923,9 +931,7 @@ void MultitapTimeline::mouseDrag (const juce::MouseEvent& e)
     const float normX = juce::jlimit (0.0f, 4.0f, (e.position.x - plot.getX()) / plot.getWidth());
     const float targetMs = juce::jlimit (0.5f, static_cast<float> (kMaxDelaySec * 1000.0), normX * getAxisMaxMs());
 
-    float baseMs = 500.0f;
-    if (const auto* timeRaw = apvts.getRawParameterValue ("timeMs"))
-        baseMs = juce::jmax (1.0f, timeRaw->load (std::memory_order_relaxed));
+    const float baseMs = juce::jmax (1.0f, proc.getEffectiveBaseTimeMs());
 
     int bestIdx = 0;
     double bestDiff = 1.0e9;

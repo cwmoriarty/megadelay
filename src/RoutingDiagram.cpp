@@ -843,9 +843,7 @@ void RoutingDiagram::quantizeTapDelay (int tapIndex)
     auto& apvts = proc.getAPVTS();
     const float currentMs = proc.getTapEffectiveDelayMs (tapIndex);
 
-    float baseMs = 500.0f;
-    if (const auto* timeRaw = apvts.getRawParameterValue ("timeMs"))
-        baseMs = juce::jmax (1.0f, timeRaw->load (std::memory_order_relaxed));
+    const float baseMs = juce::jmax (1.0f, proc.getEffectiveBaseTimeMs());
 
     int bestIdx = 0;
     double bestDiff = 1.0e9;
@@ -1040,9 +1038,7 @@ void RoutingDiagram::updateHeadDragTime (juce::Point<float> pt, bool quantizeToS
     auto& apvts = proc.getAPVTS();
     if (quantizeToSubdiv)
     {
-        float baseMs = 500.0f;
-        if (const auto* timeRaw = apvts.getRawParameterValue ("timeMs"))
-            baseMs = juce::jmax (1.0f, timeRaw->load (std::memory_order_relaxed));
+        const float baseMs = juce::jmax (1.0f, proc.getEffectiveBaseTimeMs());
 
         int bestIdx = 0;
         double bestDiff = 1.0e9;
@@ -1260,9 +1256,7 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
     }
 
     // Watkins Copicat × Dieter Rams endless tape-loop transport with all playback heads on the bottom sliding rail
-    float baseTimeMs = 500.0f;
-    if (const auto* tPtr = proc.getAPVTS().getRawParameterValue ("timeMs"))
-        baseTimeMs = juce::jmax (1.0f, tPtr->load (std::memory_order_relaxed));
+    const float baseTimeMs = juce::jmax (1.0f, proc.getEffectiveBaseTimeMs());
 
     const float autoAxisMs = juce::jmax (20.0f, maxTapMs * 1.06f, baseTimeMs * 1.05f);
     outMaxDelayMs = autoAxisMs;

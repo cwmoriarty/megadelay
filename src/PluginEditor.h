@@ -143,6 +143,10 @@ private:
         void showGlobalMacroMap();
         void showTapShapeCallout();
         void showLooperCallout();
+        void showTempoSyncCallout();
+        void showToneStereoCallout();
+        void showTapeWearCallout();
+        void showHarmonyModCallout();
 
     private:
         MegaDelayEditor& editor;
@@ -202,6 +206,11 @@ private:
         juce::Slider abMorphSlider;
         juce::TextButton snapBBtn { "Set B" };
 
+        juce::TextButton timeBtn { "Time" };
+        juce::TextButton toneBtn { "Tone" };
+        juce::TextButton wearBtn { "Wear" };
+        juce::TextButton harmBtn { "Harm" };
+
         std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> spacingAtt;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> taperAtt;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> dragAtt;
@@ -253,6 +262,7 @@ private:
         void refreshDynamicState (bool guiWindowOpen);
         void showLoadMenu();
         void showMacroPicker();
+        void showTapVoiceCallout();
         void triggerLoadOrClear();
         juce::Rectangle<float> getBadgeBounds() const noexcept { return badgeBounds; }
 
@@ -322,6 +332,7 @@ private:
         juce::Label msLabel { {}, "CH" };
         juce::ComboBox msBox;
         juce::TextButton macBtn { "MAC" };
+        juce::TextButton tapModBtn { "MOD" };
         juce::Label resLabel { {}, "RES" };
         juce::Slider resSlider;
         juce::Label dispLabel { {}, "DISP" };
@@ -427,6 +438,7 @@ private:
     bool voiceDrawerOpen = false;
     int lastDisplayedTaps = -1;
     bool updatingWindowLimits = false;
+    bool constructing = true;
 
     std::array<std::unique_ptr<TapStrip>, kNumTaps> tapStrips;
     std::array<std::unique_ptr<juce::DocumentWindow>, kNumTaps> hostWindows;

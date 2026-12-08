@@ -6,6 +6,7 @@
 #include <juce_dsp/juce_dsp.h>
 #include <array>
 #include <atomic>
+#include <cstdint>
 
 static constexpr int kMinTaps = 2;
 static constexpr int kDefaultTaps = 8;
@@ -16,6 +17,10 @@ static constexpr double kMaxDelaySec = 9.0;
 static constexpr int kMaxInternalChunk = 128;
 static constexpr int kNumSubdivs = 15;
 static constexpr int kNumPitchChoices = 7;
+static constexpr int kNumTapClockRates = 8;
+static constexpr int kNumLrClockDivs = 7;
+static constexpr int kNumScaleModes = 9;
+static constexpr int kNumAccentCurves = 7;
 
 struct SubdivOption
 {
@@ -45,8 +50,65 @@ inline constexpr std::array<int, kNumPitchChoices> kPitchSemitoneTable {
     -12, -7, -5, 0, 5, 7, 12
 };
 
+// Per-tap playhead clock rate multipliers/dividers (div 4 .. x4; delay time scales by 1 / rate)
+inline constexpr std::array<SubdivOption, kNumTapClockRates> kTapClockRateTable {{
+    { "/4",   0.25f },
+    { "/3",   1.0f / 3.0f },
+    { "/2",   0.5f },
+    { "1x",   1.0f },
+    { "1.5x", 1.5f },
+    { "2x",   2.0f },
+    { "3x",   3.0f },
+    { "4x",   4.0f }
+}};
+
+// Independent Left/Right clock multipliers/dividers (delay time scales by 1 / rate)
+inline constexpr std::array<SubdivOption, kNumLrClockDivs> kLrClockDivTable {{
+    { "/2",  0.5f },
+    { "2/3", 2.0f / 3.0f },
+    { "3/4", 0.75f },
+    { "1x",  1.0f },
+    { "4/3", 4.0f / 3.0f },
+    { "3/2", 1.5f },
+    { "2x",  2.0f }
+}};
+
 inline constexpr std::array<int, kMaxTaps> kDefaultTapSubdivIndices {
     2, 3, 5, 7, 8, 10, 11, 12, 13, 14, 2, 5, 7, 8, 10, 11
+};
+
+// Lightweight zero-allocation stereo DF-II transposed biquad filter for real-time audio thread use.
+struct StereoBiquad
+{
+    void reset() noexcept
+    {
+        z1 = { 0.0f, 0.0f };
+        z2 = { 0.0f, 0.0f };
+    }
+
+    void setBypass() noexcept
+    {
+        b0 = 1.0f; b1 = 0.0f; b2 = 0.0f;
+        a1 = 0.0f; a2 = 0.0f;
+    }
+
+    void setPeaking (double sampleRate, float freqHz, float q, float gainDb) noexcept;
+    void setLowShelf (double sampleRate, float freqHz, float q, float gainDb) noexcept;
+    void setHighShelf (double sampleRate, float freqHz, float q, float gainDb) noexcept;
+
+    inline float processSample (int ch, float x) noexcept
+    {
+        const size_t c = static_cast<size_t> (ch & 1);
+        const float y = b0 * x + z1[c];
+        z1[c] = b1 * x - a1 * y + z2[c];
+        z2[c] = b2 * x - a2 * y;
+        return y;
+    }
+
+    float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f;
+    float a1 = 0.0f, a2 = 0.0f;
+    std::array<float, 2> z1 { 0.0f, 0.0f };
+    std::array<float, 2> z2 { 0.0f, 0.0f };
 };
 
 class Layer1Clock
@@ -72,19 +134,46 @@ public:
                      int freezeMode = 0,
                      bool loopHalfSpeed = false,
                      bool loopReverse = false,
-                     int eraMode = 0);
+                     int eraMode = 0,
+                     float tapeAge = 0.0f,
+                     float driveNoise = 0.0f,
+                     bool companderOn = false,
+                     float shThreshold = 0.15f,
+                     float rubberSlewMs = 140.0f,
+                     float mashAmount = 0.0f,
+                     bool looperPostFx = false);
+
+    void processPostFxLooper (juce::AudioBuffer<float>& wetBuffer,
+                              const float* triggerDryL,
+                              const float* triggerDryR,
+                              int numSamples,
+                              bool freezeEnabled,
+                              int freezeMode,
+                              bool loopHalfSpeed,
+                              bool loopReverse,
+                              float freezeLoopSamples,
+                              float shThreshold) noexcept;
 
     void pushFeedback (const float* fbL, const float* fbR, int numSamples, bool freezeEnabled = false);
     void readTapSample (int sampleIdxInBlock, int blockSamples, float delaySamples, float& outL, float& outR) const noexcept;
+    void readTapSampleStereo (int sampleIdxInBlock,
+                              int blockSamples,
+                              float delaySamplesL,
+                              float delaySamplesR,
+                              float& outL,
+                              float& outR) const noexcept;
 
     float getMaxDelaySamples() const noexcept { return maxDelaySamples.load (std::memory_order_relaxed); }
     double getSampleRate() const noexcept { return sampleRate; }
     float getPerformanceTimeScale() const noexcept { return currentPerfTimeScale.load (std::memory_order_relaxed); }
+    int getShCaptureCount() const noexcept { return shCaptureCount.load (std::memory_order_relaxed); }
 
 private:
     static float readLagrange (const float* buf, int totalSize, int writeIdx, float delaySamples) noexcept;
     static float shapePreampSample (float x, int model, float driveGain) noexcept;
     float processDacSample (float x, int channel, int dacModel) noexcept;
+    float nextWhiteNoise() noexcept;
+    void applySeamCrossfade (float* flL, float* flR, int len, const float* preL, const float* preR, int preCount) noexcept;
 
     juce::AudioBuffer<float> dryBuffer;
     juce::AudioBuffer<float> fbBuffer;
@@ -99,28 +188,45 @@ private:
     float swellSlowEnv = 0.0f;
     float swellGain = 1.0f;
 
-    // Clock Multiply (1x/2x/4x/8x) & DAC/Tape/BBD state
+    // Clock Multiply (1x/2x/4x/8x), DAC/Tape/BBD, Tape Age/Crinkle, Drive Noise & Compander state
     int decimCounter = 0;
     std::array<float, 2> heldSample { 0.0f, 0.0f };
     std::array<float, 2> clockLpState { 0.0f, 0.0f };
     std::array<float, 2> admIntegrator { 0.0f, 0.0f };
     std::array<float, 2> admStep { 0.01f, 0.01f };
+    std::array<float, 2> ageLpState { 0.0f, 0.0f };
+    std::array<float, 2> ageBumpState { 0.0f, 0.0f };
+    float crinkleLagState = 0.0f;
+    float crinkleDropEnv = 0.0f;
+    uint32_t noiseRng = 0x13579bdfu;
+    std::array<float, 2> hissLp { 0.0f, 0.0f };
+    std::array<float, 2> hissHp { 0.0f, 0.0f };
+    float companderInEnv = 0.0f;
+
     double wowPhase = 0.0;
     double flutterPhase = 0.0;
     float currentWowSamples = 0.0f;
-    std::vector<float> modLagPerSample; // wow/flutter + brake lag for each sample of the current block
+    std::vector<float> modLagPerSample; // wow/flutter + crinkle + brake lag for each sample of the current block
 
     // Momentary Rubberneck & Tape Brake state
     std::atomic<float> currentPerfTimeScale { 1.0f };
     float brakeSpeed = 1.0f;
     float brakeFreezeLag = 0.0f;
 
-    // Non-destructive Looper (Lock / Overdub / Replace + Half-Speed + Reverse) & Era voicing state
+    // Non-destructive Looper (Lock / Overdub / Replace / S&H + Half-Speed + Reverse) shared across Pre/Post FX
     juce::AudioBuffer<float> freezeLoopBuf;
     bool wasFrozen = false;
+    bool wasFrozenPost = false;
     int freezeLoopLen = 4096;
     int freezeWriteIdx = 0;
     double freezeReadPhase = 0.0;
+    int postHistoryWritePos = 0;
+    bool shCapturing = false;
+    int shCapturePos = 0;
+    int shCooldownSamples = 0;
+    bool shWasAbove = false;
+    std::atomic<int> shCaptureCount { 0 };
+
     std::array<float, 2> eraLpWarm { 0.0f, 0.0f };
     std::array<float, 2> eraLpSub  { 0.0f, 0.0f };
     std::array<float, 2> eraLpTilt { 0.0f, 0.0f };
@@ -134,6 +240,7 @@ public:
 
     void setTapSerialBlend (int tapIndex, float blend) noexcept;
     void setGlobalSerialMode (bool serialEnabled) noexcept;
+    void setDelaySlewMs (float slewMs) noexcept;
 
     static float computeSpacingMultiplier (int spacingMode,
                                            int tapIndex,
@@ -141,6 +248,7 @@ public:
                                            float subdivMultiplier) noexcept;
 
     static float computeTaperGain (float taperAmount, int tapIndex, int activeTaps) noexcept;
+    static float computeAccentGain (int accentCurve, float accentDepth, int tapIndex, int activeTaps) noexcept;
 
     float computeTapDelaySamples (double sampleRate,
                                   float masterTimeMs,
@@ -160,7 +268,8 @@ public:
                                   float grooveFeel = 0.0f,
                                   float tapSpread = 1.0f,
                                   float tapSkew = 0.0f,
-                                  float tapRandom = 0.0f) const noexcept;
+                                  float tapRandom = 0.0f,
+                                  float tapClockRate = 1.0f) const noexcept;
 
     void fillTapInput (int tapIndex,
                        const Layer1Clock& clock,
@@ -170,13 +279,36 @@ public:
                        int numSamples,
                        float pdcClockOffsetSamples = 0.0f) noexcept;
 
+    void fillTapInputStereo (int tapIndex,
+                             const Layer1Clock& clock,
+                             float targetDelaySamplesL,
+                             float targetDelaySamplesR,
+                             const juce::AudioBuffer<float>& serialPrevBuf,
+                             juce::AudioBuffer<float>& destTapBuf,
+                             int numSamples,
+                             float pdcClockOffsetSamples = 0.0f,
+                             bool crossfadeTimeMode = false) noexcept;
+
     float getEffectiveDelayMs (int tapIndex, double sampleRate) const noexcept;
+    float getCurrentDelaySamples (int tapIndex) const noexcept;
 
 private:
-    std::array<juce::SmoothedValue<float>, kNumTaps> delaySmoothers;
+    double currentSampleRate = 44100.0;
+    float currentDelaySlewMs = 50.0f;
+    std::array<juce::SmoothedValue<float>, kNumTaps> delaySmoothersL;
+    std::array<juce::SmoothedValue<float>, kNumTaps> delaySmoothersR;
     std::array<juce::SmoothedValue<float>, kNumTaps> serialBlendSmoothers;
     std::array<float, kNumTaps> serialBlendTargets {};
     std::array<bool, kNumTaps> needsDelaySnap {};
+
+    // Dual-readhead crossfade state ("Fade" time-change mode, Chronoblob2 / Sealegs style)
+    std::array<bool, kNumTaps> fadeActive {};
+    std::array<float, kNumTaps> fadeHeadAL {};
+    std::array<float, kNumTaps> fadeHeadAR {};
+    std::array<float, kNumTaps> fadeHeadBL {};
+    std::array<float, kNumTaps> fadeHeadBR {};
+    std::array<int, kNumTaps> fadePos {};
+    std::array<int, kNumTaps> fadeLen {};
 };
 
 class Layer3TapStrip
@@ -186,6 +318,9 @@ public:
 
     void prepare (double sampleRate, int maxBlock);
     void reset();
+
+    static int computeScaleDegreeSemitones (int scaleMode, int scaleRoot, int degree) noexcept;
+    static int quantizeSemitoneToScale (int semitone, int scaleMode, int scaleRoot) noexcept;
 
     void processBlock (juce::AudioBuffer<float>& stereoBuffer,
                        juce::MidiBuffer& scratchMidi,
@@ -206,13 +341,21 @@ public:
                        float attackAmount = 0.0f,
                        int xoverBand = 0,
                        float xoverFreqHz = 350.0f,
-                       int chanMode = 0);
+                       int chanMode = 0,
+                       float detuneCents = 0.0f,
+                       bool transientReverse = false,
+                       int envFollowTarget = 0,
+                       float envFollowDepth = 0.0f,
+                       float envPanSign = 1.0f,
+                       juce::AudioBuffer<float>* outPreVstClean = nullptr);
 
     HostedSlot& getSlot() noexcept { return slot; }
     const HostedSlot& getSlot() const noexcept { return slot; }
 
     bool isSleeping() const noexcept { return sleeping.load (std::memory_order_acquire); }
     float consumeOutputPeak() noexcept { return outputPeakLinear.exchange (0.0f, std::memory_order_acq_rel); }
+    float getEnvelopeLevel() const noexcept { return envelopeLevel.load (std::memory_order_relaxed); }
+
     size_t getBufferBytes() const noexcept
     {
         const size_t dryBytes   = static_cast<size_t> (drySlotBuffer.getNumChannels() * drySlotBuffer.getNumSamples()) * sizeof (float);
@@ -224,7 +367,12 @@ public:
 
 private:
     static float computeRms (const juce::AudioBuffer<float>& buf, int numSamples) noexcept;
-    void processPlayheadPitchAndReverse (juce::AudioBuffer<float>& buf, int numSamples, bool reverse, int pitchSemitones) noexcept;
+    void processPlayheadPitchAndReverse (juce::AudioBuffer<float>& buf,
+                                         int numSamples,
+                                         bool reverse,
+                                         int pitchSemitones,
+                                         float detuneCents,
+                                         bool transientReverse) noexcept;
     void processAllpassDispersion (juce::AudioBuffer<float>& buf, int numSamples, float amount) noexcept;
     void processAttackSoftener (juce::AudioBuffer<float>& buf, int numSamples, float attackAmt) noexcept;
     void processHaasOffset (juce::AudioBuffer<float>& buf, int numSamples, bool lagRightChannel) noexcept;
@@ -241,12 +389,16 @@ private:
     juce::AudioBuffer<float> haasBuffer;
     int haasWritePos = 0;
 
-    // Pre-allocated granular pitch/reverse buffer (zero audio-thread allocations)
+    // Pre-allocated stereo granular pitch / reverse / RevPitch / transient-reverse buffer
     int grainBufLen = 4096;
     int grainWindowSamples = 2048;
     juce::AudioBuffer<float> grainBuffer;
     int grainWritePos = 0;
-    double grainPhase = 0.0;
+    double grainPhaseL = 0.0;
+    double grainPhaseR = 0.0;
+    float transRevFastEnv = 0.0f;
+    float transRevSlowEnv = 0.0f;
+    float transRevGate = 0.0f;
 
     // Pre-allocated 4-stage all-pass dispersion buffer
     static constexpr int kNumAllpassStages = 4;
@@ -255,9 +407,10 @@ private:
     std::array<int, kNumAllpassStages> apStageLen {};
     std::array<int, kNumAllpassStages> apWriteIdx {};
 
-    // Per-tap Attack envelope softener
+    // Per-tap Attack envelope softener & Verbos-style envelope follower
     float tapFastEnv = 0.0f;
     float tapAttackGain = 1.0f;
+    float envFollowState = 0.0f;
 
     juce::SmoothedValue<float> smoothGain;
     juce::SmoothedValue<float> smoothPan;
@@ -268,6 +421,7 @@ private:
     bool needsSnap = true;
     std::atomic<bool> sleeping { false };
     std::atomic<float> outputPeakLinear { 0.0f };
+    std::atomic<float> envelopeLevel { 0.0f };
 };
 
 class Layer4Safety
@@ -276,14 +430,44 @@ public:
     void prepare (double sampleRate, int maxBlock);
     void reset();
 
+    void processWetToneAndOctaves (juce::AudioBuffer<float>& wetBuffer,
+                                   int numSamples,
+                                   float eqFreqHz,
+                                   float eqQ,
+                                   float eqGainDb,
+                                   float tiltDb,
+                                   float sweepRateHz,
+                                   float sweepDepth,
+                                   float octSubMix,
+                                   float octUp1Mix,
+                                   float octUp2Mix,
+                                   float slurmAmount) noexcept;
+
+    void processFeedbackTone (juce::AudioBuffer<float>& fbBuffer,
+                              int numSamples,
+                              float eqFreqHz,
+                              float eqQ,
+                              float eqGainDb,
+                              float tiltDb,
+                              float sweepRateHz,
+                              float sweepDepth) noexcept;
+
     void processFeedbackReturn (juce::AudioBuffer<float>& fbBuffer,
                                 int numSamples,
                                 float feedbackAmount,
                                 bool fbCompressorEnabled = false,
-                                int stereoMode = 0);
+                                int stereoMode = 0,
+                                float fbPolarity = 1.0f,
+                                float crossFeedback = 0.0f,
+                                float recursivePan = 0.0f);
+
     void processEchoVerbDiffusion (juce::AudioBuffer<float>& wetBuffer,
                                    int numSamples,
-                                   float densityAmount);
+                                   float densityAmount,
+                                   float diffSize = 1.0f,
+                                   float diffModRateHz = 0.51f,
+                                   float diffModDepth = 0.25f);
+
     void processMasterOutput (juce::AudioBuffer<float>& outBuffer,
                               const juce::AudioBuffer<float>& dryBuffer,
                               const juce::AudioBuffer<float>& wetBuffer,
@@ -292,7 +476,11 @@ public:
                               bool killDry,
                               float duckAmount = 0.0f,
                               int stereoMode = 0,
-                              float stereoWidth = 1.0f);
+                              float stereoWidth = 1.0f,
+                              int wetPhaseMode = 0,
+                              float autopanRateHz = 0.6f,
+                              float autopanDepth = 0.0f,
+                              bool companderOn = false);
 
     void triggerPanic() noexcept { panicFlag.store (true, std::memory_order_release); }
     bool consumePanic() noexcept { return panicFlag.exchange (false, std::memory_order_acq_rel); }
@@ -307,11 +495,40 @@ public:
 
 private:
     int dimBufLen = 2048;
+    int slurmBufLen = 2048;
     static constexpr int kNumDiffStages = 4;
 
     std::array<juce::dsp::IIR::Filter<float>, 2> dcBlockFb;
     std::array<juce::dsp::IIR::Filter<float>, 2> dcBlockOut;
     juce::dsp::Limiter<float> limiter;
+
+    // Surgical high-Q parametric EQ, Tilt EQ & resonant Sweep filter (wet + optional separate feedback instance)
+    StereoBiquad wetPeakEq, wetTiltLo, wetTiltHi;
+    StereoBiquad fbPeakEq, fbTiltLo, fbTiltHi;
+    juce::dsp::StateVariableTPTFilter<float> wetSweepFilter;
+    juce::dsp::StateVariableTPTFilter<float> fbSweepFilter;
+    double wetSweepPhase = 0.0;
+    double fbSweepPhase = 0.0;
+    juce::SmoothedValue<float> smoothEqFreq;
+    juce::SmoothedValue<float> smoothEqQ;
+    juce::SmoothedValue<float> smoothEqGain;
+    juce::SmoothedValue<float> smoothTiltDb;
+    bool needsToneSnap = true;
+
+    // Multi-octave voice blender (-1, +1, +2 oct shimmer / anti-shimmer)
+    int octWindowSamples = 2048;
+    int octBufLen = 4096;
+    juce::AudioBuffer<float> octGrainBuf;
+    int octWritePos = 0;
+    double octPhaseSub = 0.0;
+    double octPhaseUp1 = 0.0;
+    double octPhaseUp2 = 0.0;
+
+    // Eventide Slurm / Keeley Halo multi-tap chorus smear buffer
+    juce::AudioBuffer<float> slurmBuffer;
+    int slurmWritePos = 0;
+    double slurmPhaseA = 0.0;
+    double slurmPhaseB = 0.37;
 
     juce::AudioBuffer<float> dimBuffer;
     int dimWritePos = 0;
@@ -319,19 +536,26 @@ private:
     double dimPhaseB = 0.25;
     std::array<float, 2> dimCrossLp { 0.0f, 0.0f };
 
+    // Pre-allocated at 2.1x base prime lengths to support tunable diffSize (0.25..2.0) without allocation
     juce::AudioBuffer<float> echoDiffBuffer;
     std::array<std::array<int, kNumDiffStages>, 2> echoDiffOffset {};
-    std::array<std::array<int, kNumDiffStages>, 2> echoDiffLen {};
+    std::array<std::array<int, kNumDiffStages>, 2> echoDiffBaseLen {};
+    std::array<std::array<int, kNumDiffStages>, 2> echoDiffAllocLen {};
     std::array<std::array<int, kNumDiffStages>, 2> echoDiffWriteIdx {};
     double echoDiffModPhase = 0.0;
+    juce::SmoothedValue<float> smoothDiffSize;
 
     double currentSampleRate = 44100.0;
 
     juce::SmoothedValue<float> smoothFeedback;
+    juce::SmoothedValue<float> smoothFbPolarity;
+    juce::SmoothedValue<float> smoothCrossFb;
     juce::SmoothedValue<float> smoothMix;
     juce::SmoothedValue<float> smoothDryGain;
     juce::SmoothedValue<float> smoothStereoWidth;
 
+    double autopanPhase = 0.0;
+    float companderOutEnv = 0.0f;
     float fbCompEnv = 0.0f;
     float duckEnv = 0.0f;
 

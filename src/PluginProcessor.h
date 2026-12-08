@@ -94,12 +94,61 @@ public:
     bool hasActiveGlobalZoneBEffects() const;
     bool hasActiveTapShapeSettings() const noexcept;
     bool hasActiveLooperSettings() const noexcept;
+    bool hasActiveTempoSettings() const noexcept;
+    bool hasActiveToneSettings() const noexcept;
+    bool hasActiveWearSettings() const noexcept;
+    bool hasActiveHarmonySettings() const;
+
+    // DAW Tempo Sync & Manual Tap Tempo (#3)
+    bool isTempoSyncEnabled() const noexcept;
+    bool hasValidHostBpm() const noexcept { return hostBpmValid.load (std::memory_order_relaxed); }
+    double getActiveHostBpm() const noexcept { return lastHostBpm.load (std::memory_order_relaxed); }
+    float getEffectiveBaseTimeMs() const noexcept;
+    float recordTapTempo (double timestampSec, int localTapIndex = 0);
+    float triggerTapTempo (int localTapIndex = 0);
+    void resetTapTempoHistory() noexcept;
+
+    // Audio-Strummed Tap Pattern Capture (#3)
+    void armStrumCapture (bool armed) noexcept;
+    bool isStrumCaptureArmed() const noexcept { return strumArmed.load (std::memory_order_acquire); }
+    int getStrumCapturedCount() const noexcept { return strumCount.load (std::memory_order_acquire); }
+    bool commitPendingStrumCapture();
+
+    // Tapographic Velocity-Sensitive Tap Entry & 4 Morphable Banks (#26)
+    static constexpr int kNumTapoBanks = 4;
+    void clearTapographicSession() noexcept;
+    int recordTapographicHit (float velocity01, double timestampSec);
+    int getTapographicHitCount() const noexcept;
+    void storeTapographicBank (int bankIndex);
+    bool recallTapographicBank (int bankIndex);
+    bool hasTapographicBank (int bankIndex) const;
+
+    // Hybrid P/S Routing Pattern Presets & Tap Polarity Matrix (#11, #26)
+    void applyRoutingPattern (int patternIndex);
+    void randomizeSerialPattern (uint32_t seed = 0u);
+    void applyTapPolarityPreset (int presetIndex);
+
+    // Note-Triggered S&H Freeze count diagnostic (#11)
+    int getShCaptureCount() const noexcept { return clock.getShCaptureCount(); }
+    float getTapCurrentDelaySamples (int tapIndex) const noexcept { return routing.getCurrentDelaySamples (tapIndex); }
 
     // A/B State Morph Snapshots
     void captureMorphSnapshot (int slotIndex);
     bool hasMorphSnapshot (int slotIndex) const;
     void applyMorphPosition (float morphNormalized);
     void pollMorphAutomation();
+
+    // Continuous 4-Slot Meta-Preset Scan (#26)
+    static constexpr int kNumMetaSlots = 4;
+    void captureMetaSnapshot (int slotIndex);
+    bool hasMetaSnapshot (int slotIndex) const;
+    void populateDefaultMetaSnapshots();
+    void applyMetaScanPosition (float scanNormalized);
+    void pollMetaScanAutomation();
+
+    // Selected tap index used by Local Tap Tempo mode
+    void setSelectedTapForTempo (int tapIndex) noexcept { selectedTapForTempo.store (juce::jlimit (0, kMaxTaps - 1, tapIndex), std::memory_order_relaxed); }
+    int getSelectedTapForTempo() const noexcept { return selectedTapForTempo.load (std::memory_order_relaxed); }
 
     // User Presets (.mdpreset) on disk
     juce::File getUserPresetsDirectory() const;
@@ -174,6 +223,57 @@ private:
         std::atomic<float>* eraMode = nullptr;
         std::atomic<float>* echoDensity = nullptr;
         std::atomic<float>* abMorph = nullptr;
+
+        // Zone B Expansion (#1, #2, #3, #11, #26)
+        std::atomic<float>* tempoSync = nullptr;
+        std::atomic<float>* tapTempoMode = nullptr;
+        std::atomic<float>* accentCurve = nullptr;
+        std::atomic<float>* accentDepth = nullptr;
+        std::atomic<float>* delaySlewMs = nullptr;
+        std::atomic<float>* rubberSlewMs = nullptr;
+        std::atomic<float>* mashAmount = nullptr;
+
+        std::atomic<float>* scaleMode = nullptr;
+        std::atomic<float>* scaleRoot = nullptr;
+        std::atomic<float>* octSubMix = nullptr;
+        std::atomic<float>* octUp1Mix = nullptr;
+        std::atomic<float>* octUp2Mix = nullptr;
+
+        std::atomic<float>* fbEqFreq = nullptr;
+        std::atomic<float>* fbEqQ = nullptr;
+        std::atomic<float>* fbEqGainDb = nullptr;
+        std::atomic<float>* tiltEqDb = nullptr;
+        std::atomic<float>* sweepRateHz = nullptr;
+        std::atomic<float>* sweepDepth = nullptr;
+        std::atomic<float>* autopanRateHz = nullptr;
+        std::atomic<float>* autopanDepth = nullptr;
+        std::atomic<float>* diffSize = nullptr;
+        std::atomic<float>* diffModRate = nullptr;
+        std::atomic<float>* diffModDepth = nullptr;
+        std::atomic<float>* slurmAmt = nullptr;
+        std::atomic<float>* recPanAmt = nullptr;
+        std::atomic<float>* stereoRatio = nullptr;
+        std::atomic<float>* stereoSpreadMs = nullptr;
+        std::atomic<float>* wetPhaseMode = nullptr;
+
+        std::atomic<float>* psModMode = nullptr;
+        std::atomic<float>* psModRateHz = nullptr;
+        std::atomic<float>* psModDepth = nullptr;
+        std::atomic<float>* loopTopology = nullptr;
+        std::atomic<float>* shThreshold = nullptr;
+        std::atomic<float>* looperPostFx = nullptr;
+        std::atomic<float>* tapeAge = nullptr;
+        std::atomic<float>* driveNoise = nullptr;
+        std::atomic<float>* companderOn = nullptr;
+
+        std::atomic<float>* envFollowTarget = nullptr;
+        std::atomic<float>* envFollowDepth = nullptr;
+        std::atomic<float>* fbPolarity = nullptr;
+        std::atomic<float>* crossFeedback = nullptr;
+        std::atomic<float>* leftClockDiv = nullptr;
+        std::atomic<float>* rightClockDiv = nullptr;
+        std::atomic<float>* timeChangeMode = nullptr;
+        std::atomic<float>* metaScan = nullptr;
     };
 
     struct RawTapParams
@@ -203,6 +303,10 @@ private:
         std::atomic<float>* msMode = nullptr;
         std::atomic<float>* macroMin = nullptr;
         std::atomic<float>* macroMax = nullptr;
+        std::atomic<float>* scaleDeg = nullptr;
+        std::atomic<float>* detune = nullptr;
+        std::atomic<float>* clkRate = nullptr;
+        std::atomic<float>* transRev = nullptr;
     };
 
     struct PendingTapRestore
@@ -249,12 +353,55 @@ private:
 
     juce::AudioBuffer<float> dryBuf;
     juce::AudioBuffer<float> tapBuf;
+    juce::AudioBuffer<float> preVstTapBuf;
+    juce::AudioBuffer<float> cleanWetAccum;
+    juce::AudioBuffer<float> cleanLastTapBuf;
     juce::AudioBuffer<float> wetAccum;
     juce::AudioBuffer<float> lastTapBuf;
     juce::AudioBuffer<float> feedbackBuf;
     juce::AudioBuffer<float> serialPrevBuf;
     juce::AudioBuffer<float> outScratchBuf;
     juce::MidiBuffer scratchMidi;
+
+    double psModLfoPhase = 0.0;
+    float psModEnvState = 0.0f;
+
+    // DAW host tempo state (lock-free)
+    std::atomic<double> lastHostBpm { 120.0 };
+    std::atomic<bool> hostBpmValid { false };
+    std::atomic<int> selectedTapForTempo { 0 };
+
+    // Manual Tap Tempo history (message thread)
+    mutable juce::CriticalSection tapTempoLock;
+    std::array<double, 5> tapTempoTimes {};
+    int tapTempoCount = 0;
+
+    // Lock-free audio-strummed onset pattern capture (zero audio-thread allocations)
+    std::atomic<bool> strumArmed { false };
+    std::atomic<bool> strumReadyToCommit { false };
+    std::atomic<int> strumCount { 0 };
+    int64_t strumSampleCounter = 0;
+    int64_t strumLastHitSample = -1000000;
+    float strumSlowEnv = 0.0f;
+    std::array<float, kMaxTaps + 1> strumHitTimeMs {};
+    std::array<float, kMaxTaps + 1> strumHitVel {};
+
+    // Tapographic velocity tap entry + 4 morphable banks
+    struct TapographicBank
+    {
+        bool valid = false;
+        int numHits = 0;
+        std::array<float, kMaxTaps> delayMs {};
+        std::array<float, kMaxTaps> gains {};
+        std::array<float, kMaxTaps> hiCutHz {};
+    };
+    mutable juce::CriticalSection tapoLock;
+    std::array<double, kMaxTaps + 1> tapoSessionTimes {};
+    std::array<float, kMaxTaps + 1> tapoSessionVels {};
+    int tapoSessionCount = 0;
+    std::array<TapographicBank, kNumTapoBanks> tapoBanks;
+
+    uint32_t psRandomState = 0x51a7f3c9u;
 
     juce::SmoothedValue<float> inputSendSmoother;
     bool inputSendNeedsSnap = true;
@@ -281,6 +428,9 @@ private:
     };
     mutable juce::CriticalSection morphLock;
     std::array<MorphSnapshot, 2> morphSnapshots;
+    std::array<MorphSnapshot, kNumMetaSlots> metaSnapshots;
+    float lastAppliedMetaScan = 0.0f;
+    bool suppressMetaPoll = false;
 
     std::array<std::atomic<float>, kNumTaps> tapCpuPct {};
     std::array<float, kNumTaps> tapCpuSmoothed {};
