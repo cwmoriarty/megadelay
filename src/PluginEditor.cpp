@@ -1429,7 +1429,7 @@ void MegaDelayEditor::ZoneBDrawer::resized()
         row2.removeFromRight (5);
         vstMacroSlider.setBounds (row2);
 
-        constexpr int kFixedRow3 = 38 + 72 + 8 + 30 + 14 + 48 + 86 + 8 + 44 + 8 + 42 + 4 + 42;
+        constexpr int kFixedRow3 = 38 + 72 + 8 + 30 + 14 + 48 + 86 + 8 + 44 + 8 + 46 + 4 + 46;
         const int flexRow3 = juce::jmax (160, row3.getWidth() - kFixedRow3);
         const int xoverFreqW = flexRow3 / 2;
 
@@ -1444,13 +1444,13 @@ void MegaDelayEditor::ZoneBDrawer::resized()
         stereoBox.setBounds (place1 (row3.removeFromLeft (86)));
         row3.removeFromLeft (8);
         widthLabel.setBounds (row3.removeFromLeft (44));
-        toneBtn.setBounds (place1 (row3.removeFromRight (42), 24));
+        toneBtn.setBounds (place1 (row3.removeFromRight (46), 24));
         row3.removeFromRight (4);
-        timeBtn.setBounds (place1 (row3.removeFromRight (42), 24));
+        timeBtn.setBounds (place1 (row3.removeFromRight (46), 24));
         row3.removeFromRight (8);
         widthSlider.setBounds (row3);
 
-        constexpr int kFixedRow4 = 28 + 76 + 10 + 36 + 14 + 46 + 44 + 6 + 6 + 44 + 8 + 42 + 4 + 44;
+        constexpr int kFixedRow4 = 28 + 76 + 10 + 36 + 14 + 46 + 44 + 6 + 6 + 44 + 8 + 46 + 4 + 46;
         const int flexRow4 = juce::jmax (160, row4.getWidth() - kFixedRow4);
         const int densW = flexRow4 / 2;
 
@@ -1461,9 +1461,9 @@ void MegaDelayEditor::ZoneBDrawer::resized()
         densitySlider.setBounds (row4.removeFromLeft (densW));
         vertDividers[5] = static_cast<float> (row4.removeFromLeft (14).getCentreX());
 
-        harmBtn.setBounds (place1 (row4.removeFromRight (44), 24));
+        harmBtn.setBounds (place1 (row4.removeFromRight (46), 24));
         row4.removeFromRight (4);
-        wearBtn.setBounds (place1 (row4.removeFromRight (42), 24));
+        wearBtn.setBounds (place1 (row4.removeFromRight (46), 24));
         row4.removeFromRight (8);
 
         morphLabel.setBounds (row4.removeFromLeft (46));
@@ -1523,7 +1523,7 @@ void MegaDelayEditor::ZoneBDrawer::resized()
     swellLabel.setBounds (row2.removeFromLeft (38));
     swellSlider.setBounds (row2);
 
-    constexpr int kFixedC3 = 34 + 60 + 3 + 26 + 4 + 44 + 72 + 3 + 38 + 4 + 38 + 3 + 38;
+    constexpr int kFixedC3 = 34 + 60 + 3 + 26 + 4 + 44 + 72 + 3 + 38 + 4 + 42 + 3 + 42;
     const int flexC3 = juce::jmax (100, row3.getWidth() - kFixedC3);
     xoverLabel.setBounds (row3.removeFromLeft (34));
     xoverBox.setBounds (placeC (row3.removeFromLeft (60)));
@@ -1535,9 +1535,9 @@ void MegaDelayEditor::ZoneBDrawer::resized()
     stereoBox.setBounds (placeC (row3.removeFromLeft (72)));
     row3.removeFromLeft (3);
     widthLabel.setBounds (row3.removeFromLeft (38));
-    toneBtn.setBounds (placeC (row3.removeFromRight (38)));
+    toneBtn.setBounds (placeC (row3.removeFromRight (42)));
     row3.removeFromRight (3);
-    timeBtn.setBounds (placeC (row3.removeFromRight (38)));
+    timeBtn.setBounds (placeC (row3.removeFromRight (42)));
     row3.removeFromRight (4);
     widthSlider.setBounds (row3);
 
@@ -1560,7 +1560,7 @@ void MegaDelayEditor::ZoneBDrawer::resized()
     row4.removeFromLeft (3);
     warpBtn.setBounds (placeC (row4));
 
-    constexpr int kFixedC5 = 32 + 4 + 42 + 2 + 34 + 4 + 38 + 2 + 38 + 4 + 38 + 2 + 40;
+    constexpr int kFixedC5 = 32 + 4 + 42 + 2 + 34 + 4 + 38 + 2 + 38 + 4 + 42 + 2 + 42;
     const int sC5 = juce::jmax (64, (row5.getWidth() - kFixedC5) / 3);
     densityLabel.setBounds (row5.removeFromLeft (32));
     densitySlider.setBounds (row5.removeFromLeft (sC5));
@@ -1570,9 +1570,9 @@ void MegaDelayEditor::ZoneBDrawer::resized()
     row5.removeFromLeft (2);
     macroMapBtn.setBounds (placeC (row5.removeFromLeft (34)));
     row5.removeFromLeft (4);
-    harmBtn.setBounds (placeC (row5.removeFromRight (40)));
+    harmBtn.setBounds (placeC (row5.removeFromRight (42)));
     row5.removeFromRight (2);
-    wearBtn.setBounds (placeC (row5.removeFromRight (38)));
+    wearBtn.setBounds (placeC (row5.removeFromRight (42)));
     row5.removeFromRight (4);
     snapABtn.setBounds (placeC (row5.removeFromLeft (38)));
     row5.removeFromLeft (2);
@@ -3685,7 +3685,7 @@ public:
         {
             configureSmallLabel (lbl, juce::Justification::centredLeft, 10.0f, juce::Colour (kTextSecond));
             addAndMakeVisible (lbl);
-            configureLinearSlider (s, juce::Slider::LinearHorizontal, 48, 18);
+            configureLinearSlider (s, juce::Slider::LinearHorizontal, 54, 18);
             s.setTooltip (tip);
             addAndMakeVisible (s);
             att = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramId, s);
@@ -3745,7 +3745,7 @@ public:
 
         configureSmallLabel (psRateLabel, juce::Justification::centredLeft, 10.0f, juce::Colour (kTextSecond));
         addAndMakeVisible (psRateLabel);
-        configureLinearSlider (psRateSlider, juce::Slider::LinearHorizontal, 52, 18);
+        configureLinearSlider (psRateSlider, juce::Slider::LinearHorizontal, 56, 18);
         psRateSlider.setTooltip ("Serial mod rate");
         addAndMakeVisible (psRateSlider);
         psRateAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "psModRateHz", psRateSlider);
@@ -3761,7 +3761,7 @@ public:
         topoAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, "loopTopology", topoBox);
         topoBox.onChange = [this] { if (changedCallback != nullptr) changedCallback(); };
 
-        setSize (348, 336);
+        setSize (364, 336);
     }
 
     ~TapShapeCallout() override { detachFromProcessor(); }
@@ -3881,7 +3881,7 @@ public:
 
         configureSmallLabel (shLabel, juce::Justification::centredLeft, 10.0f, juce::Colour (kTextSecond));
         addAndMakeVisible (shLabel);
-        configureLinearSlider (shSlider, juce::Slider::LinearHorizontal, 44, 18);
+        configureLinearSlider (shSlider, juce::Slider::LinearHorizontal, 52, 18);
         shSlider.setTooltip ("Sample hold threshold");
         addAndMakeVisible (shSlider);
         shAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "shThreshold", shSlider);
@@ -3906,7 +3906,7 @@ public:
         postFxAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, "looperPostFx", postFxBtn);
         postFxBtn.onClick = [this] { if (changedCallback != nullptr) changedCallback(); };
 
-        setSize (284, 146);
+        setSize (296, 146);
     }
 
     ~LooperCallout() override { detachFromProcessor(); }
@@ -4307,7 +4307,7 @@ public:
         {
             configureSmallLabel (l, juce::Justification::centredLeft, 10.0f, juce::Colour (kTextSecond));
             addAndMakeVisible (l);
-            configureLinearSlider (s, juce::Slider::LinearHorizontal, 54, 18);
+            configureLinearSlider (s, juce::Slider::LinearHorizontal, 58, 18);
             s.setTooltip (tip);
             addAndMakeVisible (s);
             att = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, id, s);
@@ -4423,7 +4423,7 @@ public:
             addAndMakeVisible (b);
         }
 
-        setSize (364, 392);
+        setSize (378, 392);
     }
 
     ~ToneStereoCallout() override { detachFromProcessor(); }
@@ -4451,7 +4451,7 @@ public:
     {
         auto r = getLocalBounds().reduced (8);
         auto top = r.removeFromTop (20);
-        resetBtn.setBounds (top.removeFromRight (48));
+        resetBtn.setBounds (top.removeFromRight (52));
         headerLabel.setBounds (top);
         r.removeFromTop (4);
 
@@ -4475,7 +4475,7 @@ public:
         auto ratLine = r.removeFromTop (21);
         r.removeFromTop (2);
         ratioLbl.setBounds (ratLine.removeFromLeft (60));
-        phiBtn.setBounds (ratLine.removeFromRight (48));
+        phiBtn.setBounds (ratLine.removeFromRight (56));
         ratLine.removeFromRight (4);
         ratioSl.setBounds (ratLine);
 
@@ -4540,7 +4540,7 @@ public:
         {
             configureSmallLabel (l, juce::Justification::centredLeft, 10.0f, juce::Colour (kTextSecond));
             addAndMakeVisible (l);
-            configureLinearSlider (s, juce::Slider::LinearHorizontal, 46, 18);
+            configureLinearSlider (s, juce::Slider::LinearHorizontal, 52, 18);
             s.setTooltip (tip);
             addAndMakeVisible (s);
             att = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, id, s);
@@ -4558,7 +4558,7 @@ public:
         compAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, "companderOn", compBtn);
         compBtn.onClick = [this] { if (changedCallback != nullptr) changedCallback(); };
 
-        setSize (276, 122);
+        setSize (290, 122);
     }
 
     ~TapeWearCallout() override { detachFromProcessor(); }
@@ -4632,7 +4632,7 @@ public:
         {
             configureSmallLabel (l, juce::Justification::centredLeft, 10.0f, juce::Colour (kTextSecond));
             addAndMakeVisible (l);
-            configureLinearSlider (s, juce::Slider::LinearHorizontal, 48, 18);
+            configureLinearSlider (s, juce::Slider::LinearHorizontal, 56, 18);
             s.setTooltip (tip);
             addAndMakeVisible (s);
             att = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, id, s);
@@ -4709,7 +4709,7 @@ public:
         };
 
         refreshMetaLeds();
-        setSize (356, 336);
+        setSize (372, 336);
     }
 
     ~HarmonyModCallout() override { detachFromProcessor(); }
@@ -4868,7 +4868,7 @@ public:
 
         configureSmallLabel (detLbl, juce::Justification::centredLeft, 10.0f, juce::Colour (kTextSecond));
         addAndMakeVisible (detLbl);
-        configureLinearSlider (detSl, juce::Slider::LinearHorizontal, 50, 18);
+        configureLinearSlider (detSl, juce::Slider::LinearHorizontal, 56, 18);
         detSl.setTooltip ("Stereo micro pitch detune");
         addAndMakeVisible (detSl);
         detAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, pfx + "detune", detSl);
@@ -4892,7 +4892,7 @@ public:
         transRevAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, pfx + "transRev", transRevBtn);
         transRevBtn.onClick = [this] { if (changedCallback != nullptr) changedCallback(); };
 
-        setSize (282, 152);
+        setSize (296, 152);
     }
 
     ~TapVoiceCallout() override { detachFromProcessor(); }
@@ -4911,7 +4911,7 @@ public:
     {
         auto r = getLocalBounds().reduced (8);
         auto top = r.removeFromTop (20);
-        resetBtn.setBounds (top.removeFromRight (46));
+        resetBtn.setBounds (top.removeFromRight (52));
         headerLabel.setBounds (top);
         r.removeFromTop (5);
 

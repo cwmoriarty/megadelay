@@ -7,16 +7,40 @@
 #include <cstdlib>
 #include <iostream>
 #include <limits>
+#if defined(_WIN32)
+ #ifndef NOMINMAX
+  #define NOMINMAX 1
+ #endif
+ #include <windows.h>
+ #include <cstdio>
+#endif
 
 namespace
 {
 int gFailures = 0;
+const char* gCurrentTest = "startup";
+
+#if defined(_WIN32)
+LONG WINAPI winCrashFilter (EXCEPTION_POINTERS* ep)
+{
+    const unsigned long code = (ep != nullptr && ep->ExceptionRecord != nullptr)
+                                   ? ep->ExceptionRecord->ExceptionCode
+                                   : 0UL;
+    const void* addr = (ep != nullptr && ep->ExceptionRecord != nullptr)
+                           ? ep->ExceptionRecord->ExceptionAddress
+                           : nullptr;
+    std::printf ("CRASH in %s: exception 0x%08lX at %p\n", gCurrentTest, code, addr);
+    std::fflush (stdout);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+#endif
 
 void expect (bool cond, const char* expr, int line)
 {
     if (! cond)
     {
-        std::cerr << "FAIL [Tests.cpp:" << line << "]: " << expr << std::endl;
+        std::cout << "FAIL [" << gCurrentTest << " Tests.cpp:" << line << "]: " << expr << std::endl;
+        std::cerr << "FAIL [" << gCurrentTest << " Tests.cpp:" << line << "]: " << expr << std::endl;
         ++gFailures;
     }
 }
@@ -353,6 +377,8 @@ void collectLabelsAndCheckControlsRecursive (juce::Component& comp,
                     const int innerW = juce::jmax (1, tb->getWidth() - 6);
                     const float glyphW = juce::GlyphArrangement::getStringWidth (
                         juce::Font (juce::FontOptions ("Google Sans", btnFontH, juce::Font::plain)), bTxt);
+                    if (static_cast<float> (innerW) < std::floor (glyphW))
+                        std::cout << "  btn width mismatch: '" << bTxt << "' innerW=" << innerW << " glyphW=" << glyphW << std::endl;
                     EXPECT_TRUE (static_cast<float> (innerW) >= std::floor (glyphW));
                 }
             }
@@ -368,13 +394,17 @@ void collectLabelsAndCheckControlsRecursive (juce::Component& comp,
                 {
                     const int innerW = lbl->getBorderSize().subtractedFrom (lbl->getLocalBounds()).getWidth();
                     const float glyphW = juce::GlyphArrangement::getStringWidth (lbl->getFont(), txt);
-                    EXPECT_TRUE (static_cast<float> (innerW) >= std::ceil (glyphW));
+                    if (static_cast<float> (innerW) < std::ceil (glyphW))
+                    std::cout << "  slider lbl mismatch: '" << txt << "' innerW=" << innerW << " glyphW=" << glyphW << std::endl;
+                EXPECT_TRUE (static_cast<float> (innerW) >= std::ceil (glyphW));
                 }
             }
             else
             {
                 const int innerW = lbl->getBorderSize().subtractedFrom (lbl->getLocalBounds()).getWidth();
                 const float glyphW = juce::GlyphArrangement::getStringWidth (lbl->getFont(), txt);
+                if (static_cast<float> (innerW) < std::ceil (glyphW))
+                    std::cout << "  slider lbl mismatch: '" << txt << "' innerW=" << innerW << " glyphW=" << glyphW << std::endl;
                 EXPECT_TRUE (static_cast<float> (innerW) >= std::ceil (glyphW));
             }
         }
@@ -3827,31 +3857,41 @@ void testZoneBCompleteAndCrashSafety()
 
 int main (int argc, char** argv)
 {
+#if defined(_WIN32)
+    SetUnhandledExceptionFilter (winCrashFilter);
+#endif
     juce::ScopedJuceInitialiser_GUI juceInit;
 
-    testPerTapSerialRouting();
-    testRemovedSyncAndInertParams();
-    testSafetyMeterHotAndNaN();
-    testStateV2AndV1Migration();
-    testMultitapTimeline();
-    testIdleViewsSkipRepaint();
-    testAuditFixes();
-    testRemainingAuditFixes17To25();
-    testCopicatBottomHeadsAndHeadTimeDrag();
-    testEditorDynamicShrinkLinearSlidersAndLabels();
-    testNaNAndInfDoNotPoisonTapFilters();
-    testTimelineDragThresholdAndGestures();
-    testRoutingViewToggleSchematicCircularAndInteraction();
-    testFeedbackSourceAndZoneB();
-    testVoiceDrawerAndPerTapFxUi();
-    testFactoryPresetsAndUiMenu();
-    testMacroParameterPickerAndUserPresets();
-    testFrequencyCrossoverAndStereoMatrix();
-    testGrooveSkewAndTapShaping();
-    testLooperOverdubHalfReverseAndMorph();
-    testEchoVerbDensityAndEraVoicing();
-    testUiPolishAndPresetSizeGuard();
-    testZoneBCompleteAndCrashSafety();
+    auto runTest = [] (const char* name, void (*fn)())
+    {
+        gCurrentTest = name;
+        fn();
+    };
+
+    runTest ("testPerTapSerialRouting", testPerTapSerialRouting);
+    runTest ("testRemovedSyncAndInertParams", testRemovedSyncAndInertParams);
+    runTest ("testSafetyMeterHotAndNaN", testSafetyMeterHotAndNaN);
+    runTest ("testStateV2AndV1Migration", testStateV2AndV1Migration);
+    runTest ("testMultitapTimeline", testMultitapTimeline);
+    runTest ("testIdleViewsSkipRepaint", testIdleViewsSkipRepaint);
+    runTest ("testAuditFixes", testAuditFixes);
+    runTest ("testRemainingAuditFixes17To25", testRemainingAuditFixes17To25);
+    runTest ("testCopicatBottomHeadsAndHeadTimeDrag", testCopicatBottomHeadsAndHeadTimeDrag);
+    runTest ("testEditorDynamicShrinkLinearSlidersAndLabels", testEditorDynamicShrinkLinearSlidersAndLabels);
+    runTest ("testNaNAndInfDoNotPoisonTapFilters", testNaNAndInfDoNotPoisonTapFilters);
+    runTest ("testTimelineDragThresholdAndGestures", testTimelineDragThresholdAndGestures);
+    runTest ("testRoutingViewToggleSchematicCircularAndInteraction", testRoutingViewToggleSchematicCircularAndInteraction);
+    runTest ("testFeedbackSourceAndZoneB", testFeedbackSourceAndZoneB);
+    runTest ("testVoiceDrawerAndPerTapFxUi", testVoiceDrawerAndPerTapFxUi);
+    runTest ("testFactoryPresetsAndUiMenu", testFactoryPresetsAndUiMenu);
+    runTest ("testMacroParameterPickerAndUserPresets", testMacroParameterPickerAndUserPresets);
+    runTest ("testFrequencyCrossoverAndStereoMatrix", testFrequencyCrossoverAndStereoMatrix);
+    runTest ("testGrooveSkewAndTapShaping", testGrooveSkewAndTapShaping);
+    runTest ("testLooperOverdubHalfReverseAndMorph", testLooperOverdubHalfReverseAndMorph);
+    runTest ("testEchoVerbDensityAndEraVoicing", testEchoVerbDensityAndEraVoicing);
+    runTest ("testUiPolishAndPresetSizeGuard", testUiPolishAndPresetSizeGuard);
+    runTest ("testZoneBCompleteAndCrashSafety", testZoneBCompleteAndCrashSafety);
+    gCurrentTest = "shutdown";
 
     if (argc >= 3 && juce::String (argv[1]) == "--snapshots")
     {
@@ -4067,6 +4107,7 @@ int main (int argc, char** argv)
 
     if (gFailures > 0)
     {
+        std::cout << gFailures << " test assertion(s) failed." << std::endl;
         std::cerr << gFailures << " test assertion(s) failed." << std::endl;
         return 1;
     }
