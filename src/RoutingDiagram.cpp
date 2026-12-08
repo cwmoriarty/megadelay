@@ -1269,15 +1269,15 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
     const float axisMaxMs = (draggingHeadTap >= 0 && dragLockedLoopMaxMs > 1.0f) ? dragLockedLoopMaxMs : autoAxisMs;
 
     const int cardRows = (outActiveCount <= 5) ? 1 : ((outActiveCount <= 10) ? 2 : 3);
-    const float estCardH = (cardRows == 1) ? 28.0f : ((cardRows == 2) ? 26.0f : 22.0f);
-    const float estWireGap = (cardRows == 1) ? 12.0f : ((cardRows == 2) ? 14.0f : 11.0f);
+    const float estCardH = (cardRows == 1) ? 27.0f : ((cardRows == 2) ? 25.0f : 21.0f);
+    const float estWireGap = (cardRows == 1) ? 24.0f : ((cardRows == 2) ? 36.0f : 26.0f);
     const float estCardsBlockH = 40.0f + static_cast<float> (cardRows) * (estCardH + estWireGap);
 
-    const float cx = W * 0.46f;
-    const float rx = juce::jlimit (176.0f, 352.0f, W * 0.288f);
-    const float loopH = juce::jlimit (116.0f, 182.0f, (H - estCardsBlockH - 44.0f) * 0.78f);
+    const float cx = W * 0.422f;
+    const float rx = juce::jlimit (170.0f, 328.0f, W * 0.268f);
+    const float loopH = juce::jlimit (108.0f, 168.0f, (H - estCardsBlockH - 36.0f) * 0.76f);
     const float totalAssemblyH = loopH + estCardsBlockH;
-    const float tapeTopY = juce::jlimit (28.0f, 92.0f, (H - totalAssemblyH) * 0.50f + 10.0f);
+    const float tapeTopY = juce::jlimit (22.0f, 76.0f, (H - totalAssemblyH) * 0.44f + 8.0f);
     const float tapeBotY = tapeTopY + loopH;
     const float endR     = loopH * 0.5f;
     const float cy       = tapeTopY + endR;
@@ -1380,21 +1380,21 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
     }
 
     // Place tap strip cards in clean non-overlapping Dieter Rams tiers directly beneath the bottom head block
-    const float cardsTopY = tapeBotY + 38.0f;
-    const float cardsBotLimit = H - 12.0f;
+    const float cardsTopY = tapeBotY + 36.0f;
+    const float cardsBotLimit = H - 8.0f;
     const float cardsLeftMin = 16.0f;
-    const float cardsRightMax = juce::jmax (cardsLeftMin + 240.0f, W - 124.0f);
+    const float cardsRightMax = juce::jmax (cardsLeftMin + 240.0f, W - 224.0f);
     const float availCardsW = cardsRightMax - cardsLeftMin;
     const int maxColsInRow = (outActiveCount + cardRows - 1) / cardRows;
-    constexpr float kColGap = 8.0f;
+    constexpr float kColGap = 10.0f;
 
     const float rawCardW = (availCardsW - static_cast<float> (juce::jmax (0, maxColsInRow - 1)) * kColGap)
                          / static_cast<float> (juce::jmax (1, maxColsInRow));
-    const float cardW = juce::jlimit (96.0f, 148.0f, rawCardW);
+    const float cardW = juce::jlimit (94.0f, 144.0f, rawCardW);
 
     const float availCardsH = juce::jmax (46.0f, cardsBotLimit - cardsTopY);
-    const float rowWireGap = (cardRows == 1) ? 12.0f : ((cardRows == 2) ? 14.0f : 11.0f);
-    const float cardH = juce::jlimit (18.0f, 28.0f, (availCardsH - static_cast<float> (cardRows) * rowWireGap) / static_cast<float> (cardRows));
+    const float rowWireGap = (cardRows == 1) ? 24.0f : ((cardRows == 2) ? 36.0f : 26.0f);
+    const float cardH = juce::jlimit (18.0f, 26.0f, (availCardsH - static_cast<float> (cardRows) * rowWireGap) / static_cast<float> (cardRows));
 
     for (int row = 0; row < cardRows; ++row)
     {
@@ -1614,6 +1614,7 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
 {
     const auto b = getLocalBounds().toFloat();
     const float W = b.getWidth();
+    const float H = b.getHeight();
     const float cx = loop.cx;
     const float cy = loop.cy;
     const float rx = loop.rx;
@@ -1820,86 +1821,152 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
         }
     }
 
-    const float outCollectX = juce::jmin (W - 96.0f, juce::jmax (deckPlate.getRight() + 18.0f, maxTagRight + 38.0f));
-    const float outCollectY = 0.5f * (minCardY + maxCardY);
-    const float outArrowTailX = outCollectX + 14.0f;
+    const float outCollectX = juce::jmin (W - 92.0f, juce::jmax (deckPlate.getRight() + 44.0f, maxTagRight + 132.0f));
+    const float outCollectY = juce::jlimit (minCardY + 12.0f, H - 24.0f, 0.5f * (minCardY + maxCardY) + 6.0f);
+    const float sumRadius = 11.0f;
+    const float outArrowTailX = outCollectX + 18.0f;
     const juce::Point<float> outCollectPt (outCollectX, outCollectY);
 
     {
-        struct OutTrace
+        struct OutCable
         {
             int tap = 0;
             int row = 0;
-            float exitX = 0.0f;
+            bool rightmostInRow = false;
+            float startX = 0.0f;
+            float startY = 0.0f;
             float chanY = 0.0f;
         };
-        std::array<int, 4> rowCount {};
+
+        std::array<int, 4> rowRightmostTap { -1, -1, -1, -1 };
+        std::array<float, 4> rowMaxRight { -1.0f, -1.0f, -1.0f, -1.0f };
+        std::array<float, 4> rowTop { H, H, H, H };
         std::array<float, 4> rowBottom {};
+        std::array<int, 4> rowUnderCount {};
+
         for (int i = 0; i < activeCount; ++i)
         {
+            const auto& bx = layout[static_cast<size_t> (i)].box;
             const int r = juce::jlimit (0, 3, layout[static_cast<size_t> (i)].cardRow);
-            rowBottom[static_cast<size_t> (r)] = juce::jmax (rowBottom[static_cast<size_t> (r)],
-                                                             layout[static_cast<size_t> (i)].box.getBottom());
+            rowTop[static_cast<size_t> (r)] = juce::jmin (rowTop[static_cast<size_t> (r)], bx.getY());
+            rowBottom[static_cast<size_t> (r)] = juce::jmax (rowBottom[static_cast<size_t> (r)], bx.getBottom());
+            if (bx.getRight() > rowMaxRight[static_cast<size_t> (r)])
+            {
+                rowMaxRight[static_cast<size_t> (r)] = bx.getRight();
+                rowRightmostTap[static_cast<size_t> (r)] = i;
+            }
         }
 
-        // Order cards right-to-left within each row so drop-down stems into that row's under-channel never cross
+        // Count under-row cables per row so we can space them generously across the inter-row channel
+        std::array<int, 4> rowUnderTotal {};
         std::vector<int> audibleEnds;
         for (int rank = activeCount - 1; rank >= 0; --rank)
         {
             const int tapIdx = loop.order[static_cast<size_t> (rank)];
             const bool isChainEnd = (tapIdx == activeCount - 1) || ! layout[static_cast<size_t> (tapIdx + 1)].isSerial;
             if (isChainEnd && layout[static_cast<size_t> (tapIdx)].audible)
+            {
                 audibleEnds.push_back (tapIdx);
+                const int r = juce::jlimit (0, 3, layout[static_cast<size_t> (tapIdx)].cardRow);
+                if (rowRightmostTap[static_cast<size_t> (r)] != tapIdx)
+                    rowUnderTotal[static_cast<size_t> (r)]++;
+            }
         }
 
-        std::vector<OutTrace> traces;
-        traces.reserve (audibleEnds.size());
+        std::vector<OutCable> cables;
+        cables.reserve (audibleEnds.size());
+
         for (int tapIdx : audibleEnds)
         {
             const auto& bx = layout[static_cast<size_t> (tapIdx)].box;
             const int r = juce::jlimit (0, 3, layout[static_cast<size_t> (tapIdx)].cardRow);
-            const int idxInRow = rowCount[static_cast<size_t> (r)]++;
-            const float chanY = rowBottom[static_cast<size_t> (r)] + 3.5f + static_cast<float> (idxInRow) * 1.9f;
-            traces.push_back ({ tapIdx, r, bx.getRight() - 10.0f, chanY });
+            if (rowRightmostTap[static_cast<size_t> (r)] == tapIdx)
+            {
+                cables.push_back ({ tapIdx, r, true, bx.getRight(), bx.getCentreY(), bx.getCentreY() });
+            }
+            else
+            {
+                const int idx = rowUnderCount[static_cast<size_t> (r)]++;
+                const int tot = juce::jmax (1, rowUnderTotal[static_cast<size_t> (r)]);
+                const float nextRowTop = (r + 1 < loop.cardRows) ? rowTop[static_cast<size_t> (r + 1)] : (H - 4.0f);
+                const float gapAvail = juce::jmax (14.0f, (nextRowTop - rowBottom[static_cast<size_t> (r)]) - 7.0f);
+                const float step = juce::jlimit (5.2f, 8.8f, gapAvail / static_cast<float> (tot));
+                const float chanY = rowBottom[static_cast<size_t> (r)] + 5.5f + static_cast<float> (idx) * step;
+                cables.push_back ({ tapIdx, r, false, bx.getCentreX() + bx.getWidth() * 0.24f, bx.getBottom(), chanY });
+            }
         }
 
-        std::stable_sort (traces.begin(), traces.end(), [&] (const OutTrace& a, const OutTrace& b)
+        // Order top-to-bottom by chanY so fanned arrival points around (+) never cross
+        std::stable_sort (cables.begin(), cables.end(), [] (const OutCable& lhs, const OutCable& rhs)
         {
-            return std::abs (a.chanY - outCollectY) < std::abs (b.chanY - outCollectY);
+            return lhs.chanY < rhs.chanY;
         });
 
-        const float laneMin = maxTagRight + 10.0f;
-        const float laneMax = juce::jmax (laneMin, outCollectX - 14.0f);
-        const float laneStep = traces.size() > 1
-                                   ? juce::jlimit (1.8f, 5.0f, (laneMax - laneMin) / static_cast<float> (traces.size() - 1))
-                                   : 0.0f;
+        const size_t nCab = cables.size();
+        const float bayLeft = maxTagRight + 10.0f;
+        const float baySpan = juce::jmax (52.0f, (outCollectPt.x - sumRadius) - bayLeft);
 
-        for (size_t k = 0; k < traces.size(); ++k)
+        for (size_t k = 0; k < nCab; ++k)
         {
-            const auto& tr = traces[k];
-            const auto& bx = layout[static_cast<size_t> (tr.tap)].box;
-            const float laneX = juce::jmin (laneMin + static_cast<float> (k) * laneStep, laneMax);
+            const auto& cb = cables[k];
+            const float normK = (nCab > 1) ? (static_cast<float> (k) / static_cast<float> (nCab - 1) - 0.5f) : 0.0f;
+
+            // Fan arrival angles across a wide 156-degree arc of the (+) summing ring (-78 deg .. +78 deg)
+            const float fanAng = normK * 2.72f;
+            const juce::Point<float> endPt (outCollectPt.x - std::cos (fanAng) * sumRadius,
+                                            outCollectPt.y + std::sin (fanAng) * sumRadius);
+            // Approach handle points radially outward from the (+) ring so every cable curves naturally into its pin
+            const float leadLen = juce::jlimit (22.0f, 54.0f, baySpan * (0.26f + 0.16f * std::abs (normK)));
+            const juce::Point<float> arrivalCtrl (endPt.x - std::cos (fanAng) * leadLen,
+                                                  endPt.y + std::sin (fanAng) * leadLen);
+
+            // Spread departure handles across the open bay so neighboring patch cords breathe apart instead of bundling
+            const float distFromMid = std::abs (normK) * 2.0f;
+            const float departT = juce::jlimit (0.30f, 0.72f, 0.66f - distFromMid * 0.30f);
 
             juce::Path wire;
-            wire.startNewSubPath (tr.exitX, bx.getBottom());
-            wire.lineTo (tr.exitX, tr.chanY);
-            wire.lineTo (laneX, tr.chanY);
-            wire.lineTo (laneX, outCollectY);
-            wire.lineTo (outCollectPt.x - 8.0f, outCollectY);
+            if (cb.rightmostInRow)
+            {
+                const float c1x = cb.startX + (outCollectPt.x - cb.startX) * departT;
+                const float naturalSag = (normK >= 0.0f ? 5.5f : -4.0f) + normK * 9.0f;
+                wire.startNewSubPath (cb.startX, cb.startY);
+                wire.cubicTo (c1x, cb.startY + naturalSag,
+                              arrivalCtrl.x, arrivalCtrl.y,
+                              endPt.x, endPt.y);
+            }
+            else
+            {
+                const float dropSpan = juce::jmax (6.0f, cb.chanY - cb.startY);
+                // Long, lazy patch-cord drape from under the card across into the open right-hand bay
+                const float sweepSpan = juce::jmax (44.0f, dropSpan * 2.8f);
+                const float sweepEndX = juce::jmin (bayLeft + baySpan * 0.14f, cb.startX + sweepSpan);
 
-            g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.42f));
-            g.strokePath (wire.createPathWithRoundedCorners (6.5f),
-                          juce::PathStrokeType (1.25f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                wire.startNewSubPath (cb.startX, cb.startY);
+                wire.cubicTo (cb.startX + 4.0f, cb.startY + dropSpan * 0.86f,
+                              cb.startX + (sweepEndX - cb.startX) * 0.42f, cb.chanY + 1.5f,
+                              sweepEndX, cb.chanY);
+
+                // Single continuous low-curvature arc from sweepEndX through the open bay into (+) — zero rigid straight segments
+                const float c1x = juce::jmax (sweepEndX + 18.0f, bayLeft + baySpan * departT);
+                const float gentleSway = (cb.chanY > outCollectPt.y) ? 4.5f : -3.0f;
+                wire.cubicTo (c1x, cb.chanY + gentleSway,
+                              arrivalCtrl.x, arrivalCtrl.y,
+                              endPt.x, endPt.y);
+            }
+
+            const bool hot = (hoveredTap == cb.tap || activeTap == cb.tap || hoveredHead == cb.tap || draggingHeadTap == cb.tap);
+            g.setColour (juce::Colour (kRdAccentGreen).withAlpha (hot ? 0.84f : 0.46f));
+            g.strokePath (wire, juce::PathStrokeType (hot ? 1.6f : 1.3f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
     }
 
     g.setColour (juce::Colour (kRdNodeBg));
-    g.fillEllipse (outCollectPt.x - 8.0f, outCollectPt.y - 8.0f, 16.0f, 16.0f);
+    g.fillEllipse (outCollectPt.x - sumRadius, outCollectPt.y - sumRadius, sumRadius * 2.0f, sumRadius * 2.0f);
     g.setColour (juce::Colour (kRdAccentGreen));
-    g.drawEllipse (outCollectPt.x - 8.0f, outCollectPt.y - 8.0f, 16.0f, 16.0f, 1.3f);
+    g.drawEllipse (outCollectPt.x - sumRadius, outCollectPt.y - sumRadius, sumRadius * 2.0f, sumRadius * 2.0f, 1.3f);
     g.setFont (juce::FontOptions ("Google Sans", 10.0f, juce::Font::bold));
-    g.drawText ("+", juce::Rectangle<float> (outCollectPt.x - 8.0f, outCollectPt.y - 8.5f, 16.0f, 16.0f), juce::Justification::centred, false);
-    g.drawLine (outCollectPt.x + 8.0f, outCollectPt.y, outArrowTailX - 2.0f, outCollectPt.y, 1.8f);
+    g.drawText ("+", juce::Rectangle<float> (outCollectPt.x - sumRadius, outCollectPt.y - sumRadius - 0.5f, sumRadius * 2.0f, sumRadius * 2.0f), juce::Justification::centred, false);
+    g.drawLine (outCollectPt.x + sumRadius, outCollectPt.y, outArrowTailX - 2.0f, outCollectPt.y, 1.8f);
     drawLs2OutputTerminal (g, outArrowTailX, outCollectPt.y);
 
     // 7. Rounded head-to-card stems, bottom sliding magnetic playback heads, and clickable MS time pills
