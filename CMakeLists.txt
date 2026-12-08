@@ -93,3 +93,6 @@ target_link_libraries(MegaDelayTests PRIVATE
     juce::juce_dsp
     juce::juce_recommended_config_flags
 )
+if(MSVC)
+    target_link_options(MegaDelayTests PRIVATE /STACK:8388608)
+endif()
