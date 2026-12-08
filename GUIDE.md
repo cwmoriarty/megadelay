@@ -1,56 +1,105 @@
 # MegaDelay MD-1 — User Guide
 
-Quick reference for controls, routing, and shortcuts in **MegaDelay MD-1** (`VST3`, `AU`, `Standalone`).
+Quick reference for controls, routing, and shortcuts in **MegaDelay MD-1** (`VST3`, `AU`, `Standalone`) — covering `v1.6.0` (all Zone A & B features) through `v1.7.0` (`#6`, `#7`, `#8` modulation, distress, and spectral FX).
 
 ## Top Bar
 - **Mega Delay MD-1 Badge**: Click to switch between the tap editor and the live **Signal Schematic** / **Circular Tape-Loop** routing view.
-- **Time / Feedback / Mix**: Base delay time (`1–9000 ms`), repeat level (`0–120%`), and dry/wet balance (`0–100%`).
+- **Time / Feedback / Mix**: Base delay time (`1–9000 ms`), repeat level (`0–120%`), and dry/wet balance (`0–100%`). When host BPM sync is on (`Voice -> Time`), base delay follows your DAW tempo and falls back to `Time` if the host reports no BPM.
 - **Parallel / Serial**: Feed every active tap directly from the input (`Parallel`) or chain each tap into the next (`Serial`). You can also mix Parallel and Serial per tap on each strip.
-- **Kill Dry & Trails**: `Kill Dry` mutes the dry path for aux/send buses. `Trails` lets repeats decay naturally when bypassed.
-- **FB Tap (`Last` / `All`)**: `Last` feeds back only the final active tap; `All` recirculates every active tap together.
+- **Kill Dry & Trails**: `Kill Dry` mutes the dry path for aux/send buses. `Trails` lets repeats decay naturally when bypassed. Host bypass still passes dry audio through even with `Kill Dry` on.
+- **FB Tap (`Last` / `All`)**: `Last` feeds back only the final active tap; `All` recirculates every active tap together (level-normalized by active tap count).
 - **`-` / `Taps` / `+`**: Set active playheads from `2` to `16`.
-- **Voice**: Opens the global voicing and performance drawer. Its indicator stays lit whenever any `Voice` setting is active.
-- **Row / Column Button** (next to `Voice`): Switches between horizontal rack strips and vertical console columns. When viewing the routing diagram, it toggles between **Schematic** and **Circular Tape Loop**.
-- **Preset**: Load the 10 built-in presets, or save, load, import, export, and manage `.mdpreset` files on disk.
-- **Plugins**: Scan `VST3` / `AudioUnit` folders and enable or disable individual plugins from appearing in tap `Load` menus.
-- **LIM & Panic**: `LIM` lights when the `-0.3 dBFS` safety limiter catches hot feedback. `Panic` clears all delay buffers immediately.
+- **Voice**: Opens the global voicing and performance drawer. Its indicator stays lit whenever any `Voice` or callout setting is active.
+- **Row / Column Button** (next to `Voice`): Switches between horizontal rack strips and vertical console columns. In the routing view, it toggles between **Schematic** and **Tape Loop**.
+- **Preset**: Load the 10 built-in presets, or save, load, import, export, and delete `.mdpreset` files on disk.
+- **Plugins**: Scan `VST3` / `AudioUnit` folders and toggle which plugins appear in tap `Load` menus.
+- **LIM & Panic**: `LIM` lights when the `-0.3 dBFS` brickwall limiter catches hot feedback. `Panic` clears all delay buffers immediately.
 
-## Timeline & Shortcuts
-- **Drag Taps**: Drag any tap flag left or right on the timeline for continuous millisecond placement. Hold `Shift` while dragging to snap to musical subdivisions.
-- **Type Exact Milliseconds**: Double-click any tap's `MS` readout to type an exact delay time (e.g. `375` or `142.5`). Choosing a subdivision from the dropdown returns that tap to ratio timing.
+## Timeline, Tape Loop & Shortcuts
+- **Drag Taps (Timeline)**: Drag any tap flag left or right for continuous millisecond placement, or up and down for level (compensated for `TAPER` and accent curves). Hold `Shift` while dragging to snap to musical subdivisions.
+- **Tape Loop View**: Displays a continuous endless-tape deck with all active playback heads mounted along the bottom rail and curved output cables fanned into `(+) -> OUTPUT`:
+  - **Drag any head** left or right along the rail to change its delay time (`Shift-drag` snaps to subdivisions).
+  - **Click any time pill** to type an exact millisecond value; **`Shift-click`** to quantize to the nearest subdivision.
+- **Type Exact Milliseconds (Strips)**: Double-click any tap's `MS` readout to enter an exact value (e.g. `375` or `142.5`). Picking a subdivision restores ratio timing.
 - **Rename a Tap**: Single-click a tap's name (on its strip, timeline flag, or routing node) to give it a custom label.
 - **Quick Plugin Load / Clear / Open**:
   - Click the numbered tap badge (`01`–`16`) to load a plugin (or clear a loaded one).
   - Double-click an empty tap strip or timeline flag to open the filterable `Load` menu, or double-click a loaded tap to open its plugin GUI.
+- **Local Tap Tempo Selection**: Clicking any tap strip selects it as the target when `Voice -> Time` tap mode is set to `Tap`.
 
-## Per-Tap Strips (`DLY` / `FX` / `VOX`)
+## Per-Tap Strips (`DLY` / `FX` / `VOX` / `MOD`)
 - **Delay View (default)**:
   - **Input Route Icon**: Toggle an individual tap (`02`–`16`) between direct input (`Parallel`) and previous-tap feed (`Serial`).
   - **Subdivision & `MS`**: Musical ratio selector plus live effective delay readout.
   - **`Ø` / `M` / `S`**: Phase invert, mute, and solo per tap.
 - **FX View** (click `FX` — switches to `DLY` while open):
-  - **`Load` / `Clear`**: Pick a `VST3` or `AU` plugin with type-to-filter search; shows live per-tap CPU `%` and RAM `MB`.
-  - **Moon Icon / `BYP` / `GUI`**: Auto-sleep hosted plugin on silence, bypass the hosted plugin, or open/close its editor window.
+  - **`Load` / `Clear`**: Pick a `VST3` or `AU` plugin with type-to-filter search; displays live per-tap CPU `%` and RAM `MB`.
+  - **Moon Icon / `BYP` / `GUI`**: Auto-sleep hosted plugin on silence (`-80 dB`), bypass the hosted plugin, or open/close its editor window.
   - **`VOX`**: Expands per-tap voicing controls:
-    - **`REV` & `PITCH`**: Reverse playhead grain and semitone pitch shift (`-12`, `-7`, `-5`, `0`, `+5`, `+7`, `+12`).
+    - **`REV` & `PITCH`**: Reverse playhead grain and chromatic pitch shift (`-12`, `-7`, `-5`, `0`, `+5`, `+7`, `+12`).
     - **`FLT`**: Switch per-tap filters between `12DB` HP/LP and resonant `24LP`, `24BP`, or `24HP` ladders.
     - **`BAND` & `CH`**: Per-tap crossover band (`Auto`, `Full`, `Low`, `High`) and stereo channel (`Auto`, `L/R`, `Mid`, `Side`, `Ping`).
     - **`MAC`**: Pick which hosted plugin parameter this tap sweeps with the global `MACRO` slider, plus `Min %` and `Max %` (set `Min > Max` to invert).
+    - **`MOD`**: Opens per-tap harmony and playhead controls:
+      - **`DEGREE`**: Diatonic scale degree (`-7` to `+7`), quantized to the global `SCALE` and `ROOT` in `Voice -> Harm`.
+      - **`DETUNE`**: Stereo micro-pitch detune (`±50 ct`), active on both forward and reverse playheads (`RevPitch`).
+      - **`CLK RATE`**: Per-tap playhead clock multiplier/divider (`/4` to `4x`).
+      - **`Transient Rev`**: Triggers reverse playback automatically on note onsets.
     - **`DISP` & `ATK`**: All-pass transient smear and slow-gear attack swell per tap.
 - **Always-Visible Controls**: Rotary `LPF`, `HPF`, `RES` (resonance), and `PAN` dials, plus per-tap `DB` level fader.
 
 ## `Voice` Drawer
-- **`GRID` & `Shape`**: Choose `Subdiv`, `Golden`, `Bounce`, or `Euclid` tap spacing. Click `Shape` for `SWING`, `FEEL` (rush/drag), `SPREAD`, `SKEW` (non-linear curve), and `RAND` jitter.
+- **`GRID` & `Shape`**: Choose `Subdiv`, `Golden`, `Bounce`, `Euclid`, or `QuadSw` (4-head swell) tap spacing. Click **`Shape`** for:
+  - `SWING`, `FEEL` (rush/drag), `SPREAD`, `SKEW` (non-linear curve), and `RAND` jitter.
+  - **Accent Curves** (`Flat`, `Downbt`, `Backbt`, `RampUp`, `RampDn`, `Pulse3`, `Syncop`) and depth (`AMT`).
+  - **P/S Patterns & Mod**: One-click cascade presets (`Par`, `Ser`, `2xN`, `4x4`, `Pyr`, `Rnd`), `LFO` / `Env` parallel-serial modulation (`MOD HZ`, `MOD %`), and **`LOOP`** topology (`Repeats` compounds hosted FX inside feedback; `Direct` feeds back the clean pre-VST signal).
 - **`TAPER` & `DRAG`**: Tilt tap levels across early/late taps (`TAPER`) or cluster taps into smeared bursts (`DRAG`).
-- **`PRE`, `DRIVE`, `SWELL`**: Input preamp saturation (`Clean`, `EP-3`, `DMM`, `Tube`, `Tape`), drive amount, and input auto-swell.
-- **`DAC` & `CLK`**: Repeat path character (`Clean`, `Tape`, `BBD`, `12-Bit`, `10-Bit`, `ADM`) and delay clock multiplier (`1X`, `2X`, `4X`, `8X` — higher multipliers lower the repeat sample rate for a darker, grittier tone; they do not extend max delay time).
+- **`PRE`, `DRIVE`, `SWELL`**: Input preamp saturation (`Clean`, `EP-3`, `DMM`, `Tube`, `Tape`), level-compensated drive, and input auto-swell.
+- **`DAC` & `CLK`**:
+  - **`DAC`**: Repeat path voicing (`Clean`, `Tape`, `BBD`, `12-Bit`, `10-Bit`, `ADM`, `18-Bit` crossover grit, `8-Bit` crush, `PT2399` CMOS echo, `OilCan` resonant bandpass).
+  - **`CLK`**: Delay clock multiplier (`1X`, `2X`, `4X`, `8X` — higher multipliers lower repeat sample rate for a darker, grittier tone; they do not extend max delay time).
 - **`DUCK`, `FB Comp`, `Freeze`, `Loop`, `Dly Off`**:
   - `DUCK` lowers wet repeats while input plays; `FB Comp` tames runaway feedback.
-  - `Freeze` locks the buffer; `Loop` sets freeze behavior (`Lock`, `Overdub`, `Replace`) plus `1/2 Spd` and `Reverse` playback.
-  - `Dly Off` sets zero base delay so MegaDelay works as a multi-slot parallel/serial FX rack.
-- **`HOLD` (`Rubber`, `Brake`, `Warp`)**: Momentary performance switches — hold mouse button for octave-up time glide (`Rubber`), tape motor stop (`Brake`), or runaway feedback swell (`Warp`).
-- **`MACRO` & `Map`**: One-slider control over mapped hosted plugin parameters across all taps (`Map` edits all taps in one table).
-- **`XOVR` & `XHZ`**: `24 dB/oct` Linkwitz-Riley frequency split (`Split` sends the first half of the taps to the low band and the second half to the high band, or `Odd/Ev` alternates low and high bands: taps 1, 3, 5… low, taps 2, 4, 6… high).
-- **`STEREO` & `WIDTH`**: Global stereo matrix (`Normal`, `PingPong`, `CrissX`, `Mid/Side`, `Haas`, `Dim-W`) and `0–200%` stereo width.
-- **`ERA` & `DENS`**: Global converter voicing (`Present`, `Past`, `Future`) and cross-coupled EchoVerb diffusion (`DENS 0–100%`) that turns discrete taps into dense reverb washes.
-- **`MORPH` (`Set A` / `Set B`)**: Click `Set A` on one sound, dial a second sound and click `Set B`, then sweep `MORPH` (`0–100%`) to blend smoothly between both states.
+  - `Freeze` locks the buffer; **`Loop`** sets freeze behavior (`Lock`, `Overdub`, `Replace`, or note-triggered `S&H` with `THRESH`), `1/2 Spd`, `Reverse`, and **`Post-FX`** placement (pre- vs. post-tap routing).
+  - `Dly Off` sets zero base delay so MegaDelay runs as a multi-slot parallel/serial FX rack.
+- **`HOLD` (`Rubber`, `Brake`, `Warp`)**: Momentary performance switches — hold for octave-up time glide (`Rubber`), tape motor stop (`Brake`), or runaway feedback swell (`Warp`).
+- **`MACRO` & `Map`**: One-slider control over mapped hosted plugin parameters across all taps (`Map` edits all taps in one table; automation runs even when the editor window is closed).
+- **`XOVR` & `XHZ`**: `24 dB/oct` Linkwitz-Riley frequency split (`Split` sends the first half of active taps low and the second half high; `Odd/Ev` alternates taps 1, 3, 5… low and 2, 4, 6… high).
+- **`STEREO` & `WIDTH`**: Global stereo matrix (`Normal`, `PingPong`, `CrissX`, `Mid/Side`, `Haas`, `Dim-W`) and bipolar stereo width (`-100%` inverted cross-pan to `200%` wide).
+- **`ERA` & `DENS`**: Converter voicing (`Present`, `Past`, `Future`) and cross-coupled EchoVerb diffusion (`DENS 0–100%`).
+- **`MORPH` (`Set A` / `Set B`)**: Capture two snapshots and blend smoothly across `0–100%` (automatable while the editor is closed).
+
+### `Voice` Drawer Popovers (Right-Edge 3×2 Grid)
+Each button lights its LED whenever any control inside is active.
+
+- **`Time` (Tempo, Slew & Tapography)**:
+  - **`Sync`**, **`Tap`**, and **`Global` / `Tap`** mode (DAW BPM sync or manual tap tempo for the global clock or selected tap).
+  - **`Strum`**: Arms audio-strummed onset capture to map played rhythm hits onto active taps.
+  - **`SLEW MD`**: Switch between `Tape` (repitched varispeed glide) and `Fade` (click-free dual-readhead crossfade) when delay time moves.
+  - **`WARP MS` (`5–1000 ms`)**, **`RUBR MS` (`20–800 ms`)**, and **`MASH` (`0–100%`)** continuous expression macro.
+  - **Tapographic Velocity Pad & `B1`–`B4`**: Click higher on the pad for louder/brighter hits and lower for softer hits. Click `B1`–`B4` to recall saved banks (`Shift-click` to overwrite). Banks save with DAW state and `.mdpreset` files.
+- **`Tone` (EQ, Sweep & Stereo Matrix)**:
+  - High-Q **Parametric EQ** (`20–18k Hz`, `Q = 0.27–34.6`, `±15 dB`) and one-knob **Tilt EQ** (`±12 dB`).
+  - LFO **Sweep Filter** (`SWP HZ`, `SWP %`) and stereo **Autopan** (`PAN HZ`, `PAN %`).
+  - **`R/L RAT`** (`25–175%`, with one-click **`61.8%`** golden ratio button) and symmetrical **`SPREAD`** (`±40 ms`).
+  - **`X-FB`** (L/R cross-feedback), **`FB POL`** (bipolar `-100%..+100%` feedback polarity), independent **`L DIV` / `R DIV`** clock dividers, **`PHASE`** (`Normal`, `InvBoth`, `Dry±Wet`), and tap polarity presets (`All+`, `Alt`, `++--`, `Inv`).
+- **`Mod` (Clock Mod & Chaos Lab)**:
+  - **`WAVE`**: `Off`, `Morph` (triangle-to-square), `RandWalk` (Brownian drift), `Chaos` (Lorenz attractor), `CrossLFO` (cross-modulating dual LFOs), and `OilCan` (viscous flywheel vibrato + amplitude throb).
+  - **`OVER`**: `OverMod` depth multiplier (`1X`, `4X`, `8X`, `16X`, `32X`).
+  - **`RATE`**, **`DEPTH`**, **`SHAPE`** (wave morph / cross-FM / viscosity), **`RAND`** (periodic-to-random blend), **`GLIDE`** (`1–400 ms` edge slew), **`VCO`** (`0.25x–1.25x` clock factor sweep), and **`SELF FM`** (audio-rate feedback-to-clock FM).
+- **`Wear` (Tape Wear & Lo-Fi Distress)**:
+  - **`AGE`** (wear, head-bump & crinkle), **`HISS`** (filtered analog noise floor), and **`Comp`** (matched 2:1 / 1:2 compander).
+  - **`WARP` / `THRESH` / `Runaway`**: Input-envelope tape-eating pitch warp with Calm vs. Runaway overshoot.
+  - **`DEGRD`** (unfiltered pre-delay downsampling static), **`BITS`** (`4–24 bit` crush), **`VHS`** (simultaneous HP/LP bandwidth scrape), **`BURN`** (input-gated oxide crackle & dropouts), **`RVTRM`** (reverse-saw gain tremolo with edge clicks), **`SPLICE`** (once-per-revolution tape splice thump), and momentary **`FSR Drop`** (hold to starve the clock down to noisy silence).
+- **`Harm` (Harmony, Shimmer, Diffusion & Meta-Scan)**:
+  - **`SCALE` & `ROOT`**: Global key/scale for per-tap `MOD -> DEGREE` diatonic harmony.
+  - **`-1 OCT` / `+1 OCT` / `+2 OCT`**: Simultaneous anti-shimmer and multi-octave shimmer wet blend.
+  - **`DIF SZ` / `DIF HZ` / `DIF %`**: Tunable EchoVerb diffusion size and modulation.
+  - **`SLURM`** (multi-tap chorus smear) and **`REC PAN`** (recursive feedback panning).
+  - **`ENV` Follower**: Routes per-tap envelopes to `Filter`, `Pan`, `FbSend`, or hosted VST `Macro`.
+  - **`META` (`M1`–`M4`, `Init`, `SCAN`)**: Capture 4 full voicing snapshots (saved with state) and sweep continuously across them with `SCAN`.
+- **`Shift` (Frequency Shifter, Ghost & Flange)**:
+  - **`SHIFT` (`-2000..+2000 Hz`)**, **`MODE`** (`Once` shifts the wet output once; `Spiral` shifts inside the feedback loop for rising/falling spirals), and **`MIX`**.
+  - **`GHOST` & `DETUNE`**: Opposite-sign L/R linear Hz detune paired with EchoVerb diffusion.
+  - **`EFFECT`**: `Off`, `Barber` (endless upward/downward barberpole phaser), `DynFlng` (envelope-triggered flanger), `TZFlng` (through-zero flanger), and `VrtBBD` (cross-coupled vertical matrix BBD resonance), controlled by signed **`RATE` (`-5..+5 Hz`)**, **`DEPTH`**, and bipolar **`FB` (`-90%..+90%`)**.
+  - **`MAGIC`**: Micro-pitch oscillating shimmer halo.

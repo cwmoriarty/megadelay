@@ -147,6 +147,8 @@ private:
         void showToneStereoCallout();
         void showTapeWearCallout();
         void showHarmonyModCallout();
+        void showClockModCallout();
+        void showSpectralFxCallout();
 
     private:
         MegaDelayEditor& editor;
@@ -208,8 +210,10 @@ private:
 
         juce::TextButton timeBtn { "Time" };
         juce::TextButton toneBtn { "Tone" };
+        juce::TextButton modBtn { "Mod" };
         juce::TextButton wearBtn { "Wear" };
         juce::TextButton harmBtn { "Harm" };
+        juce::TextButton shiftBtn { "Shift" };
 
         std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> spacingAtt;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> taperAtt;

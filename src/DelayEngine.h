@@ -111,9 +111,112 @@ struct StereoBiquad
     std::array<float, 2> z2 { 0.0f, 0.0f };
 };
 
+// 16th-order Olli Niemitalo half-band Hilbert SSB frequency shifter (>44 dB image rejection, 40 Hz - 22 kHz).
+struct StereoHilbertShifter
+{
+    struct Allpass2
+    {
+        double x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0;
+        void reset() noexcept { x1 = x2 = y1 = y2 = 0.0; }
+        inline double process (double x, double c) noexcept
+        {
+            double y = c * (x + y2) - x2;
+            if (! std::isfinite (y) || std::abs (y) < 1.0e-24)
+                y = 0.0;
+            x2 = x1; x1 = x;
+            y2 = y1; y1 = y;
+            return y;
+        }
+    };
+
+    static constexpr std::array<double, 4> kCoeffI {
+        0.6923878 * 0.6923878,
+        0.9360654322959 * 0.9360654322959,
+        0.9882295226860 * 0.9882295226860,
+        0.9987488452737 * 0.9987488452737
+    };
+    static constexpr std::array<double, 4> kCoeffQ {
+        0.4021921162426 * 0.4021921162426,
+        0.8561710882420 * 0.8561710882420,
+        0.9722909545651 * 0.9722909545651,
+        0.9952884791278 * 0.9952884791278
+    };
+
+    void reset() noexcept
+    {
+        for (size_t ch = 0; ch < 2; ++ch)
+        {
+            for (auto& s : apI[ch]) s.reset();
+            for (auto& s : apQ[ch]) s.reset();
+            prevI[ch] = 0.0;
+            oscPhase[ch] = 0.0;
+        }
+    }
+
+    inline float processSample (int ch, float input, double shiftHz, double sampleRate) noexcept
+    {
+        const size_t c = static_cast<size_t> (ch & 1);
+        double iVal = std::isfinite (input) ? static_cast<double> (input) : 0.0;
+        double qVal = iVal;
+        for (size_t k = 0; k < 4; ++k)
+        {
+            iVal = apI[c][k].process (iVal, kCoeffI[k]);
+            qVal = apQ[c][k].process (qVal, kCoeffQ[k]);
+        }
+        const double iDelayed = prevI[c];
+        prevI[c] = iVal;
+
+        const double twoPi = juce::MathConstants<double>::twoPi;
+        double ph = oscPhase[c];
+        const double out = iDelayed * std::cos (ph) + qVal * std::sin (ph);
+        ph += twoPi * shiftHz / (sampleRate > 0.0 ? sampleRate : 48000.0);
+        ph -= std::floor (ph / twoPi) * twoPi;
+        oscPhase[c] = ph;
+        return std::isfinite (out) ? static_cast<float> (out) : 0.0f;
+    }
+
+    std::array<std::array<Allpass2, 4>, 2> apI;
+    std::array<std::array<Allpass2, 4>, 2> apQ;
+    std::array<double, 2> prevI { 0.0, 0.0 };
+    std::array<double, 2> oscPhase { 0.0, 0.0 };
+};
+
+// Zone C (#6): Extended clock modulation sources (Morph, RandWalk, Lorenz Chaos, CrossLFO, OilCan, OverMod, VCO, Self-FM)
+struct ClockModConfigData
+{
+    int waveMode = 0;         // 0=Off, 1=Morph(Tri->Sq), 2=RandWalk, 3=Chaos(Lorenz), 4=CrossLFO, 5=OilCan
+    float rateHz = 1.1f;      // 0.05..20 Hz
+    float depth = 0.0f;       // 0..1
+    float shape = 0.0f;       // 0..1 (Morph Tri->Sq, CrossLFO FM, OilCan viscosity/trem)
+    float randRatio = 0.0f;   // 0..1 (periodic to random S&H blend)
+    float glideMs = 40.0f;    // 1..400 ms edge-slew glide
+    int overModIdx = 0;       // 0=1X, 1=4X, 2=8X, 3=16X, 4=32X
+    float vcoFactor = 1.0f;   // 0.25..1.25 VCO clock multiplier
+    float selfFmAmt = 0.0f;   // 0..1 audio-rate feedback-to-clock FM
+};
+
+// Zone C (#7): Envelope tape-eating warp, lo-fi degrade, burned oxide, reverse tremolo, splice clicks & FSR clock drop
+struct DegradeConfigData
+{
+    float envWarpAmt = 0.0f;      // 0..1
+    float envWarpThresh = 0.25f;  // 0.02..0.90
+    bool envWarpRunaway = false;  // Calm vs Runaway overshoot
+    float degradeAmt = 0.0f;      // 0..1 pre-delay downsampling static (1x..28x ZOH)
+    float bitCrushBits = 24.0f;   // 4..24 bits (24 = off)
+    float vhsScrape = 0.0f;       // 0..1 simultaneous HP/LP bandwidth scraping
+    float burnTape = 0.0f;        // 0..1 gated oxide crackle & dropouts
+    float revTremAmt = 0.0f;      // 0..1 reverse-saw gain tremolo with edge click
+    float spliceClick = 0.0f;     // 0..1 periodic once-per-loop Copicat splice thump
+    bool fsrClockDrop = false;    // momentary pressure clock starvation
+    float loopPeriodSamples = 22050.0f;
+};
+
 class Layer1Clock
 {
 public:
+    using ClockModConfig = ClockModConfigData;
+    using DegradeConfig  = DegradeConfigData;
+
     void prepare (double sampleRate, int maxBlock);
     void clear();
 
@@ -141,7 +244,9 @@ public:
                      float shThreshold = 0.15f,
                      float rubberSlewMs = 140.0f,
                      float mashAmount = 0.0f,
-                     bool looperPostFx = false);
+                     bool looperPostFx = false,
+                     const ClockModConfig& clockMod = {},
+                     const DegradeConfig& degrade = {});
 
     void processPostFxLooper (juce::AudioBuffer<float>& wetBuffer,
                               const float* triggerDryL,
@@ -167,6 +272,8 @@ public:
     double getSampleRate() const noexcept { return sampleRate; }
     float getPerformanceTimeScale() const noexcept { return currentPerfTimeScale.load (std::memory_order_relaxed); }
     int getShCaptureCount() const noexcept { return shCaptureCount.load (std::memory_order_relaxed); }
+    float getEnvWarpLevel() const noexcept { return envWarpLevel.load (std::memory_order_relaxed); }
+    int getSpliceClickCount() const noexcept { return spliceClickCount.load (std::memory_order_relaxed); }
 
 private:
     static float readLagrange (const float* buf, int totalSize, int writeIdx, float delaySamples) noexcept;
@@ -230,6 +337,36 @@ private:
     std::array<float, 2> eraLpWarm { 0.0f, 0.0f };
     std::array<float, 2> eraLpSub  { 0.0f, 0.0f };
     std::array<float, 2> eraLpTilt { 0.0f, 0.0f };
+    std::array<float, 2> oilCanHp  { 0.0f, 0.0f };
+    std::array<float, 2> oilCanBp  { 0.0f, 0.0f };
+
+    // Zone C (#6): Extended clock modulation state
+    double extLfoPhaseA = 0.0;
+    double extLfoPhaseB = 0.23;
+    double lorenzX = 0.1, lorenzY = 0.0, lorenzZ = 20.0;
+    float randWalkState = 0.0f;
+    float randHoldTarget = 0.0f;
+    float modGlideState = 0.0f;
+    std::vector<float> lastFeedbackMono;
+
+    // Zone C (#7): Envelope warp, degrade, VHS scrape, burned oxide, reverse tremolo, splice click & FSR drop
+    float envWarpDet = 0.0f;
+    float envWarpLag = 0.0f;
+    float envWarpVel = 0.0f;
+    std::atomic<float> envWarpLevel { 0.0f };
+    float degradeAccum = 0.0f;
+    std::array<float, 2> degradeHeld { 0.0f, 0.0f };
+    std::array<float, 2> vhsHpState { 0.0f, 0.0f };
+    std::array<float, 2> vhsLpState { 0.0f, 0.0f };
+    float burnEnv = 0.0f;
+    float burnDropEnv = 0.0f;
+    double revTremPhase = 0.0;
+    float revTremClickEnv = 0.0f;
+    double splicePhaseSamples = 0.0;
+    float spliceEnv = 0.0f;
+    std::atomic<int> spliceClickCount { 0 };
+    float fsrSpeed = 1.0f;
+    float fsrLag = 0.0f;
 };
 
 class Layer2Routing
@@ -427,8 +564,31 @@ private:
 class Layer4Safety
 {
 public:
+    // Zone C (#8): Linear Hz frequency shifter, Ghost detuned diffusion, Barberpole phaser, Dynamic/TZ/Vertical BBD flanger & Magic
+    struct SpectralFxConfig
+    {
+        float freqShiftHz = 0.0f;      // -2000..+2000 Hz
+        int freqShiftMode = 0;         // 0=Shift-Once (wet), 1=Continuous (feedback spiral)
+        float freqShiftMix = 1.0f;     // 0..1
+        float ghostAmt = 0.0f;         // 0..1 opposite-sign L/R Hz detuned diffusion
+        float ghostDetuneHz = 6.5f;    // 0..40 Hz
+        int modMode = 0;               // 0=Off, 1=Barber, 2=DynFlng, 3=TZFlng, 4=VrtBBD
+        float modRateHz = 0.35f;       // -5..+5 Hz (signed for Barberpole direction)
+        float modDepth = 0.0f;         // 0..1
+        float modFeedback = 0.45f;     // -0.9..+0.9
+        float magicAmt = 0.0f;         // 0..1 Rainbow Machine Magic oscillating halo
+    };
+
     void prepare (double sampleRate, int maxBlock);
     void reset();
+
+    void processSpectralFx (juce::AudioBuffer<float>& wetBuffer,
+                            int numSamples,
+                            const SpectralFxConfig& cfg) noexcept;
+
+    void processFeedbackSpectralFx (juce::AudioBuffer<float>& fbBuffer,
+                                    int numSamples,
+                                    const SpectralFxConfig& cfg) noexcept;
 
     void processWetToneAndOctaves (juce::AudioBuffer<float>& wetBuffer,
                                    int numSamples,
@@ -558,6 +718,27 @@ private:
     float companderOutEnv = 0.0f;
     float fbCompEnv = 0.0f;
     float duckEnv = 0.0f;
+
+    // Zone C (#8) pre-allocated spectral FX state
+    StereoHilbertShifter wetHilbert;
+    StereoHilbertShifter fbHilbert;
+    StereoHilbertShifter ghostHilbert;
+    static constexpr int kNumBarberStages = 6;
+    std::array<std::array<std::array<float, kNumBarberStages>, 2>, 2> barberX1 {};
+    std::array<std::array<std::array<float, kNumBarberStages>, 2>, 2> barberY1 {};
+    std::array<float, 2> barberFbPrev { 0.0f, 0.0f };
+    double spectralModPhase = 0.0;
+    float dynFlangeEnv = 0.0f;
+    int flangeBufLen = 2048;
+    juce::AudioBuffer<float> flangeBuffer;
+    int flangeWritePos = 0;
+    std::array<float, 2> flangeFbPrev { 0.0f, 0.0f };
+    int magicBufLen = 4096;
+    juce::AudioBuffer<float> magicBuffer;
+    int magicWritePos = 0;
+    double magicPhaseA = 0.0;
+    double magicPhaseB = 0.5;
+    std::array<float, 2> magicFbPrev { 0.0f, 0.0f };
 
     float brickwallCeiling = 0.96605088f; // -0.3 dBFS
     bool needsFeedbackSnap = true;

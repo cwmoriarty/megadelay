@@ -1773,7 +1773,7 @@ public:
 
 void testMacroParameterPickerAndUserPresets()
 {
-    EXPECT_TRUE (juce::String (JucePlugin_VersionString) == "1.6.0");
+    EXPECT_TRUE (juce::String (JucePlugin_VersionString) == "1.7.0");
 
     MegaDelayProcessor proc;
     proc.prepareToPlay (48000.0, 128);
@@ -3855,6 +3855,475 @@ void testZoneBCompleteAndCrashSafety()
     }
 }
 
+void testZoneCWave1ClockDegradeAndSpectral()
+{
+    constexpr double kSr = 48000.0;
+    juce::MidiBuffer midi;
+
+    // 1. Issue #6: All clock modulation waveforms + 32X OverMod + Self-FM + VCO sweep stay bounded and NaN-free
+    for (int wave = 1; wave <= 5; ++wave)
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (kSr, 128);
+        p.setActiveTapCount (4);
+        setFloatParam (p, "timeMs", 80.0f);
+        setFloatParam (p, "feedback", 1.15f);
+        setFloatParam (p, "mix", 1.0f);
+        setBoolParam (p, "killDry", true);
+        setChoiceParam (p, "clockModWave", wave);
+        setFloatParam (p, "clockModRate", 14.0f);
+        setFloatParam (p, "clockModDepth", 1.0f);
+        setFloatParam (p, "clockModShape", 0.75f);
+        setFloatParam (p, "clockModRand", 0.55f);
+        setFloatParam (p, "clockModGlide", 12.0f);
+        setChoiceParam (p, "overModScale", 4); // 32X OverMod
+        setFloatParam (p, "vcoFactor", wave == 1 ? 0.25f : 1.25f);
+        setFloatParam (p, "selfFmAmt", 1.0f);
+        EXPECT_TRUE (p.hasActiveClockModSettings());
+
+        float maxAbs = 0.0f;
+        bool allFinite = true;
+        for (int blk = 0; blk < 90; ++blk)
+        {
+            juce::AudioBuffer<float> buf (2, 128);
+            for (int s = 0; s < 128; ++s)
+            {
+                const float v = (blk < 20) ? 0.85f * static_cast<float> (std::sin (0.11 * static_cast<double> (blk * 128 + s))) : 0.0f;
+                buf.setSample (0, s, v); buf.setSample (1, s, v);
+            }
+            p.processBlock (buf, midi);
+            for (int ch = 0; ch < 2; ++ch)
+                for (int s = 0; s < 128; ++s)
+                {
+                    const float y = buf.getSample (ch, s);
+                    if (! std::isfinite (y)) allFinite = false;
+                    maxAbs = std::max (maxAbs, std::abs (y));
+                }
+        }
+        EXPECT_TRUE (allFinite);
+        EXPECT_TRUE (maxAbs > 0.02f);
+        EXPECT_TRUE (maxAbs <= 1.0f);
+    }
+
+    // VCO clock factor scales performance time factor smoothly
+    {
+        MegaDelayProcessor pBase, pMod;
+        pBase.prepareToPlay (kSr, 128);
+        pMod.prepareToPlay (kSr, 128);
+        setFloatParam (pBase, "timeMs", 20.0f); setFloatParam (pBase, "mix", 1.0f); setBoolParam (pBase, "killDry", true); setBoolParam (pBase, "tap1mute", true);
+        setFloatParam (pMod,  "timeMs", 20.0f); setFloatParam (pMod,  "mix", 1.0f); setBoolParam (pMod,  "killDry", true); setBoolParam (pMod,  "tap1mute", true);
+        pBase.setActiveTapCount (2); pMod.setActiveTapCount (2);
+        setChoiceParam (pMod, "clockModWave", 3); // Chaos
+        setFloatParam (pMod, "clockModDepth", 0.9f);
+        setFloatParam (pMod, "clockModRate", 6.0f);
+        setFloatParam (pMod, "vcoFactor", 0.5f);
+
+        double diff = 0.0;
+        for (int blk = 0; blk < 120; ++blk)
+        {
+            juce::AudioBuffer<float> b1 (2, 128), b2 (2, 128);
+            for (int s = 0; s < 128; ++s)
+            {
+                const float v = 0.5f * static_cast<float> (std::sin (juce::MathConstants<double>::twoPi * 600.0 * static_cast<double> (blk * 128 + s) / kSr));
+                b1.setSample (0, s, v); b1.setSample (1, s, v);
+                b2.setSample (0, s, v); b2.setSample (1, s, v);
+            }
+            pBase.processBlock (b1, midi);
+            pMod.processBlock (b2, midi);
+            if (blk > 40)
+                for (int s = 0; s < 128; ++s)
+                    diff += std::abs (b1.getSample (0, s) - b2.getSample (0, s));
+        }
+        EXPECT_TRUE (diff > 50.0);
+    }
+
+    // 2. Issue #7: Envelope threshold warp, Calm vs Runaway, bit-crush, downsample degrade, VHS/Burn/RevTrem/Splice/FSR & DACs
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (kSr, 128);
+        p.setActiveTapCount (2);
+        setFloatParam (p, "timeMs", 25.0f);
+        setFloatParam (p, "feedback", 0.25f);
+        setFloatParam (p, "mix", 1.0f);
+        setBoolParam (p, "killDry", true);
+        setBoolParam (p, "tap1mute", true);
+        setFloatParam (p, "envWarpAmt", 0.9f);
+        setFloatParam (p, "envWarpThresh", 0.35f);
+        EXPECT_TRUE (p.hasActiveWearSettings());
+
+        // Quiet tone below threshold (0.12 < 0.35) does NOT trigger warp
+        for (int blk = 0; blk < 30; ++blk)
+        {
+            juce::AudioBuffer<float> buf (2, 128);
+            buf.clear();
+            for (int s = 0; s < 128; ++s)
+            {
+                const float v = 0.12f * static_cast<float> (std::sin (0.08 * static_cast<double> (blk * 128 + s)));
+                buf.setSample (0, s, v); buf.setSample (1, s, v);
+            }
+            p.processBlock (buf, midi);
+        }
+        EXPECT_TRUE (p.getEnvWarpLevel() < 0.02f);
+
+        // Loud tone above threshold (0.78 > 0.35) triggers deterministic warp
+        float peakCalm = 0.0f;
+        for (int blk = 0; blk < 40; ++blk)
+        {
+            juce::AudioBuffer<float> buf (2, 128);
+            for (int s = 0; s < 128; ++s)
+            {
+                const float v = 0.78f * static_cast<float> (std::sin (0.08 * static_cast<double> (blk * 128 + s)));
+                buf.setSample (0, s, v); buf.setSample (1, s, v);
+            }
+            p.processBlock (buf, midi);
+            peakCalm = std::max (peakCalm, p.getEnvWarpLevel());
+        }
+        EXPECT_TRUE (peakCalm > 0.25f);
+
+        // Runaway mode pushes warp harder while staying within brickwall limit
+        setBoolParam (p, "envWarpRunaway", true);
+        float peakRun = 0.0f, maxOut = 0.0f;
+        for (int blk = 0; blk < 45; ++blk)
+        {
+            juce::AudioBuffer<float> buf (2, 128);
+            for (int s = 0; s < 128; ++s)
+            {
+                const float v = 0.85f * static_cast<float> (std::sin (0.08 * static_cast<double> (blk * 128 + s)));
+                buf.setSample (0, s, v); buf.setSample (1, s, v);
+            }
+            p.processBlock (buf, midi);
+            peakRun = std::max (peakRun, p.getEnvWarpLevel());
+            for (int s = 0; s < 128; ++s)
+                maxOut = std::max (maxOut, std::abs (buf.getSample (0, s)));
+        }
+        EXPECT_TRUE (peakRun > peakCalm);
+        EXPECT_TRUE (maxOut <= 1.0f);
+    }
+
+    // Bit crush & downsample degrade determinism + Splice click period + FSR clock drop
+    {
+        MegaDelayProcessor pClean, pCrush;
+        pClean.prepareToPlay (kSr, 128); pCrush.prepareToPlay (kSr, 128);
+        pClean.setActiveTapCount (2);    pCrush.setActiveTapCount (2);
+        for (auto* pp : { &pClean, &pCrush })
+        {
+            setFloatParam (*pp, "timeMs", 10.0f);
+            setFloatParam (*pp, "feedback", 0.0f);
+            setFloatParam (*pp, "mix", 1.0f);
+            setBoolParam (*pp, "killDry", true);
+            setBoolParam (*pp, "tap1mute", true);
+            setFloatParam (*pp, "tap0gain", 1.0f);
+            setChoiceParam (*pp, "tap0subdiv", 8);
+        }
+        setFloatParam (pCrush, "bitCrushBits", 4.0f);
+        setFloatParam (pCrush, "degradeAmt", 0.75f);
+
+        double quantDiff = 0.0;
+        for (int blk = 0; blk < 40; ++blk)
+        {
+            juce::AudioBuffer<float> bc (2, 128), bq (2, 128);
+            for (int s = 0; s < 128; ++s)
+            {
+                const float v = 0.55f * static_cast<float> (std::sin (juce::MathConstants<double>::twoPi * 440.0 * static_cast<double> (blk * 128 + s) / kSr));
+                bc.setSample (0, s, v); bc.setSample (1, s, v);
+                bq.setSample (0, s, v); bq.setSample (1, s, v);
+            }
+            pClean.processBlock (bc, midi);
+            pCrush.processBlock (bq, midi);
+            if (blk > 15)
+                for (int s = 0; s < 128; ++s)
+                    quantDiff += std::abs (bc.getSample (0, s) - bq.getSample (0, s));
+        }
+        EXPECT_TRUE (quantDiff > 80.0);
+
+        // New DAC voicings (8-Bit=7, PT2399=8, OilCan=9) + VHS/Burn/RevTrem/Splice + FSR drop
+        for (int dm : { 7, 8, 9 })
+        {
+            MegaDelayProcessor pd;
+            pd.prepareToPlay (kSr, 128);
+            pd.setActiveTapCount (2);
+            setFloatParam (pd, "timeMs", 20.0f);
+            setFloatParam (pd, "mix", 1.0f);
+            setBoolParam (pd, "killDry", true);
+            setBoolParam (pd, "tap1mute", true);
+            setChoiceParam (pd, "dacModel", dm);
+            setFloatParam (pd, "vhsScrape", 0.5f);
+            setFloatParam (pd, "burnTape", 0.4f);
+            setFloatParam (pd, "revTremAmt", 0.5f);
+            setFloatParam (pd, "spliceClick", 0.8f);
+            float maxAbs = 0.0f;
+            bool finite = true;
+            for (int blk = 0; blk < 40; ++blk)
+            {
+                juce::AudioBuffer<float> buf (2, 128);
+                for (int s = 0; s < 128; ++s)
+                {
+                    const float v = 0.6f * static_cast<float> (std::sin (0.09 * static_cast<double> (blk * 128 + s)));
+                    buf.setSample (0, s, v); buf.setSample (1, s, v);
+                }
+                pd.processBlock (buf, midi);
+                for (int s = 0; s < 128; ++s)
+                {
+                    const float y = buf.getSample (0, s);
+                    if (! std::isfinite (y)) finite = false;
+                    maxAbs = std::max (maxAbs, std::abs (y));
+                }
+            }
+            EXPECT_TRUE (finite);
+            EXPECT_TRUE (maxAbs > 0.02f && maxAbs <= 1.0f);
+            EXPECT_TRUE (pd.getSpliceClickCount() >= 3); // 40*128 = 5120 samples / 960 = 5 revolutions
+        }
+
+        // Momentary FSR clock drop starves output level down cleanly
+        MegaDelayProcessor pFsr;
+        pFsr.prepareToPlay (kSr, 128);
+        pFsr.setActiveTapCount (2);
+        setFloatParam (pFsr, "timeMs", 10.0f);
+        setFloatParam (pFsr, "feedback", 0.0f);
+        setFloatParam (pFsr, "mix", 1.0f);
+        setBoolParam (pFsr, "killDry", true);
+        setBoolParam (pFsr, "tap1mute", true);
+        auto runTone = [&] (int blocks) -> double
+        {
+            double rms = 0.0;
+            for (int blk = 0; blk < blocks; ++blk)
+            {
+                juce::AudioBuffer<float> buf (2, 128);
+                for (int s = 0; s < 128; ++s)
+                {
+                    const float v = 0.5f * static_cast<float> (std::sin (0.07 * static_cast<double> (blk * 128 + s)));
+                    buf.setSample (0, s, v); buf.setSample (1, s, v);
+                }
+                pFsr.processBlock (buf, midi);
+                if (blk == blocks - 1)
+                    for (int s = 0; s < 128; ++s) rms += buf.getSample (0, s) * buf.getSample (0, s);
+            }
+            return std::sqrt (rms / 128.0);
+        };
+        const double preRms = runTone (30);
+        pFsr.setMomentaryFsrDrop (true);
+        const double dropRms = runTone (180);
+        pFsr.setMomentaryFsrDrop (false);
+        EXPECT_TRUE (preRms > 0.12 && dropRms < preRms * 0.2);
+    }
+
+    // 3. Issue #8: Hilbert SSB linear Hz frequency shifter (> 40 dB sideband rejection), Spiral mode, Ghost, Barberpole, TZ flange & Magic
+    {
+        auto measureShift = [&] (float shiftHz, double wantedHz, double imageHz) -> double
+        {
+            MegaDelayProcessor ps;
+            ps.prepareToPlay (kSr, 128);
+            ps.setActiveTapCount (2);
+            setFloatParam (ps, "timeMs", 8.0f);
+            setFloatParam (ps, "feedback", 0.0f);
+            setFloatParam (ps, "mix", 1.0f);
+            setBoolParam (ps, "killDry", true);
+            setBoolParam (ps, "tap1mute", true);
+            setFloatParam (ps, "tap0gain", 1.0f);
+            setChoiceParam (ps, "tap0subdiv", 8);
+            setFloatParam (ps, "freqShiftHz", shiftHz);
+            setChoiceParam (ps, "freqShiftMode", 0); // Once
+            setFloatParam (ps, "freqShiftMix", 1.0f);
+            EXPECT_TRUE (ps.hasActiveSpectralFxSettings());
+
+            std::vector<float> cap;
+            cap.reserve (24576);
+            for (int blk = 0; blk < 192; ++blk)
+            {
+                juce::AudioBuffer<float> buf (2, 128);
+                for (int s = 0; s < 128; ++s)
+                {
+                    const double ph = juce::MathConstants<double>::twoPi * 1000.0 * static_cast<double> (blk * 128 + s) / kSr;
+                    const float v = 0.45f * static_cast<float> (std::sin (ph));
+                    buf.setSample (0, s, v); buf.setSample (1, s, v);
+                }
+                ps.processBlock (buf, midi);
+                for (int s = 0; s < 128; ++s)
+                    cap.push_back (buf.getSample (0, s));
+            }
+            const double magWant = measureSingleBinMagnitude (cap, kSr, wantedHz, 8192);
+            const double magImg  = std::max (1.0e-9, measureSingleBinMagnitude (cap, kSr, imageHz, 8192));
+            EXPECT_TRUE (magWant > 0.12);
+            return 20.0 * std::log10 (magWant / magImg);
+        };
+
+        const double upRejDb = measureShift (+350.0f, 1350.0, 650.0);
+        const double dnRejDb = measureShift (-350.0f, 650.0, 1350.0);
+        EXPECT_TRUE (upRejDb > 40.0);
+        EXPECT_TRUE (dnRejDb > 40.0);
+
+        // Continuous feedback spiral (+250 Hz) accumulates 1000 -> 1250 -> 1500 Hz across repeats
+        auto measureSpiral1500 = [&] (int mode) -> double
+        {
+            MegaDelayProcessor ps;
+            ps.prepareToPlay (kSr, 128);
+            ps.setActiveTapCount (2);
+            setFloatParam (ps, "timeMs", 15.0f);
+            setFloatParam (ps, "feedback", 0.70f);
+            setFloatParam (ps, "mix", 1.0f);
+            setBoolParam (ps, "killDry", true);
+            setBoolParam (ps, "fbAllTaps", true);
+            setBoolParam (ps, "tap1mute", true);
+            setFloatParam (ps, "tap0gain", 1.0f);
+            setChoiceParam (ps, "tap0subdiv", 8);
+            setFloatParam (ps, "freqShiftHz", 250.0f);
+            setChoiceParam (ps, "freqShiftMode", mode);
+            setFloatParam (ps, "freqShiftMix", 1.0f);
+
+            std::vector<float> cap;
+            cap.reserve (24576);
+            for (int blk = 0; blk < 192; ++blk)
+            {
+                juce::AudioBuffer<float> buf (2, 128);
+                for (int s = 0; s < 128; ++s)
+                {
+                    const double ph = juce::MathConstants<double>::twoPi * 1000.0 * static_cast<double> (blk * 128 + s) / kSr;
+                    const float v = 0.25f * static_cast<float> (std::sin (ph));
+                    buf.setSample (0, s, v); buf.setSample (1, s, v);
+                }
+                ps.processBlock (buf, midi);
+                for (int s = 0; s < 128; ++s)
+                    cap.push_back (buf.getSample (0, s));
+            }
+            return measureSingleBinMagnitude (cap, kSr, 1500.0, 8192);
+        };
+        const double once1500   = measureSpiral1500 (0);
+        const double spiral1500 = measureSpiral1500 (1);
+        EXPECT_TRUE (spiral1500 > once1500 * 10.0 + 0.015);
+
+        // Ghost opposite-sign L/R detuned diffusion creates real stereo divergence from mono input
+        MegaDelayProcessor pGh;
+        pGh.prepareToPlay (kSr, 128);
+        pGh.setActiveTapCount (2);
+        setFloatParam (pGh, "timeMs", 12.0f); setFloatParam (pGh, "mix", 1.0f); setBoolParam (pGh, "killDry", true); setBoolParam (pGh, "tap1mute", true);
+        setFloatParam (pGh, "ghostAmt", 0.85f);
+        setFloatParam (pGh, "ghostDetuneHz", 12.0f);
+        double ghLrDiff = 0.0;
+        for (int blk = 0; blk < 50; ++blk)
+        {
+            juce::AudioBuffer<float> buf (2, 128);
+            for (int s = 0; s < 128; ++s)
+            {
+                const float v = 0.4f * static_cast<float> (std::sin (0.08 * static_cast<double> (blk * 128 + s)));
+                buf.setSample (0, s, v); buf.setSample (1, s, v);
+            }
+            pGh.processBlock (buf, midi);
+            if (blk > 15)
+                for (int s = 0; s < 128; ++s)
+                    ghLrDiff += std::abs (buf.getSample (0, s) - buf.getSample (1, s));
+        }
+        EXPECT_TRUE (ghLrDiff > 40.0);
+
+        // Barberpole (+/-), Dynamic Flanger, Through-Zero Flanger, Vertical BBD Flanger & Magic all stay bounded & finite
+        for (int m = 1; m <= 4; ++m)
+        {
+            MegaDelayProcessor pm;
+            pm.prepareToPlay (kSr, 128);
+            pm.setActiveTapCount (2);
+            setFloatParam (pm, "timeMs", 12.0f); setFloatParam (pm, "mix", 1.0f); setBoolParam (pm, "killDry", true); setBoolParam (pm, "tap1mute", true);
+            setChoiceParam (pm, "spectralModMode", m);
+            setFloatParam (pm, "spectralModRate", m == 1 ? -1.4f : 1.2f);
+            setFloatParam (pm, "spectralModDepth", 1.0f);
+            setFloatParam (pm, "spectralModFb", m == 3 ? -0.5f : 0.72f);
+            setFloatParam (pm, "magicAmt", m == 4 ? 0.85f : 0.0f);
+            float maxAbs = 0.0f;
+            float minBlkRms = 999.0f, maxBlkRms = 0.0f;
+            bool finite = true;
+            for (int blk = 0; blk < 160; ++blk)
+            {
+                juce::AudioBuffer<float> buf (2, 128);
+                for (int s = 0; s < 128; ++s)
+                {
+                    const float v = 0.45f * static_cast<float> (std::sin (juce::MathConstants<double>::twoPi * 800.0 * static_cast<double> (blk * 128 + s) / kSr));
+                    buf.setSample (0, s, v); buf.setSample (1, s, v);
+                }
+                pm.processBlock (buf, midi);
+                double sq = 0.0;
+                for (int s = 0; s < 128; ++s)
+                {
+                    const float y = buf.getSample (0, s);
+                    if (! std::isfinite (y)) finite = false;
+                    maxAbs = std::max (maxAbs, std::abs (y));
+                    sq += y * y;
+                }
+                if (blk > 20)
+                {
+                    const float r = static_cast<float> (std::sqrt (sq / 128.0));
+                    minBlkRms = std::min (minBlkRms, r);
+                    maxBlkRms = std::max (maxBlkRms, r);
+                }
+            }
+            EXPECT_TRUE (finite);
+            EXPECT_TRUE (maxAbs > 0.05f && maxAbs <= 1.0f);
+            if (m == 3) // Through-zero inverted flanger creates a deep zero-crossing cancellation null
+                EXPECT_TRUE (minBlkRms < maxBlkRms * 0.25f);
+        }
+    }
+
+    // 4. XML state round-trip + UI callout audit for Mod, Shift, and expanded Wear
+    {
+        MegaDelayProcessor pSrc, pDst;
+        setChoiceParam (pSrc, "dacModel", 9); // OilCan
+        setChoiceParam (pSrc, "clockModWave", 3); // Chaos
+        setChoiceParam (pSrc, "overModScale", 3); // 16X
+        setFloatParam (pSrc, "vcoFactor", 0.65f);
+        setFloatParam (pSrc, "selfFmAmt", 0.42f);
+        setFloatParam (pSrc, "envWarpAmt", 0.71f);
+        setBoolParam (pSrc, "envWarpRunaway", true);
+        setFloatParam (pSrc, "bitCrushBits", 8.0f);
+        setFloatParam (pSrc, "spliceClick", 0.55f);
+        setFloatParam (pSrc, "freqShiftHz", -420.0f);
+        setChoiceParam (pSrc, "freqShiftMode", 1); // Spiral
+        setFloatParam (pSrc, "ghostAmt", 0.6f);
+        setChoiceParam (pSrc, "spectralModMode", 3); // TZFlng
+        setFloatParam (pSrc, "magicAmt", 0.48f);
+
+        juce::MemoryBlock state;
+        pSrc.getStateInformation (state);
+        pDst.setStateInformation (state.getData(), static_cast<int> (state.getSize()));
+        EXPECT_NEAR (getRawParam (pDst, "dacModel"), 9.0, 0.01);
+        EXPECT_NEAR (getRawParam (pDst, "clockModWave"), 3.0, 0.01);
+        EXPECT_NEAR (getRawParam (pDst, "overModScale"), 3.0, 0.01);
+        EXPECT_NEAR (getRawParam (pDst, "vcoFactor"), 0.65, 0.01);
+        EXPECT_NEAR (getRawParam (pDst, "selfFmAmt"), 0.42, 0.01);
+        EXPECT_NEAR (getRawParam (pDst, "envWarpAmt"), 0.71, 0.01);
+        EXPECT_TRUE (getRawParam (pDst, "envWarpRunaway") > 0.5f);
+        EXPECT_NEAR (getRawParam (pDst, "bitCrushBits"), 8.0, 0.1);
+        EXPECT_NEAR (getRawParam (pDst, "freqShiftHz"), -420.0, 0.5);
+        EXPECT_NEAR (getRawParam (pDst, "freqShiftMode"), 1.0, 0.01);
+        EXPECT_NEAR (getRawParam (pDst, "spectralModMode"), 3.0, 0.01);
+        EXPECT_NEAR (getRawParam (pDst, "magicAmt"), 0.48, 0.01);
+
+        MegaDelayEditor ed (pDst);
+        ed.toggleVoiceDrawer();
+        ed.setSize (1200, 760);
+        auto clickBtn = [] (juce::Component& root, const juce::String& name) -> bool
+        {
+            std::function<juce::TextButton* (juce::Component&)> findB = [&] (juce::Component& c) -> juce::TextButton*
+            {
+                if (auto* tb = dynamic_cast<juce::TextButton*> (&c))
+                    if (tb->isVisible() && tb->getButtonText() == name)
+                        return tb;
+                for (int i = 0; i < c.getNumChildComponents(); ++i)
+                    if (auto* ch = c.getChildComponent (i))
+                        if (auto* f = findB (*ch))
+                            return f;
+                return nullptr;
+            };
+            if (auto* b = findB (root)) { if (b->onClick) b->onClick(); return true; }
+            return false;
+        };
+        for (const char* n : { "Mod", "Shift", "Wear" })
+        {
+            EXPECT_TRUE (clickBtn (ed, n));
+            juce::StringArray lTxt, bTxt;
+            for (int i = 0; i < ed.getNumChildComponents(); ++i)
+                if (auto* cb = dynamic_cast<juce::CallOutBox*> (ed.getChildComponent (i)))
+                    collectLabelsAndCheckControlsRecursive (*cb, true, lTxt, bTxt);
+        }
+    }
+}
+
 int main (int argc, char** argv)
 {
 #if defined(_WIN32)
@@ -3891,6 +4360,7 @@ int main (int argc, char** argv)
     runTest ("testEchoVerbDensityAndEraVoicing", testEchoVerbDensityAndEraVoicing);
     runTest ("testUiPolishAndPresetSizeGuard", testUiPolishAndPresetSizeGuard);
     runTest ("testZoneBCompleteAndCrashSafety", testZoneBCompleteAndCrashSafety);
+    runTest ("testZoneCWave1ClockDegradeAndSpectral", testZoneCWave1ClockDegradeAndSpectral);
     gCurrentTest = "shutdown";
 
     if (argc >= 3 && juce::String (argv[1]) == "--snapshots")

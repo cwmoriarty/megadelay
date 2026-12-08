@@ -80,9 +80,11 @@ public:
     void setMomentaryRubber (bool held) noexcept { momentaryRubber.store (held, std::memory_order_relaxed); }
     void setMomentaryBrake (bool held) noexcept  { momentaryBrake.store (held, std::memory_order_relaxed); }
     void setMomentaryWarp (bool held) noexcept   { momentaryWarp.store (held, std::memory_order_relaxed); }
+    void setMomentaryFsrDrop (bool held) noexcept { momentaryFsrDrop.store (held, std::memory_order_relaxed); }
     bool isMomentaryRubber() const noexcept { return momentaryRubber.load (std::memory_order_relaxed); }
     bool isMomentaryBrake() const noexcept  { return momentaryBrake.load (std::memory_order_relaxed); }
     bool isMomentaryWarp() const noexcept   { return momentaryWarp.load (std::memory_order_relaxed); }
+    bool isMomentaryFsrDrop() const noexcept { return momentaryFsrDrop.load (std::memory_order_relaxed); }
 
     void applyVstMacroEscalation (float macroNormalized);
     void pollVstMacroAutomation();
@@ -98,6 +100,8 @@ public:
     bool hasActiveToneSettings() const noexcept;
     bool hasActiveWearSettings() const noexcept;
     bool hasActiveHarmonySettings() const;
+    bool hasActiveClockModSettings() const noexcept;
+    bool hasActiveSpectralFxSettings() const noexcept;
 
     // DAW Tempo Sync & Manual Tap Tempo (#3)
     bool isTempoSyncEnabled() const noexcept;
@@ -130,6 +134,8 @@ public:
 
     // Note-Triggered S&H Freeze count diagnostic (#11)
     int getShCaptureCount() const noexcept { return clock.getShCaptureCount(); }
+    float getEnvWarpLevel() const noexcept { return clock.getEnvWarpLevel(); }
+    int getSpliceClickCount() const noexcept { return clock.getSpliceClickCount(); }
     float getTapCurrentDelaySamples (int tapIndex) const noexcept { return routing.getCurrentDelaySamples (tapIndex); }
 
     // A/B State Morph Snapshots
@@ -274,6 +280,38 @@ private:
         std::atomic<float>* rightClockDiv = nullptr;
         std::atomic<float>* timeChangeMode = nullptr;
         std::atomic<float>* metaScan = nullptr;
+
+        // Zone C Wave 1 (#6 Clock Mod, #7 Tape Distress/Degrade, #8 Spectral FX)
+        std::atomic<float>* clockModWave = nullptr;
+        std::atomic<float>* clockModRate = nullptr;
+        std::atomic<float>* clockModDepth = nullptr;
+        std::atomic<float>* clockModShape = nullptr;
+        std::atomic<float>* clockModRand = nullptr;
+        std::atomic<float>* clockModGlide = nullptr;
+        std::atomic<float>* overModScale = nullptr;
+        std::atomic<float>* vcoFactor = nullptr;
+        std::atomic<float>* selfFmAmt = nullptr;
+
+        std::atomic<float>* envWarpAmt = nullptr;
+        std::atomic<float>* envWarpThresh = nullptr;
+        std::atomic<float>* envWarpRunaway = nullptr;
+        std::atomic<float>* degradeAmt = nullptr;
+        std::atomic<float>* bitCrushBits = nullptr;
+        std::atomic<float>* vhsScrape = nullptr;
+        std::atomic<float>* burnTape = nullptr;
+        std::atomic<float>* revTremAmt = nullptr;
+        std::atomic<float>* spliceClick = nullptr;
+
+        std::atomic<float>* freqShiftHz = nullptr;
+        std::atomic<float>* freqShiftMode = nullptr;
+        std::atomic<float>* freqShiftMix = nullptr;
+        std::atomic<float>* ghostAmt = nullptr;
+        std::atomic<float>* ghostDetuneHz = nullptr;
+        std::atomic<float>* spectralModMode = nullptr;
+        std::atomic<float>* spectralModRate = nullptr;
+        std::atomic<float>* spectralModDepth = nullptr;
+        std::atomic<float>* spectralModFb = nullptr;
+        std::atomic<float>* magicAmt = nullptr;
     };
 
     struct RawTapParams
@@ -413,9 +451,10 @@ private:
     std::atomic<bool> stackVerticalPref { true };
     std::atomic<int> currentProgramIndex { 0 };
 
-    std::atomic<bool> momentaryRubber { false };
-    std::atomic<bool> momentaryBrake  { false };
-    std::atomic<bool> momentaryWarp   { false };
+    std::atomic<bool> momentaryRubber  { false };
+    std::atomic<bool> momentaryBrake   { false };
+    std::atomic<bool> momentaryWarp    { false };
+    std::atomic<bool> momentaryFsrDrop { false };
     float lastAppliedVstMacro = 0.0f;
     float lastAppliedAbMorph = 0.0f;
     bool suppressMorphPoll = false;

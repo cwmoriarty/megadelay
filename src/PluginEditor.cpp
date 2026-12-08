@@ -1030,7 +1030,7 @@ MegaDelayEditor::ZoneBDrawer::ZoneBDrawer (MegaDelayEditor& ownerEditor, MegaDel
 
     configureSmallLabel (dacLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
     addAndMakeVisible (dacLabel);
-    configureVfdComboBox (dacBox, { "Clean", "Tape", "BBD", "12-Bit", "10-Bit", "ADM", "18-Bit" }, "Delay clock voicing");
+    configureVfdComboBox (dacBox, { "Clean", "Tape", "BBD", "12-Bit", "10-Bit", "ADM", "18-Bit", "8-Bit", "PT2399", "OilCan" }, "Delay clock voicing");
     addAndMakeVisible (dacBox);
     dacAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, "dacModel", dacBox);
 
@@ -1217,10 +1217,12 @@ MegaDelayEditor::ZoneBDrawer::ZoneBDrawer (MegaDelayEditor& ownerEditor, MegaDel
         btn.onClick = std::move (cb);
         addAndMakeVisible (btn);
     };
-    setupCalloutBtn (timeBtn, "Tempo sync and pad",     [this] { showTempoSyncCallout(); });
-    setupCalloutBtn (toneBtn, "EQ and stereo matrix",   [this] { showToneStereoCallout(); });
-    setupCalloutBtn (wearBtn, "Tape wear and compander",[this] { showTapeWearCallout(); });
-    setupCalloutBtn (harmBtn, "Harmony shimmer and scan",[this] { showHarmonyModCallout(); });
+    setupCalloutBtn (timeBtn,  "Tempo sync and pad",       [this] { showTempoSyncCallout(); });
+    setupCalloutBtn (toneBtn,  "EQ and stereo matrix",     [this] { showToneStereoCallout(); });
+    setupCalloutBtn (modBtn,   "Chaos and oil-can mod",    [this] { showClockModCallout(); });
+    setupCalloutBtn (wearBtn,  "Tape wear and distress",   [this] { showTapeWearCallout(); });
+    setupCalloutBtn (harmBtn,  "Harmony shimmer and scan", [this] { showHarmonyModCallout(); });
+    setupCalloutBtn (shiftBtn, "Freq shift and flange",    [this] { showSpectralFxCallout(); });
 }
 
 MegaDelayEditor::ZoneBDrawer::~ZoneBDrawer()
@@ -1236,6 +1238,7 @@ void MegaDelayEditor::ZoneBDrawer::releaseMomentarySwitches()
     proc.setMomentaryRubber (false);
     proc.setMomentaryBrake (false);
     proc.setMomentaryWarp (false);
+    proc.setMomentaryFsrDrop (false);
 }
 
 void MegaDelayEditor::ZoneBDrawer::refreshMacroMapState()
@@ -1270,8 +1273,10 @@ void MegaDelayEditor::ZoneBDrawer::refreshMacroMapState()
     syncLed (loopBtn, proc.hasActiveLooperSettings());
     syncLed (timeBtn, proc.hasActiveTempoSettings());
     syncLed (toneBtn, proc.hasActiveToneSettings());
+    syncLed (modBtn, proc.hasActiveClockModSettings());
     syncLed (wearBtn, proc.hasActiveWearSettings());
     syncLed (harmBtn, proc.hasActiveHarmonySettings());
+    syncLed (shiftBtn, proc.hasActiveSpectralFxSettings());
     syncLed (snapABtn, hasA);
     syncLed (snapBBtn, hasB);
 
@@ -1429,7 +1434,7 @@ void MegaDelayEditor::ZoneBDrawer::resized()
         row2.removeFromRight (5);
         vstMacroSlider.setBounds (row2);
 
-        constexpr int kFixedRow3 = 38 + 72 + 8 + 30 + 14 + 48 + 86 + 8 + 44 + 8 + 46 + 4 + 46;
+        constexpr int kFixedRow3 = 38 + 72 + 8 + 30 + 14 + 48 + 86 + 8 + 44 + 8 + 46 + 4 + 46 + 4 + 46;
         const int flexRow3 = juce::jmax (160, row3.getWidth() - kFixedRow3);
         const int xoverFreqW = flexRow3 / 2;
 
@@ -1444,13 +1449,15 @@ void MegaDelayEditor::ZoneBDrawer::resized()
         stereoBox.setBounds (place1 (row3.removeFromLeft (86)));
         row3.removeFromLeft (8);
         widthLabel.setBounds (row3.removeFromLeft (44));
+        modBtn.setBounds (place1 (row3.removeFromRight (46), 24));
+        row3.removeFromRight (4);
         toneBtn.setBounds (place1 (row3.removeFromRight (46), 24));
         row3.removeFromRight (4);
         timeBtn.setBounds (place1 (row3.removeFromRight (46), 24));
         row3.removeFromRight (8);
         widthSlider.setBounds (row3);
 
-        constexpr int kFixedRow4 = 28 + 76 + 10 + 36 + 14 + 46 + 44 + 6 + 6 + 44 + 8 + 46 + 4 + 46;
+        constexpr int kFixedRow4 = 28 + 76 + 10 + 36 + 14 + 46 + 44 + 6 + 6 + 44 + 8 + 46 + 4 + 46 + 4 + 46;
         const int flexRow4 = juce::jmax (160, row4.getWidth() - kFixedRow4);
         const int densW = flexRow4 / 2;
 
@@ -1461,6 +1468,8 @@ void MegaDelayEditor::ZoneBDrawer::resized()
         densitySlider.setBounds (row4.removeFromLeft (densW));
         vertDividers[5] = static_cast<float> (row4.removeFromLeft (14).getCentreX());
 
+        shiftBtn.setBounds (place1 (row4.removeFromRight (46), 24));
+        row4.removeFromRight (4);
         harmBtn.setBounds (place1 (row4.removeFromRight (46), 24));
         row4.removeFromRight (4);
         wearBtn.setBounds (place1 (row4.removeFromRight (46), 24));
@@ -1523,22 +1532,25 @@ void MegaDelayEditor::ZoneBDrawer::resized()
     swellLabel.setBounds (row2.removeFromLeft (38));
     swellSlider.setBounds (row2);
 
-    constexpr int kFixedC3 = 34 + 60 + 3 + 26 + 4 + 44 + 72 + 3 + 38 + 4 + 42 + 3 + 42;
-    const int flexC3 = juce::jmax (100, row3.getWidth() - kFixedC3);
-    xoverLabel.setBounds (row3.removeFromLeft (34));
-    xoverBox.setBounds (placeC (row3.removeFromLeft (60)));
+    constexpr int kFixedC3 = 30 + 54 + 2 + 22 + 3 + 38 + 64 + 2 + 32 + 3 + 42 + 2 + 42 + 2 + 42;
+    const int availC3 = juce::jmax (96, row3.getWidth() - kFixedC3);
+    const int xoverW3 = availC3 * 4 / 10;
+    xoverLabel.setBounds (row3.removeFromLeft (30));
+    xoverBox.setBounds (placeC (row3.removeFromLeft (54)));
+    row3.removeFromLeft (2);
+    xoverFreqLabel.setBounds (row3.removeFromLeft (22));
+    xoverFreqSlider.setBounds (row3.removeFromLeft (xoverW3));
     row3.removeFromLeft (3);
-    xoverFreqLabel.setBounds (row3.removeFromLeft (26));
-    xoverFreqSlider.setBounds (row3.removeFromLeft (flexC3 / 2));
-    row3.removeFromLeft (4);
-    stereoLabel.setBounds (row3.removeFromLeft (44));
-    stereoBox.setBounds (placeC (row3.removeFromLeft (72)));
-    row3.removeFromLeft (3);
-    widthLabel.setBounds (row3.removeFromLeft (38));
+    stereoLabel.setBounds (row3.removeFromLeft (38));
+    stereoBox.setBounds (placeC (row3.removeFromLeft (64)));
+    row3.removeFromLeft (2);
+    widthLabel.setBounds (row3.removeFromLeft (32));
+    modBtn.setBounds (placeC (row3.removeFromRight (42)));
+    row3.removeFromRight (2);
     toneBtn.setBounds (placeC (row3.removeFromRight (42)));
-    row3.removeFromRight (3);
+    row3.removeFromRight (2);
     timeBtn.setBounds (placeC (row3.removeFromRight (42)));
-    row3.removeFromRight (4);
+    row3.removeFromRight (3);
     widthSlider.setBounds (row3);
 
     constexpr int kFixedC4 = 34 + 5 + 56 + 3 + 48 + 3 + 42 + 3 + 48 + 5 + 52 + 3 + 46 + 3 + 44;
@@ -1560,23 +1572,25 @@ void MegaDelayEditor::ZoneBDrawer::resized()
     row4.removeFromLeft (3);
     warpBtn.setBounds (placeC (row4));
 
-    constexpr int kFixedC5 = 32 + 4 + 42 + 2 + 34 + 4 + 38 + 2 + 38 + 4 + 42 + 2 + 42;
-    const int sC5 = juce::jmax (64, (row5.getWidth() - kFixedC5) / 3);
-    densityLabel.setBounds (row5.removeFromLeft (32));
+    constexpr int kFixedC5 = 30 + 3 + 38 + 2 + 34 + 3 + 36 + 2 + 36 + 3 + 42 + 2 + 42 + 2 + 42;
+    const int sC5 = juce::jmax (48, (row5.getWidth() - kFixedC5) / 3);
+    densityLabel.setBounds (row5.removeFromLeft (30));
     densitySlider.setBounds (row5.removeFromLeft (sC5));
-    row5.removeFromLeft (4);
-    macroLabel.setBounds (row5.removeFromLeft (42));
+    row5.removeFromLeft (3);
+    macroLabel.setBounds (row5.removeFromLeft (38));
     vstMacroSlider.setBounds (row5.removeFromLeft (sC5));
     row5.removeFromLeft (2);
     macroMapBtn.setBounds (placeC (row5.removeFromLeft (34)));
-    row5.removeFromLeft (4);
+    row5.removeFromLeft (3);
+    shiftBtn.setBounds (placeC (row5.removeFromRight (42)));
+    row5.removeFromRight (2);
     harmBtn.setBounds (placeC (row5.removeFromRight (42)));
     row5.removeFromRight (2);
     wearBtn.setBounds (placeC (row5.removeFromRight (42)));
-    row5.removeFromRight (4);
-    snapABtn.setBounds (placeC (row5.removeFromLeft (38)));
+    row5.removeFromRight (3);
+    snapABtn.setBounds (placeC (row5.removeFromLeft (36)));
     row5.removeFromLeft (2);
-    snapBBtn.setBounds (placeC (row5.removeFromRight (38)));
+    snapBBtn.setBounds (placeC (row5.removeFromRight (36)));
     row5.removeFromRight (2);
     abMorphSlider.setBounds (row5);
 }
@@ -4531,16 +4545,38 @@ public:
     {
         auto& apvts = processor.getAPVTS();
 
-        headerLabel.setText ("TAPE WEAR & COMPANDER", juce::dontSendNotification);
+        headerLabel.setText ("TAPE WEAR & DISTRESS", juce::dontSendNotification);
         configureSmallLabel (headerLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
         addAndMakeVisible (headerLabel);
+
+        configureActionButton (resetBtn);
+        resetBtn.setTooltip ("Reset wear and degrade");
+        resetBtn.onClick = [this]
+        {
+            if (proc == nullptr) return;
+            auto& st = proc->getAPVTS();
+            for (const char* pid : { "tapeAge", "driveNoise", "companderOn",
+                                     "envWarpAmt", "envWarpThresh", "envWarpRunaway",
+                                     "degradeAmt", "bitCrushBits", "vhsScrape",
+                                     "burnTape", "revTremAmt", "spliceClick" })
+            {
+                if (auto* p = st.getParameter (pid))
+                {
+                    p->beginChangeGesture();
+                    p->setValueNotifyingHost (p->getDefaultValue());
+                    p->endChangeGesture();
+                }
+            }
+            if (changedCallback != nullptr) changedCallback();
+        };
+        addAndMakeVisible (resetBtn);
 
         auto bindPct = [&] (juce::Label& l, juce::Slider& s, const char* id, const char* tip,
                             std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>& att)
         {
             configureSmallLabel (l, juce::Justification::centredLeft, 10.0f, juce::Colour (kTextSecond));
             addAndMakeVisible (l);
-            configureLinearSlider (s, juce::Slider::LinearHorizontal, 52, 18);
+            configureLinearSlider (s, juce::Slider::LinearHorizontal, 58, 18);
             s.setTooltip (tip);
             addAndMakeVisible (s);
             att = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, id, s);
@@ -4551,6 +4587,29 @@ public:
 
         bindPct (ageLbl, ageSl, "tapeAge", "Tape age and crinkle", ageAtt);
         bindPct (noiseLbl, noiseSl, "driveNoise", "Analog tape hiss floor", noiseAtt);
+        bindPct (warpLbl, warpSl, "envWarpAmt", "Envelope tape warp depth", warpAtt);
+        bindPct (threshLbl, threshSl, "envWarpThresh", "Envelope warp trigger level", threshAtt);
+        bindPct (degLbl, degSl, "degradeAmt", "Pre delay downsample static", degAtt);
+
+        configureSmallLabel (bitsLbl, juce::Justification::centredLeft, 10.0f, juce::Colour (kTextSecond));
+        addAndMakeVisible (bitsLbl);
+        configureLinearSlider (bitsSl, juce::Slider::LinearHorizontal, 58, 18);
+        bitsSl.setTooltip ("Bit crush resolution");
+        addAndMakeVisible (bitsSl);
+        bitsAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "bitCrushBits", bitsSl);
+        bitsSl.textFromValueFunction = [] (double v) { return v >= 23.5 ? juce::String ("Off") : (juce::String (v, 1) + "b"); };
+        bitsSl.valueFromTextFunction = [] (const juce::String& t)
+        {
+            if (t.trim().equalsIgnoreCase ("off")) return 24.0;
+            return juce::jlimit (4.0, 24.0, t.trimCharactersAtEnd ("bB ").getDoubleValue());
+        };
+        bitsSl.updateText();
+        bitsSl.onValueChange = [this] { if (changedCallback != nullptr) changedCallback(); };
+
+        bindPct (vhsLbl, vhsSl, "vhsScrape", "VHS extremity bandwidth scrape", vhsAtt);
+        bindPct (burnLbl, burnSl, "burnTape", "Gated burned oxide crackle", burnAtt);
+        bindPct (revTremLbl, revTremSl, "revTremAmt", "Reverse saw gain tremolo", revTremAtt);
+        bindPct (spliceLbl, spliceSl, "spliceClick", "Loop revolution splice thump", spliceAtt);
 
         configureToggleTextButton (compBtn);
         compBtn.setTooltip ("Toggle vintage compander");
@@ -4558,17 +4617,46 @@ public:
         compAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, "companderOn", compBtn);
         compBtn.onClick = [this] { if (changedCallback != nullptr) changedCallback(); };
 
-        setSize (290, 122);
+        configureToggleTextButton (runawayBtn, juce::Colour (kSoloAmber), juce::Colour (kAccentInk));
+        runawayBtn.setTooltip ("Calm or runaway warp");
+        addAndMakeVisible (runawayBtn);
+        runawayAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, "envWarpRunaway", runawayBtn);
+        runawayBtn.onClick = [this] { if (changedCallback != nullptr) changedCallback(); };
+
+        configureActionButton (fsrBtn);
+        fsrBtn.getProperties().set ("chickletHasLed", true);
+        fsrBtn.getProperties().set ("chickletLedColour", static_cast<int> (kSoloAmber));
+        fsrBtn.setTooltip ("Hold clock drop cutout");
+        fsrBtn.onStateChange = [this]
+        {
+            if (proc == nullptr) return;
+            const bool held = fsrBtn.isDown();
+            proc->setMomentaryFsrDrop (held);
+            fsrBtn.getProperties().set ("chickletLedOn", held);
+            fsrBtn.repaint();
+            if (changedCallback != nullptr) changedCallback();
+        };
+        addAndMakeVisible (fsrBtn);
+
+        setSize (348, 304);
     }
 
     ~TapeWearCallout() override { detachFromProcessor(); }
 
     void detachFromProcessor() override
     {
-        ageSl.onValueChange = nullptr;
-        noiseSl.onValueChange = nullptr;
-        compBtn.onClick = nullptr;
-        ageAtt.reset(); noiseAtt.reset(); compAtt.reset();
+        if (proc != nullptr)
+            proc->setMomentaryFsrDrop (false);
+        resetBtn.onClick = nullptr;
+        ageSl.onValueChange = nullptr; noiseSl.onValueChange = nullptr;
+        warpSl.onValueChange = nullptr; threshSl.onValueChange = nullptr;
+        degSl.onValueChange = nullptr; bitsSl.onValueChange = nullptr;
+        vhsSl.onValueChange = nullptr; burnSl.onValueChange = nullptr;
+        revTremSl.onValueChange = nullptr; spliceSl.onValueChange = nullptr;
+        compBtn.onClick = nullptr; runawayBtn.onClick = nullptr; fsrBtn.onStateChange = nullptr;
+        ageAtt.reset(); noiseAtt.reset(); warpAtt.reset(); threshAtt.reset();
+        degAtt.reset(); bitsAtt.reset(); vhsAtt.reset(); burnAtt.reset();
+        revTremAtt.reset(); spliceAtt.reset(); compAtt.reset(); runawayAtt.reset();
         changedCallback = nullptr; proc = nullptr; setLookAndFeel (nullptr);
     }
 
@@ -4577,29 +4665,381 @@ public:
     void resized() override
     {
         auto r = getLocalBounds().reduced (8);
-        headerLabel.setBounds (r.removeFromTop (18));
-        r.removeFromTop (6);
-        auto r1 = r.removeFromTop (24);
-        ageLbl.setBounds (r1.removeFromLeft (52));
-        ageSl.setBounds (r1);
+        auto top = r.removeFromTop (20);
+        resetBtn.setBounds (top.removeFromRight (54));
+        headerLabel.setBounds (top);
         r.removeFromTop (4);
-        auto r2 = r.removeFromTop (24);
-        noiseLbl.setBounds (r2.removeFromLeft (52));
-        noiseSl.setBounds (r2);
-        r.removeFromTop (6);
-        compBtn.setBounds (r.removeFromTop (24));
+
+        auto row = [&] (juce::Label& l, juce::Slider& s)
+        {
+            auto line = r.removeFromTop (21);
+            r.removeFromTop (2);
+            l.setBounds (line.removeFromLeft (56));
+            s.setBounds (line);
+        };
+
+        row (ageLbl, ageSl);
+        row (noiseLbl, noiseSl);
+        row (warpLbl, warpSl);
+        row (threshLbl, threshSl);
+        row (degLbl, degSl);
+        row (bitsLbl, bitsSl);
+        row (vhsLbl, vhsSl);
+        row (burnLbl, burnSl);
+        row (revTremLbl, revTremSl);
+        row (spliceLbl, spliceSl);
+
+        r.removeFromTop (4);
+        auto bot = r.removeFromTop (24);
+        const int bw = (bot.getWidth() - 8) / 3;
+        compBtn.setBounds (bot.removeFromLeft (bw));
+        bot.removeFromLeft (4);
+        runawayBtn.setBounds (bot.removeFromLeft (bw));
+        bot.removeFromLeft (4);
+        fsrBtn.setBounds (bot);
     }
 
 private:
     juce::WeakReference<MegaDelayProcessor> proc;
     std::function<void()> changedCallback;
-    juce::Label headerLabel, ageLbl { {}, "AGE" }, noiseLbl { {}, "NOISE" };
-    juce::Slider ageSl, noiseSl;
-    juce::TextButton compBtn { "Vintage Compander" };
-    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> ageAtt, noiseAtt;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> compAtt;
+    juce::Label headerLabel;
+    juce::TextButton resetBtn { "Reset" };
+    juce::Label ageLbl { {}, "AGE" }, noiseLbl { {}, "HISS" },
+                warpLbl { {}, "WARP" }, threshLbl { {}, "THRESH" },
+                degLbl { {}, "DEGRD" }, bitsLbl { {}, "BITS" },
+                vhsLbl { {}, "VHS" }, burnLbl { {}, "BURN" },
+                revTremLbl { {}, "RVTRM" }, spliceLbl { {}, "SPLICE" };
+    juce::Slider ageSl, noiseSl, warpSl, threshSl, degSl, bitsSl, vhsSl, burnSl, revTremSl, spliceSl;
+    juce::TextButton compBtn { "Comp" }, runawayBtn { "Runaway" }, fsrBtn { "FSR Drop" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>
+        ageAtt, noiseAtt, warpAtt, threshAtt, degAtt, bitsAtt, vhsAtt, burnAtt, revTremAtt, spliceAtt;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> compAtt, runawayAtt;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TapeWearCallout)
+};
+
+class ClockModCallout : public EditorOwnedCallout
+{
+public:
+    ClockModCallout (MegaDelayProcessor& processor, std::function<void()> onChanged)
+        : proc (&processor), changedCallback (std::move (onChanged))
+    {
+        auto& apvts = processor.getAPVTS();
+
+        headerLabel.setText ("CLOCK MOD & CHAOS LAB", juce::dontSendNotification);
+        configureSmallLabel (headerLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
+        addAndMakeVisible (headerLabel);
+
+        configureActionButton (resetBtn);
+        resetBtn.setTooltip ("Reset clock modulation");
+        resetBtn.onClick = [this]
+        {
+            if (proc == nullptr) return;
+            auto& st = proc->getAPVTS();
+            for (const char* pid : { "clockModWave", "clockModRate", "clockModDepth",
+                                     "clockModShape", "clockModRand", "clockModGlide",
+                                     "overModScale", "vcoFactor", "selfFmAmt" })
+            {
+                if (auto* p = st.getParameter (pid))
+                {
+                    p->beginChangeGesture();
+                    p->setValueNotifyingHost (p->getDefaultValue());
+                    p->endChangeGesture();
+                }
+            }
+            if (changedCallback != nullptr) changedCallback();
+        };
+        addAndMakeVisible (resetBtn);
+
+        configureSmallLabel (waveLbl, juce::Justification::centredLeft, 10.0f, juce::Colour (kTextSecond));
+        addAndMakeVisible (waveLbl);
+        configureVfdComboBox (waveBox, { "Off", "Morph", "RandWalk", "Chaos", "CrossLFO", "OilCan" }, "Clock modulation waveform");
+        addAndMakeVisible (waveBox);
+        waveAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, "clockModWave", waveBox);
+        waveBox.onChange = [this] { if (changedCallback != nullptr) changedCallback(); };
+
+        configureSmallLabel (overLbl, juce::Justification::centredLeft, 10.0f, juce::Colour (kTextSecond));
+        addAndMakeVisible (overLbl);
+        configureVfdComboBox (overBox, { "1X", "4X", "8X", "16X", "32X" }, "OverMod depth multiplier");
+        addAndMakeVisible (overBox);
+        overAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, "overModScale", overBox);
+        overBox.onChange = [this] { if (changedCallback != nullptr) changedCallback(); };
+
+        auto bindSl = [&] (juce::Label& l, juce::Slider& s, const char* id, const char* tip,
+                           std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>& att)
+        {
+            configureSmallLabel (l, juce::Justification::centredLeft, 10.0f, juce::Colour (kTextSecond));
+            addAndMakeVisible (l);
+            configureLinearSlider (s, juce::Slider::LinearHorizontal, 58, 18);
+            s.setTooltip (tip);
+            addAndMakeVisible (s);
+            att = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, id, s);
+            s.onValueChange = [this] { if (changedCallback != nullptr) changedCallback(); };
+        };
+
+        bindSl (rateLbl, rateSl, "clockModRate", "Clock modulation rate", rateAtt);
+        rateSl.textFromValueFunction = [] (double v) { return juce::String (v, v >= 10.0 ? 1 : 2) + "Hz"; };
+        rateSl.valueFromTextFunction = [] (const juce::String& t) { return juce::jlimit (0.05, 20.0, t.trimCharactersAtEnd ("Hzhz ").getDoubleValue()); };
+        rateSl.updateText();
+
+        bindSl (depthLbl, depthSl, "clockModDepth", "Clock modulation depth", depthAtt);
+        configurePercentSliderFormatting (depthSl); depthSl.updateText();
+
+        bindSl (shapeLbl, shapeSl, "clockModShape", "Wave shape or viscosity", shapeAtt);
+        configurePercentSliderFormatting (shapeSl); shapeSl.updateText();
+
+        bindSl (randLbl, randSl, "clockModRand", "Periodic to random blend", randAtt);
+        configurePercentSliderFormatting (randSl); randSl.updateText();
+
+        bindSl (glideLbl, glideSl, "clockModGlide", "Step edge slew glide", glideAtt);
+        glideSl.textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (v)) + "ms"; };
+        glideSl.valueFromTextFunction = [] (const juce::String& t) { return juce::jlimit (1.0, 400.0, t.trimCharactersAtEnd ("msMS ").getDoubleValue()); };
+        glideSl.updateText();
+
+        bindSl (vcoLbl, vcoSl, "vcoFactor", "VCO clock factor sweep", vcoAtt);
+        vcoSl.textFromValueFunction = [] (double v) { return juce::String (v, 2) + "x"; };
+        vcoSl.valueFromTextFunction = [] (const juce::String& t) { return juce::jlimit (0.25, 1.25, t.trimCharactersAtEnd ("xX ").getDoubleValue()); };
+        vcoSl.updateText();
+
+        bindSl (selfFmLbl, selfFmSl, "selfFmAmt", "Audio rate self FM", selfFmAtt);
+        configurePercentSliderFormatting (selfFmSl); selfFmSl.updateText();
+
+        setSize (364, 248);
+    }
+
+    ~ClockModCallout() override { detachFromProcessor(); }
+
+    void detachFromProcessor() override
+    {
+        resetBtn.onClick = nullptr; waveBox.onChange = nullptr; overBox.onChange = nullptr;
+        rateSl.onValueChange = nullptr; depthSl.onValueChange = nullptr; shapeSl.onValueChange = nullptr;
+        randSl.onValueChange = nullptr; glideSl.onValueChange = nullptr; vcoSl.onValueChange = nullptr;
+        selfFmSl.onValueChange = nullptr;
+        waveAtt.reset(); overAtt.reset(); rateAtt.reset(); depthAtt.reset();
+        shapeAtt.reset(); randAtt.reset(); glideAtt.reset(); vcoAtt.reset(); selfFmAtt.reset();
+        changedCallback = nullptr; proc = nullptr; setLookAndFeel (nullptr);
+    }
+
+    void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (kBgSurface)); }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (8);
+        auto top = r.removeFromTop (20);
+        resetBtn.setBounds (top.removeFromRight (54));
+        headerLabel.setBounds (top);
+        r.removeFromTop (5);
+
+        auto modeRow = r.removeFromTop (22);
+        r.removeFromTop (4);
+        waveLbl.setBounds (modeRow.removeFromLeft (58));
+        waveBox.setBounds (modeRow.removeFromLeft (112));
+        modeRow.removeFromLeft (8);
+        overLbl.setBounds (modeRow.removeFromLeft (46));
+        overBox.setBounds (modeRow);
+
+        auto row = [&] (juce::Label& l, juce::Slider& s)
+        {
+            auto line = r.removeFromTop (22);
+            r.removeFromTop (3);
+            l.setBounds (line.removeFromLeft (58));
+            s.setBounds (line);
+        };
+        row (rateLbl, rateSl);
+        row (depthLbl, depthSl);
+        row (shapeLbl, shapeSl);
+        row (randLbl, randSl);
+        row (glideLbl, glideSl);
+        row (vcoLbl, vcoSl);
+        row (selfFmLbl, selfFmSl);
+    }
+
+private:
+    juce::WeakReference<MegaDelayProcessor> proc;
+    std::function<void()> changedCallback;
+    juce::Label headerLabel;
+    juce::TextButton resetBtn { "Reset" };
+    juce::Label waveLbl { {}, "WAVE" }, overLbl { {}, "OVER" },
+                rateLbl { {}, "RATE" }, depthLbl { {}, "DEPTH" }, shapeLbl { {}, "SHAPE" },
+                randLbl { {}, "RAND" }, glideLbl { {}, "GLIDE" }, vcoLbl { {}, "VCO" },
+                selfFmLbl { {}, "SELF FM" };
+    juce::ComboBox waveBox, overBox;
+    juce::Slider rateSl, depthSl, shapeSl, randSl, glideSl, vcoSl, selfFmSl;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> waveAtt, overAtt;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>
+        rateAtt, depthAtt, shapeAtt, randAtt, glideAtt, vcoAtt, selfFmAtt;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ClockModCallout)
+};
+
+class SpectralFxCallout : public EditorOwnedCallout
+{
+public:
+    SpectralFxCallout (MegaDelayProcessor& processor, std::function<void()> onChanged)
+        : proc (&processor), changedCallback (std::move (onChanged))
+    {
+        auto& apvts = processor.getAPVTS();
+
+        headerLabel.setText ("FREQ SHIFT, GHOST & FLANGE", juce::dontSendNotification);
+        configureSmallLabel (headerLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
+        addAndMakeVisible (headerLabel);
+
+        configureActionButton (resetBtn);
+        resetBtn.setTooltip ("Reset spectral effects");
+        resetBtn.onClick = [this]
+        {
+            if (proc == nullptr) return;
+            auto& st = proc->getAPVTS();
+            for (const char* pid : { "freqShiftHz", "freqShiftMode", "freqShiftMix",
+                                     "ghostAmt", "ghostDetuneHz", "spectralModMode",
+                                     "spectralModRate", "spectralModDepth", "spectralModFb", "magicAmt" })
+            {
+                if (auto* p = st.getParameter (pid))
+                {
+                    p->beginChangeGesture();
+                    p->setValueNotifyingHost (p->getDefaultValue());
+                    p->endChangeGesture();
+                }
+            }
+            if (changedCallback != nullptr) changedCallback();
+        };
+        addAndMakeVisible (resetBtn);
+
+        auto bindSl = [&] (juce::Label& l, juce::Slider& s, const char* id, const char* tip, int boxW,
+                           std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>& att)
+        {
+            configureSmallLabel (l, juce::Justification::centredLeft, 10.0f, juce::Colour (kTextSecond));
+            addAndMakeVisible (l);
+            configureLinearSlider (s, juce::Slider::LinearHorizontal, boxW, 18);
+            s.setTooltip (tip);
+            addAndMakeVisible (s);
+            att = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, id, s);
+            s.onValueChange = [this] { if (changedCallback != nullptr) changedCallback(); };
+        };
+
+        bindSl (shiftLbl, shiftSl, "freqShiftHz", "Linear Hz frequency shift", 70, shiftAtt);
+        shiftSl.textFromValueFunction = [] (double v)
+        {
+            const juce::String pfx = (v > 0.05) ? "+" : "";
+            return pfx + juce::String (v, std::abs (v) >= 100.0 ? 0 : 1) + "Hz";
+        };
+        shiftSl.valueFromTextFunction = [] (const juce::String& t) { return juce::jlimit (-2000.0, 2000.0, t.trimCharactersAtEnd ("Hzhz ").getDoubleValue()); };
+        shiftSl.updateText();
+
+        configureSmallLabel (modeLbl, juce::Justification::centredLeft, 10.0f, juce::Colour (kTextSecond));
+        addAndMakeVisible (modeLbl);
+        configureVfdComboBox (modeBox, { "Once", "Spiral" }, "Once or spiral feedback");
+        addAndMakeVisible (modeBox);
+        modeAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, "freqShiftMode", modeBox);
+        modeBox.onChange = [this] { if (changedCallback != nullptr) changedCallback(); };
+
+        bindSl (mixLbl, mixSl, "freqShiftMix", "Frequency shifter wet mix", 56, mixAtt);
+        configurePercentSliderFormatting (mixSl); mixSl.updateText();
+
+        bindSl (ghostLbl, ghostSl, "ghostAmt", "Ghost detuned diffusion mix", 58, ghostAtt);
+        configurePercentSliderFormatting (ghostSl); ghostSl.updateText();
+
+        bindSl (ghostHzLbl, ghostHzSl, "ghostDetuneHz", "Ghost stereo detune Hz", 58, ghostHzAtt);
+        ghostHzSl.textFromValueFunction = [] (double v) { return juce::String (v, 1) + "Hz"; };
+        ghostHzSl.valueFromTextFunction = [] (const juce::String& t) { return juce::jlimit (0.1, 40.0, t.trimCharactersAtEnd ("Hzhz ").getDoubleValue()); };
+        ghostHzSl.updateText();
+
+        configureSmallLabel (modModeLbl, juce::Justification::centredLeft, 10.0f, juce::Colour (kTextSecond));
+        addAndMakeVisible (modModeLbl);
+        configureVfdComboBox (modModeBox, { "Off", "Barber", "DynFlng", "TZFlng", "VrtBBD" }, "Phaser or flanger mode");
+        addAndMakeVisible (modModeBox);
+        modModeAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, "spectralModMode", modModeBox);
+        modModeBox.onChange = [this] { if (changedCallback != nullptr) changedCallback(); };
+
+        bindSl (modRateLbl, modRateSl, "spectralModRate", "Signed sweep rate Hz", 62, modRateAtt);
+        modRateSl.textFromValueFunction = [] (double v) { return (v > 0.005 ? "+" : "") + juce::String (v, 2) + "Hz"; };
+        modRateSl.valueFromTextFunction = [] (const juce::String& t) { return juce::jlimit (-5.0, 5.0, t.trimCharactersAtEnd ("Hzhz ").getDoubleValue()); };
+        modRateSl.updateText();
+
+        bindSl (modDepthLbl, modDepthSl, "spectralModDepth", "Phaser or flanger depth", 58, modDepthAtt);
+        configurePercentSliderFormatting (modDepthSl); modDepthSl.updateText();
+
+        bindSl (modFbLbl, modFbSl, "spectralModFb", "Bipolar modulation feedback", 58, modFbAtt);
+        configureSignedPercentSliderFormatting (modFbSl); modFbSl.updateText();
+
+        bindSl (magicLbl, magicSl, "magicAmt", "Rainbow Magic shimmer halo", 58, magicAtt);
+        configurePercentSliderFormatting (magicSl); magicSl.updateText();
+
+        setSize (378, 276);
+    }
+
+    ~SpectralFxCallout() override { detachFromProcessor(); }
+
+    void detachFromProcessor() override
+    {
+        resetBtn.onClick = nullptr; modeBox.onChange = nullptr; modModeBox.onChange = nullptr;
+        shiftSl.onValueChange = nullptr; mixSl.onValueChange = nullptr;
+        ghostSl.onValueChange = nullptr; ghostHzSl.onValueChange = nullptr;
+        modRateSl.onValueChange = nullptr; modDepthSl.onValueChange = nullptr;
+        modFbSl.onValueChange = nullptr; magicSl.onValueChange = nullptr;
+        shiftAtt.reset(); modeAtt.reset(); mixAtt.reset(); ghostAtt.reset(); ghostHzAtt.reset();
+        modModeAtt.reset(); modRateAtt.reset(); modDepthAtt.reset(); modFbAtt.reset(); magicAtt.reset();
+        changedCallback = nullptr; proc = nullptr; setLookAndFeel (nullptr);
+    }
+
+    void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (kBgSurface)); }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (8);
+        auto top = r.removeFromTop (20);
+        resetBtn.setBounds (top.removeFromRight (54));
+        headerLabel.setBounds (top);
+        r.removeFromTop (5);
+
+        auto row = [&] (juce::Label& l, juce::Slider& s)
+        {
+            auto line = r.removeFromTop (22);
+            r.removeFromTop (3);
+            l.setBounds (line.removeFromLeft (60));
+            s.setBounds (line);
+        };
+
+        row (shiftLbl, shiftSl);
+
+        auto mRow = r.removeFromTop (22);
+        r.removeFromTop (3);
+        modeLbl.setBounds (mRow.removeFromLeft (60));
+        modeBox.setBounds (mRow.removeFromLeft (86));
+        mRow.removeFromLeft (8);
+        mixLbl.setBounds (mRow.removeFromLeft (32));
+        mixSl.setBounds (mRow);
+
+        row (ghostLbl, ghostSl);
+        row (ghostHzLbl, ghostHzSl);
+
+        auto mmRow = r.removeFromTop (22);
+        r.removeFromTop (3);
+        modModeLbl.setBounds (mmRow.removeFromLeft (60));
+        modModeBox.setBounds (mmRow.removeFromLeft (112));
+
+        row (modRateLbl, modRateSl);
+        row (modDepthLbl, modDepthSl);
+        row (modFbLbl, modFbSl);
+        row (magicLbl, magicSl);
+    }
+
+private:
+    juce::WeakReference<MegaDelayProcessor> proc;
+    std::function<void()> changedCallback;
+    juce::Label headerLabel;
+    juce::TextButton resetBtn { "Reset" };
+    juce::Label shiftLbl { {}, "SHIFT" }, modeLbl { {}, "MODE" }, mixLbl { {}, "MIX" },
+                ghostLbl { {}, "GHOST" }, ghostHzLbl { {}, "DETUNE" },
+                modModeLbl { {}, "EFFECT" }, modRateLbl { {}, "RATE" },
+                modDepthLbl { {}, "DEPTH" }, modFbLbl { {}, "FB" }, magicLbl { {}, "MAGIC" };
+    juce::ComboBox modeBox, modModeBox;
+    juce::Slider shiftSl, mixSl, ghostSl, ghostHzSl, modRateSl, modDepthSl, modFbSl, magicSl;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> modeAtt, modModeAtt;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>
+        shiftAtt, mixAtt, ghostAtt, ghostHzAtt, modRateAtt, modDepthAtt, modFbAtt, magicAtt;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SpectralFxCallout)
 };
 
 class HarmonyModCallout : public EditorOwnedCallout
@@ -5097,6 +5537,36 @@ void MegaDelayEditor::ZoneBDrawer::showHarmonyModCallout()
     const auto targetInEditor = harmBtn.isShowing()
                                     ? editor.getLocalArea (&harmBtn, harmBtn.getLocalBounds())
                                     : juce::Rectangle<int> (editor.getWidth() * 3 / 4, 175, 8, 8);
+    launchStyledCallout (editor, editor.lookAndFeel, std::move (content), targetInEditor);
+}
+
+void MegaDelayEditor::ZoneBDrawer::showClockModCallout()
+{
+    juce::Component::SafePointer<MegaDelayEditor> safeEd (&editor);
+    auto content = std::make_unique<ClockModCallout> (proc, [safeEd]
+    {
+        if (safeEd != nullptr)
+            safeEd->voiceDrawer.refreshMacroMapState();
+    });
+
+    const auto targetInEditor = modBtn.isShowing()
+                                    ? editor.getLocalArea (&modBtn, modBtn.getLocalBounds())
+                                    : juce::Rectangle<int> (editor.getWidth() - 40, 140, 8, 8);
+    launchStyledCallout (editor, editor.lookAndFeel, std::move (content), targetInEditor);
+}
+
+void MegaDelayEditor::ZoneBDrawer::showSpectralFxCallout()
+{
+    juce::Component::SafePointer<MegaDelayEditor> safeEd (&editor);
+    auto content = std::make_unique<SpectralFxCallout> (proc, [safeEd]
+    {
+        if (safeEd != nullptr)
+            safeEd->voiceDrawer.refreshMacroMapState();
+    });
+
+    const auto targetInEditor = shiftBtn.isShowing()
+                                    ? editor.getLocalArea (&shiftBtn, shiftBtn.getLocalBounds())
+                                    : juce::Rectangle<int> (editor.getWidth() - 40, 175, 8, 8);
     launchStyledCallout (editor, editor.lookAndFeel, std::move (content), targetInEditor);
 }
 

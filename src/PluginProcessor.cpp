@@ -176,7 +176,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
 
     layout.add (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { "dacModel", 1 }, "Clock Voicing",
-        juce::StringArray { "Clean", "Tape", "BBD", "12-Bit", "10-Bit", "ADM", "18-Bit" }, 0));
+        juce::StringArray { "Clean", "Tape", "BBD", "12-Bit", "10-Bit", "ADM", "18-Bit", "8-Bit", "PT2399", "OilCan" }, 0));
 
     layout.add (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { "clockMult", 1 }, "Clock Multiply",
@@ -441,6 +441,122 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
         juce::ParameterID { "metaScan", 1 }, "Meta Preset Scan",
         juce::NormalisableRange<float> (0.0f, 1.0f, 0.005f), 0.0f));
 
+    // Zone C Wave 1 (#6): Chaos, Random-Walk, Morph, CrossLFO, Oil Can, OverMod, VCO Sweep & Audio-Rate Self-FM
+    layout.add (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "clockModWave", 1 }, "Clock Mod Wave",
+        juce::StringArray { "Off", "Morph", "RandWalk", "Chaos", "CrossLFO", "OilCan" }, 0));
+
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "clockModRate", 1 }, "Clock Mod Rate Hz",
+        juce::NormalisableRange<float> (0.05f, 20.0f, 0.01f, 0.38f), 1.1f));
+
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "clockModDepth", 1 }, "Clock Mod Depth",
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.005f), 0.0f));
+
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "clockModShape", 1 }, "Clock Mod Shape",
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
+
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "clockModRand", 1 }, "Clock Mod Random Ratio",
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
+
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "clockModGlide", 1 }, "Clock Mod Glide ms",
+        juce::NormalisableRange<float> (1.0f, 400.0f, 0.5f, 0.42f), 40.0f));
+
+    layout.add (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "overModScale", 1 }, "OverMod Multiplier",
+        juce::StringArray { "1X", "4X", "8X", "16X", "32X" }, 0));
+
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "vcoFactor", 1 }, "VCO Clock Factor",
+        juce::NormalisableRange<float> (0.25f, 1.25f, 0.005f), 1.0f));
+
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "selfFmAmt", 1 }, "Audio-Rate Self-FM",
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.005f), 0.0f));
+
+    // Zone C Wave 1 (#7): Envelope Tape-Eating Warp, Lo-Fi Degrade, VHS Scrape, Burned Oxide, Rev Trem & Splice Clicks
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "envWarpAmt", 1 }, "Env Tape Warp",
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
+
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "envWarpThresh", 1 }, "Env Warp Threshold",
+        juce::NormalisableRange<float> (0.02f, 0.90f, 0.01f), 0.25f));
+
+    layout.add (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "envWarpRunaway", 1 }, "Env Warp Runaway", false));
+
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "degradeAmt", 1 }, "Downsample Degrade",
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
+
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "bitCrushBits", 1 }, "Bit Crush Depth",
+        juce::NormalisableRange<float> (4.0f, 24.0f, 0.5f), 24.0f));
+
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "vhsScrape", 1 }, "VHS Bandwidth Scrape",
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
+
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "burnTape", 1 }, "Burned Oxide Gate",
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
+
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "revTremAmt", 1 }, "Reverse Gain Tremolo",
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
+
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "spliceClick", 1 }, "Tape Splice Click",
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
+
+    // Zone C Wave 1 (#8): Linear Hz Frequency Shifter, Ghost Diffusion, Barberpole Phaser / Flanger & Magic
+    juce::NormalisableRange<float> freqShiftRange (-2000.0f, 2000.0f, 0.1f);
+    freqShiftRange.setSkewForCentre (0.0f);
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "freqShiftHz", 1 }, "Freq Shift Hz",
+        freqShiftRange, 0.0f));
+
+    layout.add (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "freqShiftMode", 1 }, "Freq Shift Mode",
+        juce::StringArray { "Once", "Spiral" }, 0));
+
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "freqShiftMix", 1 }, "Freq Shift Mix",
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 1.0f));
+
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "ghostAmt", 1 }, "Ghost Diffusion Mix",
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
+
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "ghostDetuneHz", 1 }, "Ghost Detune Hz",
+        juce::NormalisableRange<float> (0.1f, 40.0f, 0.1f, 0.5f), 6.5f));
+
+    layout.add (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "spectralModMode", 1 }, "Spectral Mod Mode",
+        juce::StringArray { "Off", "Barber", "DynFlng", "TZFlng", "VrtBBD" }, 0));
+
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "spectralModRate", 1 }, "Spectral Mod Rate Hz",
+        juce::NormalisableRange<float> (-5.0f, 5.0f, 0.01f), 0.35f));
+
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "spectralModDepth", 1 }, "Spectral Mod Depth",
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
+
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "spectralModFb", 1 }, "Spectral Mod Feedback",
+        juce::NormalisableRange<float> (-0.90f, 0.90f, 0.01f), 0.45f));
+
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "magicAmt", 1 }, "Magic Halo Amount",
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
+
     juce::StringArray subdivChoices;
     for (const auto& entry : kSubdivTable)
         subdivChoices.add (entry.label);
@@ -648,6 +764,37 @@ MegaDelayProcessor::MegaDelayProcessor()
     rawGlobal.rightClockDiv   = apvts.getRawParameterValue ("rightClockDiv");
     rawGlobal.timeChangeMode  = apvts.getRawParameterValue ("timeChangeMode");
     rawGlobal.metaScan        = apvts.getRawParameterValue ("metaScan");
+
+    rawGlobal.clockModWave     = apvts.getRawParameterValue ("clockModWave");
+    rawGlobal.clockModRate     = apvts.getRawParameterValue ("clockModRate");
+    rawGlobal.clockModDepth    = apvts.getRawParameterValue ("clockModDepth");
+    rawGlobal.clockModShape    = apvts.getRawParameterValue ("clockModShape");
+    rawGlobal.clockModRand     = apvts.getRawParameterValue ("clockModRand");
+    rawGlobal.clockModGlide    = apvts.getRawParameterValue ("clockModGlide");
+    rawGlobal.overModScale     = apvts.getRawParameterValue ("overModScale");
+    rawGlobal.vcoFactor        = apvts.getRawParameterValue ("vcoFactor");
+    rawGlobal.selfFmAmt        = apvts.getRawParameterValue ("selfFmAmt");
+
+    rawGlobal.envWarpAmt       = apvts.getRawParameterValue ("envWarpAmt");
+    rawGlobal.envWarpThresh    = apvts.getRawParameterValue ("envWarpThresh");
+    rawGlobal.envWarpRunaway   = apvts.getRawParameterValue ("envWarpRunaway");
+    rawGlobal.degradeAmt       = apvts.getRawParameterValue ("degradeAmt");
+    rawGlobal.bitCrushBits     = apvts.getRawParameterValue ("bitCrushBits");
+    rawGlobal.vhsScrape        = apvts.getRawParameterValue ("vhsScrape");
+    rawGlobal.burnTape         = apvts.getRawParameterValue ("burnTape");
+    rawGlobal.revTremAmt       = apvts.getRawParameterValue ("revTremAmt");
+    rawGlobal.spliceClick      = apvts.getRawParameterValue ("spliceClick");
+
+    rawGlobal.freqShiftHz      = apvts.getRawParameterValue ("freqShiftHz");
+    rawGlobal.freqShiftMode    = apvts.getRawParameterValue ("freqShiftMode");
+    rawGlobal.freqShiftMix     = apvts.getRawParameterValue ("freqShiftMix");
+    rawGlobal.ghostAmt         = apvts.getRawParameterValue ("ghostAmt");
+    rawGlobal.ghostDetuneHz    = apvts.getRawParameterValue ("ghostDetuneHz");
+    rawGlobal.spectralModMode  = apvts.getRawParameterValue ("spectralModMode");
+    rawGlobal.spectralModRate  = apvts.getRawParameterValue ("spectralModRate");
+    rawGlobal.spectralModDepth = apvts.getRawParameterValue ("spectralModDepth");
+    rawGlobal.spectralModFb    = apvts.getRawParameterValue ("spectralModFb");
+    rawGlobal.magicAmt         = apvts.getRawParameterValue ("magicAmt");
 
     for (int i = 0; i < kNumTaps; ++i)
     {
@@ -1428,9 +1575,48 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
     const bool rubHeld   = momentaryRubber.load (std::memory_order_relaxed);
     const bool brakeHeld = momentaryBrake.load (std::memory_order_relaxed);
     const bool warpHeld  = momentaryWarp.load (std::memory_order_relaxed);
-    const float mashFb   = juce::jlimit (0.0f, 1.18f, baseFeedback + 0.35f * mashAmt);
+    const bool fsrHeld   = momentaryFsrDrop.load (std::memory_order_relaxed);
+
+    // Zone C Wave 1 (#6, #7, #8) POD configs
+    Layer1Clock::ClockModConfig clockModCfg;
+    clockModCfg.waveMode   = rawGlobal.clockModWave != nullptr ? juce::roundToInt (rawGlobal.clockModWave->load (std::memory_order_relaxed)) : 0;
+    clockModCfg.rateHz     = rawGlobal.clockModRate != nullptr ? rawGlobal.clockModRate->load (std::memory_order_relaxed) : 1.1f;
+    clockModCfg.depth      = rawGlobal.clockModDepth != nullptr ? rawGlobal.clockModDepth->load (std::memory_order_relaxed) : 0.0f;
+    clockModCfg.shape      = rawGlobal.clockModShape != nullptr ? rawGlobal.clockModShape->load (std::memory_order_relaxed) : 0.0f;
+    clockModCfg.randRatio  = rawGlobal.clockModRand != nullptr ? rawGlobal.clockModRand->load (std::memory_order_relaxed) : 0.0f;
+    clockModCfg.glideMs    = rawGlobal.clockModGlide != nullptr ? rawGlobal.clockModGlide->load (std::memory_order_relaxed) : 40.0f;
+    clockModCfg.overModIdx = rawGlobal.overModScale != nullptr ? juce::roundToInt (rawGlobal.overModScale->load (std::memory_order_relaxed)) : 0;
+    clockModCfg.vcoFactor  = rawGlobal.vcoFactor != nullptr ? rawGlobal.vcoFactor->load (std::memory_order_relaxed) : 1.0f;
+    clockModCfg.selfFmAmt  = rawGlobal.selfFmAmt != nullptr ? rawGlobal.selfFmAmt->load (std::memory_order_relaxed) : 0.0f;
+
+    Layer1Clock::DegradeConfig degradeCfg;
+    degradeCfg.envWarpAmt     = rawGlobal.envWarpAmt != nullptr ? rawGlobal.envWarpAmt->load (std::memory_order_relaxed) : 0.0f;
+    degradeCfg.envWarpThresh  = rawGlobal.envWarpThresh != nullptr ? rawGlobal.envWarpThresh->load (std::memory_order_relaxed) : 0.25f;
+    degradeCfg.envWarpRunaway = rawGlobal.envWarpRunaway != nullptr && rawGlobal.envWarpRunaway->load (std::memory_order_relaxed) > 0.5f;
+    degradeCfg.degradeAmt     = rawGlobal.degradeAmt != nullptr ? rawGlobal.degradeAmt->load (std::memory_order_relaxed) : 0.0f;
+    degradeCfg.bitCrushBits   = rawGlobal.bitCrushBits != nullptr ? rawGlobal.bitCrushBits->load (std::memory_order_relaxed) : 24.0f;
+    degradeCfg.vhsScrape      = rawGlobal.vhsScrape != nullptr ? rawGlobal.vhsScrape->load (std::memory_order_relaxed) : 0.0f;
+    degradeCfg.burnTape       = rawGlobal.burnTape != nullptr ? rawGlobal.burnTape->load (std::memory_order_relaxed) : 0.0f;
+    degradeCfg.revTremAmt     = rawGlobal.revTremAmt != nullptr ? rawGlobal.revTremAmt->load (std::memory_order_relaxed) : 0.0f;
+    degradeCfg.spliceClick    = rawGlobal.spliceClick != nullptr ? rawGlobal.spliceClick->load (std::memory_order_relaxed) : 0.0f;
+    degradeCfg.fsrClockDrop   = fsrHeld;
+
+    Layer4Safety::SpectralFxConfig spectralCfg;
+    spectralCfg.freqShiftHz   = rawGlobal.freqShiftHz != nullptr ? rawGlobal.freqShiftHz->load (std::memory_order_relaxed) : 0.0f;
+    spectralCfg.freqShiftMode = rawGlobal.freqShiftMode != nullptr ? juce::roundToInt (rawGlobal.freqShiftMode->load (std::memory_order_relaxed)) : 0;
+    spectralCfg.freqShiftMix  = rawGlobal.freqShiftMix != nullptr ? rawGlobal.freqShiftMix->load (std::memory_order_relaxed) : 1.0f;
+    spectralCfg.ghostAmt      = rawGlobal.ghostAmt != nullptr ? rawGlobal.ghostAmt->load (std::memory_order_relaxed) : 0.0f;
+    spectralCfg.ghostDetuneHz = rawGlobal.ghostDetuneHz != nullptr ? rawGlobal.ghostDetuneHz->load (std::memory_order_relaxed) : 6.5f;
+    spectralCfg.modMode       = rawGlobal.spectralModMode != nullptr ? juce::roundToInt (rawGlobal.spectralModMode->load (std::memory_order_relaxed)) : 0;
+    spectralCfg.modRateHz     = rawGlobal.spectralModRate != nullptr ? rawGlobal.spectralModRate->load (std::memory_order_relaxed) : 0.35f;
+    spectralCfg.modDepth      = rawGlobal.spectralModDepth != nullptr ? rawGlobal.spectralModDepth->load (std::memory_order_relaxed) : 0.0f;
+    spectralCfg.modFeedback   = rawGlobal.spectralModFb != nullptr ? rawGlobal.spectralModFb->load (std::memory_order_relaxed) : 0.45f;
+    spectralCfg.magicAmt      = rawGlobal.magicAmt != nullptr ? rawGlobal.magicAmt->load (std::memory_order_relaxed) : 0.0f;
+
+    const float runawayBoost = (degradeCfg.envWarpRunaway && degradeCfg.envWarpAmt > 0.01f) ? (0.18f * degradeCfg.envWarpAmt) : 0.0f;
+    const float mashFb   = juce::jlimit (0.0f, 1.18f, baseFeedback + 0.35f * mashAmt + runawayBoost);
     const float feedbackAmt = warpHeld ? juce::jmax (mashFb, 1.12f) : mashFb;
-    const float echoDensity = juce::jlimit (0.0f, 1.0f, baseDensity + 0.30f * mashAmt);
+    const float echoDensity = juce::jlimit (0.0f, 1.0f, juce::jmax (baseDensity + 0.30f * mashAmt, spectralCfg.ghostAmt * 0.55f));
     const float sweepDepth  = juce::jlimit (0.0f, 1.0f, baseSweepD + 0.25f * mashAmt);
 
     const double sr = clock.getSampleRate();
@@ -1539,7 +1725,8 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
         inputSendSmoother.setTargetValue (targetInputSend);
     }
 
-    // Smooth input send for click-free Trails soft-bypass + Layer 1 Preamp/DAC/Freeze/Wear/Performance
+    // Smooth input send for click-free Trails soft-bypass + Layer 1 Preamp/DAC/Freeze/Wear/ClockMod/Degrade
+    degradeCfg.loopPeriodSamples = juce::jmax (256.0f, static_cast<float> (effBaseMs * 0.001 * sr));
     if (inputSendSmoother.isSmoothing())
     {
         float* sendL = tapBuf.getWritePointer (0);
@@ -1553,7 +1740,8 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
         clock.beginBlock (sendL, sendR, n, 1.0f, preampModel, preampDrive, inputSwell,
                           dacModel, clockMult, freezeEnabled, rubHeld, brakeHeld, freezeLoopSamples,
                           stereoMode, freezeMode, loopHalfSpeed, loopReverse, eraMode,
-                          tapeAge, driveNoise, companderOn, shThreshold, rubberSlewMs, mashAmt, looperPostFx);
+                          tapeAge, driveNoise, companderOn, shThreshold, rubberSlewMs, mashAmt, looperPostFx,
+                          clockModCfg, degradeCfg);
     }
     else
     {
@@ -1562,7 +1750,8 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
         clock.beginBlock (dryL, dryR, n, sendGain, preampModel, preampDrive, inputSwell,
                           dacModel, clockMult, freezeEnabled, rubHeld, brakeHeld, freezeLoopSamples,
                           stereoMode, freezeMode, loopHalfSpeed, loopReverse, eraMode,
-                          tapeAge, driveNoise, companderOn, shThreshold, rubberSlewMs, mashAmt, looperPostFx);
+                          tapeAge, driveNoise, companderOn, shThreshold, rubberSlewMs, mashAmt, looperPostFx,
+                          clockModCfg, degradeCfg);
     }
 
     juce::AudioBuffer<float> tapView (tapBuf.getArrayOfWritePointers(), 2, n);
@@ -1843,6 +2032,7 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
     const bool separateFbBuf = directLoopTopo || envTarget == 3;
     if (fbAllTaps)
     {
+        // Grab feedback before wet Shift-Once SSB shift so Shift-Once does not compound across repeats
         const auto& src = separateFbBuf ? cleanWetView : wetView;
         fbView.copyFrom (0, 0, src, 0, 0, n);
         fbView.copyFrom (1, 0, src, 1, 0, n);
@@ -1865,8 +2055,13 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
             fbView.addFrom (1, 0, wetView, 1, 0, n, fdnFeed);
         }
     }
+    // Apply Continuous spiral frequency shifting inside the feedback loop (#8)
+    safety.processFeedbackSpectralFx (fbView, n, spectralCfg);
     safety.processFeedbackReturn (fbView, n, feedbackAmt, fbComp, stereoMode, fbPolarity, crossFb, recPanAmt);
     clock.pushFeedback (fbView.getReadPointer (0), fbView.getReadPointer (1), n, freezeEnabled && ! looperPostFx);
+
+    // Apply Shift-Once SSB shift, Ghost detuned diffusion, Barberpole phaser, Dynamic/TZ/VrtBBD flanger & Magic to wet bus (#8)
+    safety.processSpectralFx (wetView, n, spectralCfg);
 
     if (looperPostFx)
     {
@@ -2124,6 +2319,7 @@ bool MegaDelayProcessor::hasActiveGlobalZoneBEffects() const
         || hasActiveTapShapeSettings() || hasActiveLooperSettings()
         || hasActiveTempoSettings() || hasActiveToneSettings()
         || hasActiveWearSettings() || hasActiveHarmonySettings()
+        || hasActiveClockModSettings() || hasActiveSpectralFxSettings()
         || hasMorphSnapshot (0) || hasMorphSnapshot (1);
 }
 
@@ -2186,7 +2382,38 @@ bool MegaDelayProcessor::hasActiveWearSettings() const noexcept
     const float age  = rawGlobal.tapeAge != nullptr ? rawGlobal.tapeAge->load (std::memory_order_relaxed) : 0.0f;
     const float nse  = rawGlobal.driveNoise != nullptr ? rawGlobal.driveNoise->load (std::memory_order_relaxed) : 0.0f;
     const bool comp  = rawGlobal.companderOn != nullptr && rawGlobal.companderOn->load (std::memory_order_relaxed) > 0.5f;
-    return age > 0.005f || nse > 0.005f || comp;
+    const float ew   = rawGlobal.envWarpAmt != nullptr ? rawGlobal.envWarpAmt->load (std::memory_order_relaxed) : 0.0f;
+    const float deg  = rawGlobal.degradeAmt != nullptr ? rawGlobal.degradeAmt->load (std::memory_order_relaxed) : 0.0f;
+    const float bits = rawGlobal.bitCrushBits != nullptr ? rawGlobal.bitCrushBits->load (std::memory_order_relaxed) : 24.0f;
+    const float vhs  = rawGlobal.vhsScrape != nullptr ? rawGlobal.vhsScrape->load (std::memory_order_relaxed) : 0.0f;
+    const float burn = rawGlobal.burnTape != nullptr ? rawGlobal.burnTape->load (std::memory_order_relaxed) : 0.0f;
+    const float rtr  = rawGlobal.revTremAmt != nullptr ? rawGlobal.revTremAmt->load (std::memory_order_relaxed) : 0.0f;
+    const float spl  = rawGlobal.spliceClick != nullptr ? rawGlobal.spliceClick->load (std::memory_order_relaxed) : 0.0f;
+    return age > 0.005f || nse > 0.005f || comp
+        || ew > 0.005f || deg > 0.005f || bits < 23.5f
+        || vhs > 0.005f || burn > 0.005f || rtr > 0.005f || spl > 0.005f
+        || momentaryFsrDrop.load (std::memory_order_relaxed);
+}
+
+bool MegaDelayProcessor::hasActiveClockModSettings() const noexcept
+{
+    const int wave  = rawGlobal.clockModWave != nullptr ? juce::roundToInt (rawGlobal.clockModWave->load (std::memory_order_relaxed)) : 0;
+    const float dep = rawGlobal.clockModDepth != nullptr ? rawGlobal.clockModDepth->load (std::memory_order_relaxed) : 0.0f;
+    const int om    = rawGlobal.overModScale != nullptr ? juce::roundToInt (rawGlobal.overModScale->load (std::memory_order_relaxed)) : 0;
+    const float vco = rawGlobal.vcoFactor != nullptr ? rawGlobal.vcoFactor->load (std::memory_order_relaxed) : 1.0f;
+    const float sfm = rawGlobal.selfFmAmt != nullptr ? rawGlobal.selfFmAmt->load (std::memory_order_relaxed) : 0.0f;
+    return (wave != 0 && dep > 0.005f) || om != 0 || std::abs (vco - 1.0f) > 0.005f || sfm > 0.005f;
+}
+
+bool MegaDelayProcessor::hasActiveSpectralFxSettings() const noexcept
+{
+    const float hz  = rawGlobal.freqShiftHz != nullptr ? rawGlobal.freqShiftHz->load (std::memory_order_relaxed) : 0.0f;
+    const float mix = rawGlobal.freqShiftMix != nullptr ? rawGlobal.freqShiftMix->load (std::memory_order_relaxed) : 1.0f;
+    const float gh  = rawGlobal.ghostAmt != nullptr ? rawGlobal.ghostAmt->load (std::memory_order_relaxed) : 0.0f;
+    const int mm    = rawGlobal.spectralModMode != nullptr ? juce::roundToInt (rawGlobal.spectralModMode->load (std::memory_order_relaxed)) : 0;
+    const float md  = rawGlobal.spectralModDepth != nullptr ? rawGlobal.spectralModDepth->load (std::memory_order_relaxed) : 0.0f;
+    const float mg  = rawGlobal.magicAmt != nullptr ? rawGlobal.magicAmt->load (std::memory_order_relaxed) : 0.0f;
+    return (std::abs (hz) > 0.05f && mix > 0.005f) || gh > 0.005f || (mm != 0 && md > 0.005f) || mg > 0.005f;
 }
 
 bool MegaDelayProcessor::hasActiveHarmonySettings() const

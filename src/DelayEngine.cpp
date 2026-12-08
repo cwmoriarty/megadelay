@@ -120,6 +120,7 @@ void Layer1Clock::prepare (double sr, int maxBlock)
     fbBuffer.setSize (2, totalSize, false, true, false);
     freezeLoopBuf.setSize (2, totalSize, false, true, false);
     modLagPerSample.assign (static_cast<size_t> (safeMaxBlock) + 16u, 0.0f);
+    lastFeedbackMono.assign (static_cast<size_t> (safeMaxBlock) + 16u, 0.0f);
     clear();
 }
 
@@ -165,6 +166,32 @@ void Layer1Clock::clear()
     eraLpWarm = { 0.0f, 0.0f };
     eraLpSub  = { 0.0f, 0.0f };
     eraLpTilt = { 0.0f, 0.0f };
+    oilCanHp  = { 0.0f, 0.0f };
+    oilCanBp  = { 0.0f, 0.0f };
+    extLfoPhaseA = 0.0;
+    extLfoPhaseB = 0.23;
+    lorenzX = 0.1; lorenzY = 0.0; lorenzZ = 20.0;
+    randWalkState = 0.0f;
+    randHoldTarget = 0.0f;
+    modGlideState = 0.0f;
+    std::fill (lastFeedbackMono.begin(), lastFeedbackMono.end(), 0.0f);
+    envWarpDet = 0.0f;
+    envWarpLag = 0.0f;
+    envWarpVel = 0.0f;
+    envWarpLevel.store (0.0f, std::memory_order_relaxed);
+    degradeAccum = 0.0f;
+    degradeHeld = { 0.0f, 0.0f };
+    vhsHpState = { 0.0f, 0.0f };
+    vhsLpState = { 0.0f, 0.0f };
+    burnEnv = 0.0f;
+    burnDropEnv = 0.0f;
+    revTremPhase = 0.0;
+    revTremClickEnv = 0.0f;
+    splicePhaseSamples = 0.0;
+    spliceEnv = 0.0f;
+    spliceClickCount.store (0, std::memory_order_relaxed);
+    fsrSpeed = 1.0f;
+    fsrLag = 0.0f;
 }
 
 float Layer1Clock::nextWhiteNoise() noexcept
@@ -297,6 +324,34 @@ float Layer1Clock::processDacSample (float x, int ch, int dacModel) noexcept
             clockLpState[c] += cutCoeff * (shaped - clockLpState[c]);
             return Layer4Safety::sanitizeSample (clockLpState[c]);
         }
+        case 7: // 8-Bit Lo-Fi Crush (Bastl MicroGranny / Line 6 Low-Res)
+        {
+            constexpr float kLevels8 = 128.0f;
+            const float q = std::round (juce::jlimit (-1.5f, 1.5f, s) * kLevels8) / kLevels8;
+            const float cutCoeff = static_cast<float> (1.0 - std::exp (-juce::MathConstants<double>::twoPi * 9500.0 / sampleRate));
+            clockLpState[c] += cutCoeff * (q - clockLpState[c]);
+            return Layer4Safety::sanitizeSample (clockLpState[c]);
+        }
+        case 8: // PT2399 Lo-Fi CMOS Echo (DBA Echo Dream 2 gritty saturation + dark 2.9 kHz noise)
+        {
+            const float sat = std::tanh (s * 1.48f) + 0.0022f * nextWhiteNoise();
+            constexpr float kPtLevels = 320.0f;
+            const float q = std::round (sat * kPtLevels) / kPtLevels;
+            const float cutCoeff = static_cast<float> (1.0 - std::exp (-juce::MathConstants<double>::twoPi * 2900.0 / sampleRate));
+            clockLpState[c] += cutCoeff * (q - clockLpState[c]);
+            return Layer4Safety::sanitizeSample (clockLpState[c] * 1.05f);
+        }
+        case 9: // Tel-Ray / OBNE Black Fountain Oil Can (warm resonant bandpass + charge saturation)
+        {
+            const float hpC = static_cast<float> (1.0 - std::exp (-juce::MathConstants<double>::twoPi * 185.0 / sampleRate));
+            const float lpC = static_cast<float> (1.0 - std::exp (-juce::MathConstants<double>::twoPi * 2550.0 / sampleRate));
+            oilCanHp[c] += hpC * (s - oilCanHp[c]);
+            const float hpOut = s - oilCanHp[c];
+            const float driven = std::tanh ((hpOut - 0.18f * oilCanBp[c]) * 1.24f);
+            oilCanBp[c] += lpC * (driven - oilCanBp[c]);
+            clockLpState[c] += lpC * (oilCanBp[c] - clockLpState[c]);
+            return Layer4Safety::sanitizeSample (clockLpState[c] * 1.18f);
+        }
         default:
             return s;
     }
@@ -326,7 +381,9 @@ void Layer1Clock::beginBlock (const float* dryL,
                               float shThreshold,
                               float rubberSlewMs,
                               float mashAmount,
-                              bool looperPostFx)
+                              bool looperPostFx,
+                              const ClockModConfig& clockMod,
+                              const DegradeConfig& degrade)
 {
     if (totalSize <= 0 || numSamples <= 0)
         return;
@@ -427,9 +484,10 @@ void Layer1Clock::beginBlock (const float* dryL,
     const double swellRiseSec = 0.035 + static_cast<double> (juce::jlimit (0.0f, 1.0f, inputSwell)) * 0.62;
     const float swellRiseCoeff = static_cast<float> (1.0 - std::exp (-1.0 / (swellRiseSec * sampleRate)));
 
-    // Momentary Rubberneck (tunable slew, 0.5x octave-up) + subtle MASH expression pitch glide
+    // Momentary Rubberneck (tunable slew, 0.5x octave-up) + MASH + Zone C VCO clock sweep (x0.25..x1.25)
     const float mashScale = 1.0f - 0.12f * safeMash;
-    const float targetScale = (momentaryRubber ? 0.5f : 1.0f) * mashScale;
+    const float safeVco = juce::jlimit (0.25f, 1.25f, std::isfinite (clockMod.vcoFactor) ? clockMod.vcoFactor : 1.0f);
+    const float targetScale = (momentaryRubber ? 0.5f : 1.0f) * mashScale * safeVco;
     const double rubSec = juce::jlimit (0.020, 0.800, static_cast<double> (rubberSlewMs) * 0.001);
     const float scaleSlew = static_cast<float> (1.0 - std::exp (-static_cast<double> (numSamples) / (rubSec * sampleRate)));
     {
@@ -452,6 +510,56 @@ void Layer1Clock::beginBlock (const float* dryL,
     const float modDepthSamples = baseModDepth + safeAge * static_cast<float> (sampleRate * 0.00065);
     const float maxCrinkleLag = safeAge * static_cast<float> (sampleRate * 0.0014);
     const int shDebounceLen = juce::jmax (128, static_cast<int> (std::round (0.11 * sampleRate)));
+
+    // Zone C (#6) clock modulation precompute
+    static constexpr std::array<float, 5> kOverModMults { 1.0f, 4.0f, 8.0f, 16.0f, 32.0f };
+    const int extWave = juce::jlimit (0, 5, clockMod.waveMode);
+    const double extRate = juce::jlimit (0.05, 20.0, static_cast<double> (clockMod.rateHz));
+    const float extDepth = juce::jlimit (0.0f, 1.0f, clockMod.depth);
+    const float extShape = juce::jlimit (0.0f, 1.0f, clockMod.shape);
+    const float extRandRatio = juce::jlimit (0.0f, 1.0f, clockMod.randRatio);
+    const double extGlideSec = juce::jlimit (0.001, 0.400, static_cast<double> (clockMod.glideMs) * 0.001);
+    const float extGlideCoeff = static_cast<float> (1.0 - std::exp (-1.0 / (extGlideSec * sampleRate)));
+    const float overModMult = kOverModMults[static_cast<size_t> (juce::jlimit (0, 4, clockMod.overModIdx))];
+    const float safeSelfFm = juce::jlimit (0.0f, 1.0f, clockMod.selfFmAmt);
+    const float maxSafeModLag = maxDelaySamp * 0.48f;
+    const float extMaxSamples = juce::jmin (maxSafeModLag * 0.65f,
+                                            extDepth * overModMult * static_cast<float> (sampleRate * 0.0045));
+    const float selfFmMaxSamples = juce::jmin (maxSafeModLag * 0.35f,
+                                               safeSelfFm * (1.0f + 0.18f * (overModMult - 1.0f)) * static_cast<float> (sampleRate * 0.0065));
+    const double lorenzDt = juce::jlimit (1.0e-5, 0.0075, (extRate * 1.55) / sampleRate);
+    const float rwStep = static_cast<float> (std::sqrt (extRate / sampleRate)) * 0.55f;
+    const float rwLeak = static_cast<float> (std::exp (-extRate * 0.25 / sampleRate));
+
+    // Zone C (#7) envelope tape-eating warp, lo-fi degrade, VHS scrape, burned oxide, rev trem, splice clicks & FSR drop
+    const float safeEnvWarp = juce::jlimit (0.0f, 1.0f, degrade.envWarpAmt);
+    const float safeEnvThresh = juce::jlimit (0.02f, 0.90f, degrade.envWarpThresh);
+    const float envWarpAtt = static_cast<float> (std::exp (-1.0 / (0.004 * sampleRate)));
+    const float envWarpRel = static_cast<float> (std::exp (-1.0 / (0.110 * sampleRate)));
+    const float envWarpMaxSamp = juce::jmin (maxSafeModLag * 0.40f,
+                                             safeEnvWarp * (degrade.envWarpRunaway ? 1.85f : 1.0f) * static_cast<float> (sampleRate * 0.026));
+    const float safeDegrade = juce::jlimit (0.0f, 1.0f, degrade.degradeAmt);
+    const float degradeRatio = 1.0f + safeDegrade * safeDegrade * 27.0f; // 1x..28x ZOH downsampling
+    const float safeBits = juce::jlimit (4.0f, 24.0f, degrade.bitCrushBits);
+    const bool doBitCrush = safeBits < 23.5f;
+    const float bitLevels = doBitCrush ? std::pow (2.0f, safeBits - 1.0f) : 0.0f;
+    const float safeVhs = juce::jlimit (0.0f, 1.0f, degrade.vhsScrape);
+    const double vhsHpHz = 28.0 + static_cast<double> (safeVhs * safeVhs) * 490.0;
+    const double vhsLpHz = 18000.0 * std::pow (1900.0 / 18000.0, static_cast<double> (safeVhs));
+    const float vhsHpCoeff = static_cast<float> (1.0 - std::exp (-twoPi * vhsHpHz / sampleRate));
+    const float vhsLpCoeff = static_cast<float> (1.0 - std::exp (-twoPi * vhsLpHz / sampleRate));
+    const float safeBurn = juce::jlimit (0.0f, 1.0f, degrade.burnTape);
+    const float burnRel = static_cast<float> (std::exp (-1.0 / (0.045 * sampleRate)));
+    const float burnDropDec = static_cast<float> (std::exp (-1.0 / (0.022 * sampleRate)));
+    const float safeRevTrem = juce::jlimit (0.0f, 1.0f, degrade.revTremAmt);
+    const double revTremInc = (1.6 + static_cast<double> (extRate) * 0.45) / sampleRate;
+    const float revTremClickDec = static_cast<float> (std::exp (-1.0 / (0.0018 * sampleRate)));
+    const float safeSplice = juce::jlimit (0.0f, 1.0f, degrade.spliceClick);
+    const double splicePeriod = juce::jmax (256.0, static_cast<double> (degrade.loopPeriodSamples));
+    const float spliceDec = static_cast<float> (std::exp (-1.0 / (0.0028 * sampleRate)));
+    const float fsrSlew = static_cast<float> (1.0 - std::exp (-1.0 / (0.085 * sampleRate)));
+    const float fsrRelDec = static_cast<float> (std::exp (-1.0 / (0.012 * sampleRate)));
+    float blockPeakWarp = 0.0f;
 
     int pos = writePos;
     for (int i = 0; i < numSamples; ++i)
@@ -479,6 +587,135 @@ void Layer1Clock::beginBlock (const float* dryL,
             crinkleDropEnv = 0.0f;
         }
 
+        // Zone C (#6): Extended clock oscillator evaluation
+        float extLag = 0.0f;
+        float oilCanAmpGain = 1.0f;
+        if (extWave > 0 && extDepth > 0.0005f)
+        {
+            const double prevA = extLfoPhaseA;
+            float periodicVal = 0.0f;
+
+            switch (extWave)
+            {
+                case 1: // Morphing Triangle -> Sine -> Square (EQD Space Spiral / T-120)
+                {
+                    extLfoPhaseA += extRate / sampleRate;
+                    if (extLfoPhaseA >= 1.0) extLfoPhaseA -= std::floor (extLfoPhaseA);
+                    const float tri = static_cast<float> (1.0 - 4.0 * std::abs (extLfoPhaseA - 0.5));
+                    const float sq  = (extLfoPhaseA < 0.5) ? 1.0f : -1.0f;
+                    periodicVal = tri * (1.0f - extShape) + sq * extShape;
+                    break;
+                }
+                case 2: // Smooth Brownian Random-Walk Drift (Fairfield Meet Maude)
+                {
+                    extLfoPhaseA += extRate / sampleRate;
+                    if (extLfoPhaseA >= 1.0) extLfoPhaseA -= std::floor (extLfoPhaseA);
+                    randWalkState = juce::jlimit (-1.0f, 1.0f, randWalkState * rwLeak + nextWhiteNoise() * rwStep);
+                    periodicVal = randWalkState;
+                    break;
+                }
+                case 3: // Lorenz Attractor Chaos (EAE Sending V2) — bounded RK2 midpoint
+                {
+                    extLfoPhaseA += extRate / sampleRate;
+                    if (extLfoPhaseA >= 1.0) extLfoPhaseA -= std::floor (extLfoPhaseA);
+                    constexpr double sigma = 10.0, rho = 28.0, beta = 8.0 / 3.0;
+                    const double dx1 = sigma * (lorenzY - lorenzX);
+                    const double dy1 = lorenzX * (rho - lorenzZ) - lorenzY;
+                    const double dz1 = lorenzX * lorenzY - beta * lorenzZ;
+                    const double mx = lorenzX + 0.5 * lorenzDt * dx1;
+                    const double my = lorenzY + 0.5 * lorenzDt * dy1;
+                    const double mz = lorenzZ + 0.5 * lorenzDt * dz1;
+                    lorenzX += lorenzDt * (sigma * (my - mx));
+                    lorenzY += lorenzDt * (mx * (rho - mz) - my);
+                    lorenzZ += lorenzDt * (mx * my - beta * mz);
+                    if (! std::isfinite (lorenzX) || ! std::isfinite (lorenzY) || ! std::isfinite (lorenzZ))
+                    {
+                        lorenzX = 0.1; lorenzY = 0.0; lorenzZ = 20.0;
+                    }
+                    lorenzX = juce::jlimit (-45.0, 45.0, lorenzX);
+                    lorenzY = juce::jlimit (-45.0, 45.0, lorenzY);
+                    lorenzZ = juce::jlimit (0.0, 65.0, lorenzZ);
+                    periodicVal = juce::jlimit (-1.0f, 1.0f, static_cast<float> (lorenzX / 20.0));
+                    break;
+                }
+                case 4: // Cross-Modulating Dual Unstable LFOs (Ezhi & Aka)
+                {
+                    const double sinB = std::sin (twoPi * extLfoPhaseB);
+                    const double sinA = std::sin (twoPi * extLfoPhaseA);
+                    const double fmIdx = 0.35 + static_cast<double> (extShape) * 2.2;
+                    extLfoPhaseA += std::max (0.02, extRate * (1.0 + fmIdx * sinB)) / sampleRate;
+                    extLfoPhaseB += std::max (0.02, extRate * 0.618 * (1.0 + fmIdx * 0.8 * sinA)) / sampleRate;
+                    extLfoPhaseA -= std::floor (extLfoPhaseA);
+                    extLfoPhaseB -= std::floor (extLfoPhaseB);
+                    periodicVal = static_cast<float> (0.72 * std::sin (twoPi * extLfoPhaseA) + 0.28 * sinB);
+                    break;
+                }
+                case 5: // Viscous Oil Can Flywheel Vibrato + Pulsing Tremolo (Tel-Ray / OBNE Black Fountain)
+                default:
+                {
+                    const double w = twoPi * extLfoPhaseA;
+                    const double visc = 0.22 + 0.35 * static_cast<double> (extShape);
+                    extLfoPhaseA += (extRate * (1.0 + visc * std::sin (w))) / sampleRate;
+                    extLfoPhaseA -= std::floor (extLfoPhaseA);
+                    const double lope = std::sin (twoPi * extLfoPhaseA) + 0.28 * std::sin (2.0 * twoPi * extLfoPhaseA + 0.7);
+                    periodicVal = juce::jlimit (-1.0f, 1.0f, static_cast<float> (lope * 0.78));
+                    oilCanAmpGain = 1.0f - (0.14f + 0.22f * extShape) * extDepth * (0.5f - 0.5f * periodicVal);
+                    break;
+                }
+            }
+
+            if (extLfoPhaseA < prevA)
+                randHoldTarget = nextWhiteNoise();
+
+            const float blended = periodicVal * (1.0f - extRandRatio) + randHoldTarget * extRandRatio;
+            modGlideState += extGlideCoeff * (blended - modGlideState);
+            extLag = modGlideState * extMaxSamples;
+        }
+        else
+        {
+            modGlideState *= 0.995f;
+        }
+
+        // Audio-rate SOMA Lyra-8 Self-FM from prior block feedback buffer
+        float selfFmLag = 0.0f;
+        if (safeSelfFm > 0.0005f && static_cast<size_t> (i) < lastFeedbackMono.size())
+            selfFmLag = std::tanh (lastFeedbackMono[static_cast<size_t> (i)] * 1.4f) * selfFmMaxSamples;
+
+        const float rawInL = Layer4Safety::sanitizeSample (dryL[i]) * safeSend;
+        const float rawInR = Layer4Safety::sanitizeSample (dryR[i]) * safeSend;
+
+        // Zone C (#7): Threshold-triggered Envelope Tape-Eating Warp (Snazzy FX Wow & Flutter)
+        float envWarpSamp = 0.0f;
+        if (safeEnvWarp > 0.0005f)
+        {
+            const float pk = juce::jmax (std::abs (rawInL), std::abs (rawInR));
+            envWarpDet = (pk > envWarpDet) ? (envWarpAtt * envWarpDet + (1.0f - envWarpAtt) * pk)
+                                           : (envWarpRel * envWarpDet + (1.0f - envWarpRel) * pk);
+            const float excess = juce::jmax (0.0f, envWarpDet - safeEnvThresh) / juce::jmax (0.08f, 1.0f - safeEnvThresh);
+            const float tgt = juce::jlimit (0.0f, 1.25f, excess * (degrade.envWarpRunaway ? 2.1f : 1.35f));
+            // Underdamped spring portamento for rubber-band "boing" overshoot
+            const float omega = static_cast<float> ((degrade.envWarpRunaway ? 38.0 : 24.0) / sampleRate);
+            const float damp = degrade.envWarpRunaway ? 0.22f : 0.48f;
+            envWarpVel += omega * omega * (tgt - envWarpLag) - 2.0f * damp * omega * envWarpVel;
+            envWarpLag = juce::jlimit (-0.4f, 1.5f, envWarpLag + envWarpVel);
+            envWarpSamp = envWarpLag * envWarpMaxSamp;
+            blockPeakWarp = juce::jmax (blockPeakWarp, std::abs (envWarpLag));
+        }
+        else
+        {
+            envWarpDet *= 0.995f;
+            envWarpLag *= 0.995f;
+            envWarpVel = 0.0f;
+        }
+
+        // Zone C (#7): Momentary FSR Pressure Clock Drop (Ezhi & Aka)
+        const float fsrTarget = degrade.fsrClockDrop ? 0.0f : 1.0f;
+        fsrSpeed += fsrSlew * (fsrTarget - fsrSpeed);
+        if (fsrSpeed < 0.998f)
+            fsrLag = juce::jmin (maxSafeModLag * 0.45f, fsrLag + (1.0f - fsrSpeed) * 1.4f);
+        else
+            fsrLag *= fsrRelDec;
+
         currentWowSamples = modDepthSamples * static_cast<float> (0.78 * std::sin (wowPhase) + 0.22 * std::sin (flutterPhase)) + crinkleLag;
 
         brakeSpeed += brakeSlew * (targetBrakeSpeed - brakeSpeed);
@@ -487,13 +724,13 @@ void Layer1Clock::beginBlock (const float* dryL,
         else
             brakeFreezeLag *= brakeReleaseDecay;
 
+        const float totalLag = juce::jlimit (-maxSafeModLag, maxSafeModLag,
+            Layer4Safety::sanitizeSample (currentWowSamples + extLag + selfFmLag + envWarpSamp + brakeFreezeLag + fsrLag));
         if (static_cast<size_t> (i) < modLagPerSample.size())
-            modLagPerSample[static_cast<size_t> (i)] = currentWowSamples + brakeFreezeLag;
+            modLagPerSample[static_cast<size_t> (i)] = totalLag;
 
-        const float rawInL = Layer4Safety::sanitizeSample (dryL[i]) * safeSend;
-        const float rawInR = Layer4Safety::sanitizeSample (dryR[i]) * safeSend;
-        float sL = rawInL;
-        float sR = rawInR;
+        float sL = rawInL * oilCanAmpGain;
+        float sR = rawInR * oilCanAmpGain;
 
         if (inputSwell > 0.001f)
         {
@@ -584,6 +821,99 @@ void Layer1Clock::beginBlock (const float* dryL,
             eraLpTilt[1] += eraTiltCoeff * (sR - eraLpTilt[1]);
             sL = Layer4Safety::sanitizeSample (0.66f * eraLpTilt[0] + 1.28f * (sL - eraLpTilt[0]));
             sR = Layer4Safety::sanitizeSample (0.66f * eraLpTilt[1] + 1.28f * (sR - eraLpTilt[1]));
+        }
+
+        // Zone C (#7): Unfiltered downsampling Degrade (comb static), Bit Crush, VHS Scrape, Burned Oxide, Rev Trem, Splice Click & FSR starve
+        if (safeDegrade > 0.0005f)
+        {
+            degradeAccum += 1.0f;
+            if (degradeAccum >= degradeRatio)
+            {
+                degradeAccum -= degradeRatio;
+                degradeHeld[0] = sL;
+                degradeHeld[1] = sR;
+            }
+            sL = degradeHeld[0];
+            sR = degradeHeld[1];
+        }
+
+        if (doBitCrush && bitLevels > 1.0f)
+        {
+            sL = std::round (juce::jlimit (-1.5f, 1.5f, sL) * bitLevels) / bitLevels;
+            sR = std::round (juce::jlimit (-1.5f, 1.5f, sR) * bitLevels) / bitLevels;
+        }
+
+        if (safeVhs > 0.0005f)
+        {
+            vhsHpState[0] += vhsHpCoeff * (sL - vhsHpState[0]);
+            vhsHpState[1] += vhsHpCoeff * (sR - vhsHpState[1]);
+            const float hL = sL - vhsHpState[0];
+            const float hR = sR - vhsHpState[1];
+            vhsLpState[0] += vhsLpCoeff * (std::tanh (hL * (1.0f + 0.35f * safeVhs)) - vhsLpState[0]);
+            vhsLpState[1] += vhsLpCoeff * (std::tanh (hR * (1.0f + 0.35f * safeVhs)) - vhsLpState[1]);
+            sL = vhsLpState[0];
+            sR = vhsLpState[1];
+        }
+
+        if (safeBurn > 0.0005f)
+        {
+            const float pk = juce::jmax (std::abs (sL), std::abs (sR));
+            burnEnv = juce::jmax (pk, burnEnv * burnRel);
+            const float gateThresh = 0.006f + 0.085f * safeBurn * safeBurn;
+            const float gate = juce::jlimit (0.0f, 1.0f, (burnEnv - gateThresh * 0.5f) / juce::jmax (0.004f, gateThresh));
+            const float rn = nextWhiteNoise();
+            if (std::abs (rn) > (0.9975f - 0.011f * safeBurn))
+                burnDropEnv = juce::jmin (1.0f, burnDropEnv + 0.85f * safeBurn);
+            burnDropEnv *= burnDropDec;
+            const float crackle = (std::abs (rn) > (0.996f - 0.008f * safeBurn)) ? (rn * 0.14f * safeBurn) : 0.0f;
+            const float dropMul = 1.0f - 0.72f * safeBurn * burnDropEnv;
+            sL = sL * gate * dropMul + crackle * (0.3f + 0.7f * gate);
+            sR = sR * gate * dropMul - crackle * 0.75f * (0.3f + 0.7f * gate);
+        }
+
+        if (safeRevTrem > 0.0005f)
+        {
+            const double prevPh = revTremPhase;
+            revTremPhase += revTremInc;
+            if (revTremPhase >= 1.0)
+            {
+                revTremPhase -= std::floor (revTremPhase);
+                if (prevPh > 0.5)
+                    revTremClickEnv = 1.0f;
+            }
+            const float ramp = static_cast<float> (revTremPhase * revTremPhase);
+            const float tGain = (1.0f - safeRevTrem) + safeRevTrem * (0.20f + 1.15f * ramp);
+            const float click = revTremClickEnv * 0.035f * safeRevTrem * nextWhiteNoise();
+            revTremClickEnv *= revTremClickDec;
+            sL = sL * tGain + click;
+            sR = sR * tGain + click;
+        }
+
+        if (safeSplice > 0.0005f)
+        {
+            splicePhaseSamples += 1.0;
+            if (splicePhaseSamples >= splicePeriod)
+            {
+                splicePhaseSamples -= splicePeriod;
+                spliceEnv = 1.0f;
+                spliceClickCount.fetch_add (1, std::memory_order_relaxed);
+            }
+            if (spliceEnv > 0.001f)
+            {
+                const float thump = spliceEnv * 0.095f * safeSplice * std::sin (spliceEnv * 14.0f);
+                const float dip = 1.0f - 0.45f * safeSplice * spliceEnv;
+                sL = sL * dip + thump;
+                sR = sR * dip + thump;
+                spliceEnv *= spliceDec;
+            }
+        }
+
+        if (fsrSpeed < 0.998f)
+        {
+            const float starveNoise = (1.0f - fsrSpeed) * fsrSpeed * 0.08f * nextWhiteNoise();
+            const float starveGain = fsrSpeed * fsrSpeed;
+            sL = sL * starveGain + starveNoise;
+            sR = sR * starveGain + starveNoise;
         }
 
         if (stereoMode == 1) // PingPong: sum dry input into Left channel so odd/even taps & feedback alternate L <-> R
@@ -684,6 +1014,7 @@ void Layer1Clock::beginBlock (const float* dryL,
     }
 
     writePos = pos;
+    envWarpLevel.store (blockPeakWarp, std::memory_order_relaxed);
 }
 
 void Layer1Clock::processPostFxLooper (juce::AudioBuffer<float>& wetBuffer,
@@ -840,10 +1171,13 @@ void Layer1Clock::pushFeedback (const float* fbL, const float* fbR, int numSampl
     float* fR = fbBuffer.getWritePointer (1);
 
     int pos = blockStartPos;
+    const size_t fmSz = lastFeedbackMono.size();
     for (int i = 0; i < numSamples; ++i)
     {
         fL[pos] = fbL[i];
         fR[pos] = fbR[i];
+        if (static_cast<size_t> (i) < fmSz)
+            lastFeedbackMono[static_cast<size_t> (i)] = 0.5f * (fbL[i] + fbR[i]);
         if (++pos >= totalSize)
             pos = 0;
     }
@@ -2093,6 +2427,12 @@ void Layer4Safety::prepare (double sampleRate, int maxBlock)
     dimBufLen = juce::jmax (2048, static_cast<int> (std::ceil (sr * 0.020)));
     dimBuffer.setSize (2, dimBufLen, false, true, false);
 
+    flangeBufLen = juce::jmax (2048, static_cast<int> (std::ceil (sr * 0.032)));
+    flangeBuffer.setSize (2, flangeBufLen, false, true, false);
+
+    magicBufLen = juce::jmax (4096, static_cast<int> (std::ceil (sr * 0.085)));
+    magicBuffer.setSize (2, magicBufLen, false, true, false);
+
     // Pre-allocate EchoVerb prime all-pass buffers at 2.1x base length so diffSize (0.25..2.0) needs zero audio-thread allocs
     static constexpr std::array<std::array<int, kNumDiffStages>, 2> kDiffBasePrimes {{
         {{ 137, 251, 431, 677 }},
@@ -2176,6 +2516,22 @@ void Layer4Safety::reset()
     companderOutEnv = 0.0f;
     fbCompEnv = 0.0f;
     duckEnv = 0.0f;
+    wetHilbert.reset();
+    fbHilbert.reset();
+    ghostHilbert.reset();
+    barberX1 = {};
+    barberY1 = {};
+    barberFbPrev = { 0.0f, 0.0f };
+    spectralModPhase = 0.0;
+    dynFlangeEnv = 0.0f;
+    flangeBuffer.clear();
+    flangeWritePos = 0;
+    flangeFbPrev = { 0.0f, 0.0f };
+    magicBuffer.clear();
+    magicWritePos = 0;
+    magicPhaseA = 0.0;
+    magicPhaseB = 0.5;
+    magicFbPrev = { 0.0f, 0.0f };
     needsFeedbackSnap = true;
     needsOutputSnap = true;
     panicFlag.store (false, std::memory_order_release);
@@ -2860,4 +3216,262 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
     atomicMax (outputPeakLinear, postPeak);
     if (prePeak > brickwallCeiling && prePeak > postPeak && postPeak > 1.0e-6f)
         atomicMax (gainReductionDb, juce::Decibels::gainToDecibels (prePeak / postPeak));
+}
+
+void Layer4Safety::processSpectralFx (juce::AudioBuffer<float>& wetBuffer,
+                                      int numSamples,
+                                      const SpectralFxConfig& cfg) noexcept
+{
+    if (numSamples <= 0)
+        return;
+
+    const double sr = currentSampleRate > 0.0 ? currentSampleRate : 48000.0;
+    const double twoPi = juce::MathConstants<double>::twoPi;
+    float* wL = wetBuffer.getWritePointer (0);
+    float* wR = wetBuffer.getWritePointer (1);
+
+    // 1. Bode / Raster 2 Linear Hz SSB Frequency Shifter (Shift-Once on wet output)
+    const double shiftHz = juce::jlimit (-2000.0, 2000.0, static_cast<double> (cfg.freqShiftHz));
+    const float shiftMix = juce::jlimit (0.0f, 1.0f, cfg.freqShiftMix);
+    if (cfg.freqShiftMode == 0 && std::abs (shiftHz) > 0.01 && shiftMix > 0.0005f)
+    {
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const float inL = sanitizeSample (wL[i]);
+            const float inR = sanitizeSample (wR[i]);
+            const float shL = wetHilbert.processSample (0, inL, shiftHz, sr);
+            const float shR = wetHilbert.processSample (1, inR, shiftHz, sr);
+            wL[i] = sanitizeSample (inL * (1.0f - shiftMix) + shL * shiftMix);
+            wR[i] = sanitizeSample (inR * (1.0f - shiftMix) + shR * shiftMix);
+        }
+    }
+
+    // 2. Valhalla Ghost Diffusion: opposite-sign L/R linear Hz detune blended with wet path
+    const float ghostAmt = juce::jlimit (0.0f, 1.0f, cfg.ghostAmt);
+    const double ghostHz = juce::jlimit (0.1, 40.0, static_cast<double> (cfg.ghostDetuneHz));
+    if (ghostAmt > 0.0005f)
+    {
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const float inL = sanitizeSample (wL[i]);
+            const float inR = sanitizeSample (wR[i]);
+            const float gL = ghostHilbert.processSample (0, inL, +ghostHz, sr);
+            const float gR = ghostHilbert.processSample (1, inR, -ghostHz, sr);
+            const float mixG = ghostAmt * 0.65f;
+            wL[i] = sanitizeSample (inL * (1.0f - mixG * 0.45f) + gL * mixG);
+            wR[i] = sanitizeSample (inR * (1.0f - mixG * 0.45f) + gR * mixG);
+        }
+    }
+
+    // 3. Barberpole Phaser / Dynamic Flanger / Through-Zero Flanger / Dynacord Vertical BBD Flange
+    const int mode = juce::jlimit (0, 4, cfg.modMode);
+    const float depth = juce::jlimit (0.0f, 1.0f, cfg.modDepth);
+    const double rate = juce::jlimit (-5.0, 5.0, static_cast<double> (cfg.modRateHz));
+    const float fb = juce::jlimit (-0.90f, 0.90f, cfg.modFeedback);
+
+    if (mode == 1 && depth > 0.0005f) // Endless dual-bank 6-stage Barberpole Phaser (Meris Polymoon)
+    {
+        const double inc = rate / sr;
+        const float safeFb = fb * 0.78f;
+        for (int i = 0; i < numSamples; ++i)
+        {
+            spectralModPhase += inc;
+            spectralModPhase -= std::floor (spectralModPhase);
+            const double pA = spectralModPhase;
+            const double pB = std::fmod (spectralModPhase + 0.5, 1.0);
+
+            auto calcAp = [sr] (double p) noexcept -> float
+            {
+                const double fc = juce::jlimit (60.0, sr * 0.36, 130.0 * std::pow (5800.0 / 130.0, p));
+                const double t = std::tan (juce::MathConstants<double>::pi * fc / sr);
+                return static_cast<float> ((t - 1.0) / (t + 1.0));
+            };
+            const float aA = calcAp (pA);
+            const float aB = calcAp (pB);
+            const float sA = static_cast<float> (std::sin (juce::MathConstants<double>::pi * pA));
+            const float sB = static_cast<float> (std::sin (juce::MathConstants<double>::pi * pB));
+            const float wA = sA * sA;
+            const float wB = sB * sB;
+
+            for (size_t ch = 0; ch < 2; ++ch)
+            {
+                const float inS = sanitizeSample (ch == 0 ? wL[i] : wR[i]);
+                const float drive = std::tanh (inS + barberFbPrev[ch] * safeFb);
+                float yA = drive;
+                float yB = drive;
+                for (size_t st = 0; st < kNumBarberStages; ++st)
+                {
+                    const float nA = aA * (yA - barberY1[0][ch][st]) + barberX1[0][ch][st];
+                    barberX1[0][ch][st] = yA; barberY1[0][ch][st] = (std::abs (nA) < 1.0e-18f ? 0.0f : nA);
+                    yA = nA;
+
+                    const float nB = aB * (yB - barberY1[1][ch][st]) + barberX1[1][ch][st];
+                    barberX1[1][ch][st] = yB; barberY1[1][ch][st] = (std::abs (nB) < 1.0e-18f ? 0.0f : nB);
+                    yB = nB;
+                }
+                const float phased = yA * wA + yB * wB;
+                barberFbPrev[ch] = sanitizeSample (phased);
+                const float wet = 0.5f * (inS + phased);
+                const float out = inS * (1.0f - depth) + wet * depth;
+                if (ch == 0) wL[i] = sanitizeSample (out);
+                else         wR[i] = sanitizeSample (out);
+            }
+        }
+    }
+    else if (mode >= 2 && depth > 0.0005f && flangeBuffer.getNumSamples() >= flangeBufLen && flangeBufLen > 16)
+    {
+        float* fBufL = flangeBuffer.getWritePointer (0);
+        float* fBufR = flangeBuffer.getWritePointer (1);
+        const int bLen = flangeBufLen;
+        const double absRate = std::abs (rate);
+        const double inc = absRate / sr;
+        const float envAtt = static_cast<float> (std::exp (-1.0 / (0.006 * sr)));
+        const float envRel = static_cast<float> (std::exp (-1.0 / (0.140 * sr)));
+        const float refSamp = static_cast<float> (sr * 0.0032); // 3.2 ms TZ center
+
+        auto readFrac = [bLen] (const float* buf, int wp, float dSamp) noexcept -> float
+        {
+            const float d = juce::jlimit (1.0f, static_cast<float> (bLen - 4), dSamp);
+            const int d0 = static_cast<int> (std::floor (d));
+            const float frac = d - static_cast<float> (d0);
+            int i0 = wp - d0;
+            while (i0 < 0) i0 += bLen;
+            const int i1 = (i0 == 0) ? (bLen - 1) : (i0 - 1);
+            return buf[i0] * (1.0f - frac) + buf[i1] * frac;
+        };
+
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const float inL = sanitizeSample (wL[i]);
+            const float inR = sanitizeSample (wR[i]);
+            spectralModPhase += inc;
+            spectralModPhase -= std::floor (spectralModPhase);
+            const float lfoL = static_cast<float> (std::sin (twoPi * spectralModPhase));
+            const float lfoR = static_cast<float> (std::sin (twoPi * (spectralModPhase + (mode == 3 ? 0.0 : 0.25))));
+
+            if (mode == 2) // Envelope-Triggered Dynamic Flanger
+            {
+                const float pk = juce::jmax (std::abs (inL), std::abs (inR));
+                dynFlangeEnv = (pk > dynFlangeEnv) ? (envAtt * dynFlangeEnv + (1.0f - envAtt) * pk)
+                                                   : (envRel * dynFlangeEnv + (1.0f - envRel) * pk);
+                const float envMod = juce::jlimit (0.0f, 1.0f, dynFlangeEnv * 2.2f);
+                const float dL = static_cast<float> (sr * (0.0005 + 0.0065 * depth * juce::jlimit (0.0f, 1.0f, 0.65f * envMod + 0.35f * (0.5f + 0.5f * lfoL))));
+                const float dR = static_cast<float> (sr * (0.0005 + 0.0065 * depth * juce::jlimit (0.0f, 1.0f, 0.65f * envMod + 0.35f * (0.5f + 0.5f * lfoR))));
+                fBufL[flangeWritePos] = std::tanh (inL + flangeFbPrev[0] * fb * 0.82f);
+                fBufR[flangeWritePos] = std::tanh (inR + flangeFbPrev[1] * fb * 0.82f);
+                const float rL = readFrac (fBufL, flangeWritePos, dL);
+                const float rR = readFrac (fBufR, flangeWritePos, dR);
+                flangeFbPrev = { rL, rR };
+                wL[i] = sanitizeSample (inL * (1.0f - 0.45f * depth) + rL * 0.55f * depth);
+                wR[i] = sanitizeSample (inR * (1.0f - 0.45f * depth) + rR * 0.55f * depth);
+            }
+            else if (mode == 3) // Marshall 5002 Through-Zero Flanger (genuine zero-crossing cancellation)
+            {
+                const float sweep = static_cast<float> (sr * 0.0028) * depth * lfoL;
+                const float dVar = juce::jmax (2.0f, refSamp + sweep);
+                fBufL[flangeWritePos] = std::tanh (inL + flangeFbPrev[0] * fb * 0.68f);
+                fBufR[flangeWritePos] = std::tanh (inR + flangeFbPrev[1] * fb * 0.68f);
+                const float refL = readFrac (fBufL, flangeWritePos, refSamp);
+                const float refR = readFrac (fBufR, flangeWritePos, refSamp);
+                const float varL = readFrac (fBufL, flangeWritePos, dVar);
+                const float varR = readFrac (fBufR, flangeWritePos, dVar);
+                const float pol = (fb < 0.0f) ? -1.0f : 1.0f;
+                const float tzL = 0.5f * (refL + pol * varL);
+                const float tzR = 0.5f * (refR + pol * varR);
+                flangeFbPrev = { varL, varR };
+                wL[i] = sanitizeSample (inL * (1.0f - depth) + tzL * depth);
+                wR[i] = sanitizeSample (inR * (1.0f - depth) + tzR * depth);
+            }
+            else // mode == 4: Dynacord VRS23 / TAM21 Vertical Matrix BBD Short-Delay Resonance
+            {
+                const float dL = static_cast<float> (sr * (0.0014 + 0.0042 * depth * (0.5f + 0.5f * lfoL)));
+                const float dR = static_cast<float> (sr * (0.0019 + 0.0042 * depth * (0.5f + 0.5f * lfoR)));
+                // Cross-coupled vertical feedback matrix (L<->R resonant comb)
+                const float fbL = (0.62f * flangeFbPrev[0] + 0.38f * flangeFbPrev[1]) * fb * 0.86f;
+                const float fbR = (0.62f * flangeFbPrev[1] - 0.38f * flangeFbPrev[0]) * fb * 0.86f;
+                fBufL[flangeWritePos] = std::tanh (inL + fbL);
+                fBufR[flangeWritePos] = std::tanh (inR + fbR);
+                const float rL = readFrac (fBufL, flangeWritePos, dL);
+                const float rR = readFrac (fBufR, flangeWritePos, dR);
+                flangeFbPrev = { rL, rR };
+                wL[i] = sanitizeSample (inL * (1.0f - 0.45f * depth) + rL * 0.58f * depth);
+                wR[i] = sanitizeSample (inR * (1.0f - 0.45f * depth) + rR * 0.58f * depth);
+            }
+
+            if (++flangeWritePos >= bLen)
+                flangeWritePos = 0;
+        }
+    }
+
+    // 4. EQD Rainbow Machine "Magic" micro-pitch oscillating feedback halo
+    const float magic = juce::jlimit (0.0f, 1.0f, cfg.magicAmt);
+    if (magic > 0.0005f && magicBuffer.getNumSamples() >= magicBufLen && magicBufLen > 64)
+    {
+        float* mL = magicBuffer.getWritePointer (0);
+        float* mR = magicBuffer.getWritePointer (1);
+        const int bLen = magicBufLen;
+        const double win = static_cast<double> (juce::jmin (1536, bLen / 3));
+        const double incUp = (1.0 - 1.189207) / win;   // +3 semitone shimmer cascade
+        const double incDn = (1.0 - 0.943874) / win;   // -1 semitone choral tension
+        const float mFb = 0.25f + 0.62f * magic;
+
+        auto readGrain = [bLen, win] (const float* buf, int wp, double ph) noexcept -> float
+        {
+            auto tap = [bLen, win, buf, wp] (double p) noexcept -> float
+            {
+                const double d = juce::jlimit (2.0, static_cast<double> (bLen - 4), 16.0 + p * win);
+                const int d0 = static_cast<int> (std::floor (d));
+                const float frac = static_cast<float> (d - static_cast<double> (d0));
+                int i0 = wp - d0; while (i0 < 0) i0 += bLen;
+                const int i1 = (i0 == 0) ? (bLen - 1) : (i0 - 1);
+                const float sn = static_cast<float> (std::sin (juce::MathConstants<double>::pi * p));
+                return (buf[i0] * (1.0f - frac) + buf[i1] * frac) * (sn * sn);
+            };
+            return tap (ph) + tap (std::fmod (ph + 0.5, 1.0));
+        };
+
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const float inL = sanitizeSample (wL[i]);
+            const float inR = sanitizeSample (wR[i]);
+            mL[magicWritePos] = std::tanh (inL + magicFbPrev[1] * mFb);
+            mR[magicWritePos] = std::tanh (inR + magicFbPrev[0] * mFb);
+            magicPhaseA += incUp; magicPhaseA -= std::floor (magicPhaseA);
+            magicPhaseB += incDn; magicPhaseB -= std::floor (magicPhaseB);
+            const float gL = 0.65f * readGrain (mL, magicWritePos, magicPhaseA) + 0.35f * readGrain (mL, magicWritePos, magicPhaseB);
+            const float gR = 0.65f * readGrain (mR, magicWritePos, magicPhaseA) + 0.35f * readGrain (mR, magicWritePos, magicPhaseB);
+            magicFbPrev = { gL, gR };
+            const float blend = magic * 0.58f;
+            wL[i] = sanitizeSample (inL * (1.0f - blend * 0.35f) + gL * blend);
+            wR[i] = sanitizeSample (inR * (1.0f - blend * 0.35f) + gR * blend);
+            if (++magicWritePos >= bLen)
+                magicWritePos = 0;
+        }
+    }
+}
+
+void Layer4Safety::processFeedbackSpectralFx (juce::AudioBuffer<float>& fbBuffer,
+                                              int numSamples,
+                                              const SpectralFxConfig& cfg) noexcept
+{
+    if (numSamples <= 0 || cfg.freqShiftMode != 1)
+        return;
+
+    const double sr = currentSampleRate > 0.0 ? currentSampleRate : 48000.0;
+    const double shiftHz = juce::jlimit (-2000.0, 2000.0, static_cast<double> (cfg.freqShiftHz));
+    const float shiftMix = juce::jlimit (0.0f, 1.0f, cfg.freqShiftMix);
+    if (std::abs (shiftHz) <= 0.01 || shiftMix <= 0.0005f)
+        return;
+
+    float* fL = fbBuffer.getWritePointer (0);
+    float* fR = fbBuffer.getWritePointer (1);
+    for (int i = 0; i < numSamples; ++i)
+    {
+        const float inL = sanitizeSample (fL[i]);
+        const float inR = sanitizeSample (fR[i]);
+        const float shL = fbHilbert.processSample (0, inL, shiftHz, sr);
+        const float shR = fbHilbert.processSample (1, inR, shiftHz, sr);
+        fL[i] = sanitizeSample (inL * (1.0f - shiftMix) + shL * shiftMix);
+        fR[i] = sanitizeSample (inR * (1.0f - shiftMix) + shR * shiftMix);
+    }
 }
