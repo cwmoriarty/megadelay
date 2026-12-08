@@ -6,6 +6,35 @@
 #include <atomic>
 #include <memory>
 
+struct RigMacroTarget
+{
+    juce::String paramId; // supports "tap*hiCut", "tap*loCut", "tap*res", "tap*detune", "tap*attack", "tap*disp", "tap*revGrad"
+    float minVal = 0.0f;
+    float maxVal = 1.0f;
+    float curveExp = 1.0f;
+    bool alternateSign = false;
+};
+
+struct RigMacroDef
+{
+    juce::String name;
+    juce::String unit;
+    float defaultNorm = 0.5f;
+    std::vector<RigMacroTarget> targets;
+};
+
+struct RigDefinition
+{
+    juce::String name;
+    juce::String subtitle;
+    int defaultRouteMode = 0; // 0=Par, 1=PingPong, 2=Ser
+    int numTaps = 2;
+    float defaultTimeMs = 380.0f;
+    float defaultFeedback = 0.45f;
+    float defaultMix = 0.44f;
+    std::array<RigMacroDef, 4> macros;
+};
+
 class MegaDelayProcessor : public juce::AudioProcessor,
                            private juce::ChangeListener
 {
@@ -152,6 +181,27 @@ public:
     void applyMetaScanPosition (float scanNormalized);
     void pollMetaScanAutomation();
 
+    // Hardware Pedal Rigs (Levels 1 & 2: voiced circuit profiles, core-parameter lock, 4 automatable macros)
+    static constexpr int kNumPedalRigs = 5;
+    static constexpr int kNumRigMacros = 4;
+    int getNumPedalRigs() const noexcept { return kNumPedalRigs; }
+    juce::String getPedalRigName (int rigIndex) const;
+    juce::String getPedalRigSubtitle (int rigIndex) const;
+    RigDefinition getPedalRigDefinition (int rigIndex) const;
+    RigDefinition getActiveRigDefinition() const;
+    int getActiveRigIndex() const noexcept { return activeRigIndex.load (std::memory_order_acquire); }
+    bool hasActiveRig() const;
+    void loadPedalRig (int rigIndex);
+    void setCustomRigProfile (const RigDefinition& profile);
+    void clearActiveRig();
+    void applyRigMacros();
+    void applySingleRigMacro (int macroIndex, float normVal);
+    void pollRigMacroAutomation();
+    bool isPresetLockCoreEnabled() const noexcept;
+    void setPresetLockCore (bool locked);
+    int getRigQuickRoutingMode() const noexcept; // 0=Par, 1=PingPong, 2=Ser
+    void setRigQuickRoutingMode (int mode);
+
     // Selected tap index used by Local Tap Tempo mode
     void setSelectedTapForTempo (int tapIndex) noexcept { selectedTapForTempo.store (juce::jlimit (0, kMaxTaps - 1, tapIndex), std::memory_order_relaxed); }
     int getSelectedTapForTempo() const noexcept { return selectedTapForTempo.load (std::memory_order_relaxed); }
@@ -291,6 +341,11 @@ private:
         std::atomic<float>* overModScale = nullptr;
         std::atomic<float>* vcoFactor = nullptr;
         std::atomic<float>* selfFmAmt = nullptr;
+        std::atomic<float>* clockModStereoPhase = nullptr;
+
+        // Hardware Pedal Rigs (Lock Core + 4 automatable macro knobs)
+        std::atomic<float>* presetLockCore = nullptr;
+        std::array<std::atomic<float>*, 4> rigMacros {};
 
         std::atomic<float>* envWarpAmt = nullptr;
         std::atomic<float>* envWarpThresh = nullptr;
@@ -450,6 +505,12 @@ private:
     std::atomic<int> preparedBlockSize { 512 };
     std::atomic<bool> stackVerticalPref { true };
     std::atomic<int> currentProgramIndex { 0 };
+    std::atomic<int> activeRigIndex { -1 };
+    mutable juce::CriticalSection rigLock;
+    bool hasCustomRigProfile = false;
+    RigDefinition activeRigProfile;
+    std::array<float, 4> lastAppliedRigMacros { 0.5f, 0.5f, 0.5f, 0.5f };
+    bool suppressRigMacroPoll = false;
 
     std::atomic<bool> momentaryRubber  { false };
     std::atomic<bool> momentaryBrake   { false };

@@ -1,6 +1,6 @@
 # MegaDelay MD-1 — User Guide
 
-Quick reference for controls, routing, and shortcuts in **MegaDelay MD-1** (`VST3`, `AU`, `Standalone`) — covering `v1.6.0` (all Zone A & B features) through `v1.7.0` (`#6`, `#7`, `#8` modulation, distress, and spectral FX).
+Quick reference for controls, routing, and shortcuts in **MegaDelay MD-1** (`VST3`, `AU`, `Standalone`) — covering `v1.6.1` (all Zone A & B features, Zone C `#6`/`#7`/`#8` modulation/distress/spectral FX, Pedal Rigs, and the rebuilt Copicat tape-loop view).
 
 ## Top Bar
 - **Mega Delay MD-1 Badge**: Click to switch between the tap editor and the live **Signal Schematic** / **Circular Tape-Loop** routing view.
@@ -11,15 +11,29 @@ Quick reference for controls, routing, and shortcuts in **MegaDelay MD-1** (`VST
 - **`-` / `Taps` / `+`**: Set active playheads from `2` to `16`.
 - **Voice**: Opens the global voicing and performance drawer. Its indicator stays lit whenever any `Voice` or callout setting is active.
 - **Row / Column Button** (next to `Voice`): Switches between horizontal rack strips and vertical console columns. In the routing view, it toggles between **Schematic** and **Tape Loop**.
-- **Preset**: Load the 10 built-in presets, or save, load, import, export, and delete `.mdpreset` files on disk.
+- **Preset**: Load the 5 voiced **Pedal Rigs**, toggle the compact **Rig View (Stompbox)** faceplate, toggle **Lock Time / Mix / Taps**, load the 10 factory presets, or save, load, import, export, and delete `.mdpreset` files on disk (including custom `<RigProfile>` macro blocks).
 - **Plugins**: Scan `VST3` / `AudioUnit` folders and toggle which plugins appear in tap `Load` menus.
 - **LIM & Panic**: `LIM` lights when the `-0.3 dBFS` brickwall limiter catches hot feedback. `Panic` clears all delay buffers immediately.
 
 ## Timeline, Tape Loop & Shortcuts
 - **Drag Taps (Timeline)**: Drag any tap flag left or right for continuous millisecond placement, or up and down for level (compensated for `TAPER` and accent curves). Hold `Shift` while dragging to snap to musical subdivisions.
-- **Tape Loop View**: Displays a continuous endless-tape deck with all active playback heads mounted along the bottom rail and curved output cables fanned into `(+) -> OUTPUT`:
-  - **Drag any head** left or right along the rail to change its delay time (`Shift-drag` snaps to subdivisions).
-  - **Click any time pill** to type an exact millisecond value; **`Shift-click`** to quantize to the nearest subdivision.
+- **Tape Loop View (Copicat Deck)**: Displays a wide endless-tape transport with dual aluminum reels, a calibrated non-linear bottom sliding rail, unobstructed serial jumper arcs, and curved output patch cables fanned into `(+) -> OUTPUT`:
+  - **Drag any head** left or right along the rail to change its delay time without grab-offset jumps (`Shift-drag` snaps to subdivisions and lights the live callout badge).
+  - **Click any card-docked `MS` tab** (above each tap card) to type an exact millisecond value; **`Shift-click`** to quantize to the nearest subdivision.
+  - **Drag any card** up or down to adjust its level, or single-click the card to rename the tap.
+
+## Pedal Rigs & Stompbox Faceplate (`Preset -> Pedal Rigs`)
+Five built-in circuit profiles configure MegaDelay MD-1 like classic dual-channel, oil-can, and multi-tap delay pedals while keeping any hosted VST3/AU plugins on your taps intact:
+1. **Dual MN3005 BBD** *(Walrus Meraki-inspired)* — Dual stereo analog BBD (`DMM` preamp, `BBD` DAC, compander, 120° stereo `Morph` mod). Macros: `Swirl`, `Phase`, `Tone`, `Drive`.
+2. **Cross-BBD Chaos** *(Flower Dahlia-inspired)* — Cross-routed dual stereo BBD (`CrissX`, 180° `CrossLFO`, cross-feedback, self-FM). Macros: `Cross`, `Mod`, `Chaos`, `Tone`.
+3. **Dual Series Halo** *(Keeley Halo-inspired)* — Dual series `2xN` Memory Man cascade (`Past` era, `SLURM`, `DENS` diffusion, stereo spread). Macros: `Halo`, `Mod`, `Tone`, `Drive`.
+4. **Dark Oil Can** *(OBNE Black Fountain-inspired)* — Dark `OilCan` DAC and flywheel vibrato/tremolo with wah sweep filter and tube drive. Macros: `Fluid`, `Wah`, `Grit`, `Tone`.
+5. **Multi-Tap Hazarai** *(EHX Hazarai-inspired)* — 6-tap golden-ratio `18-Bit` `Dim-W` delay with detune and progressive reverse. Macros: `Decay`, `Mod`, `Reverse`, `Filter`.
+
+- **Lock Time / Mix / Taps**: Turn on from the `Preset` menu or the faceplate `Lock` switch to keep your delay time, sync mode, mix, `Kill Dry`, and tap count while swapping rigs or presets.
+- **Automatable Rig Macros (`rigMacro0`–`rigMacro3`)**: Each rig maps 4 host-automatable macro parameters to multi-parameter curves (including active-tap wildcards). Automation runs headless even with the editor closed.
+- **Rig View (Stompbox)**: Open via `Preset -> Rig View (Stompbox)` for a compact 7-knob faceplate (`Time`, `Feedback`, `Mix`, plus 4 named rig macros), `<` / `>` rig arrows, `Par` / `Ping` / `Ser` routing switches, `Lock`, live VFD readout, and `TAP` / `WARP` footswitches. Click **`Dive In`** to return to the full 16-tap rack editor.
+- **Custom `.mdpreset` Rigs**: Saving a preset while a rig is active embeds its `<RigProfile>` XML block (name, subtitle, and 4 macro target lists) for round-trip recall and sharing.
 - **Type Exact Milliseconds (Strips)**: Double-click any tap's `MS` readout to enter an exact value (e.g. `375` or `142.5`). Picking a subdivision restores ratio timing.
 - **Rename a Tap**: Single-click a tap's name (on its strip, timeline flag, or routing node) to give it a custom label.
 - **Quick Plugin Load / Clear / Open**:
@@ -86,7 +100,7 @@ Each button lights its LED whenever any control inside is active.
 - **`Mod` (Clock Mod & Chaos Lab)**:
   - **`WAVE`**: `Off`, `Morph` (triangle-to-square), `RandWalk` (Brownian drift), `Chaos` (Lorenz attractor), `CrossLFO` (cross-modulating dual LFOs), and `OilCan` (viscous flywheel vibrato + amplitude throb).
   - **`OVER`**: `OverMod` depth multiplier (`1X`, `4X`, `8X`, `16X`, `32X`).
-  - **`RATE`**, **`DEPTH`**, **`SHAPE`** (wave morph / cross-FM / viscosity), **`RAND`** (periodic-to-random blend), **`GLIDE`** (`1–400 ms` edge slew), **`VCO`** (`0.25x–1.25x` clock factor sweep), and **`SELF FM`** (audio-rate feedback-to-clock FM).
+  - **`RATE`**, **`DEPTH`**, **`SHAPE`** (wave morph / cross-FM / viscosity), **`RAND`** (periodic-to-random blend), **`GLIDE`** (`1–400 ms` edge slew), **`VCO`** (`0.25x–1.25x` clock factor sweep), **`SELF FM`** (audio-rate feedback-to-clock FM), and **`PHASE`** (`0–180°` stereo L/R clock modulation phase offset).
 - **`Wear` (Tape Wear & Lo-Fi Distress)**:
   - **`AGE`** (wear, head-bump & crinkle), **`HISS`** (filtered analog noise floor), and **`Comp`** (matched 2:1 / 1:2 compander).
   - **`WARP` / `THRESH` / `Runaway`**: Input-envelope tape-eating pitch warp with Calm vs. Runaway overshoot.

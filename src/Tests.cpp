@@ -1773,7 +1773,7 @@ public:
 
 void testMacroParameterPickerAndUserPresets()
 {
-    EXPECT_TRUE (juce::String (JucePlugin_VersionString) == "1.7.0");
+    EXPECT_TRUE (juce::String (JucePlugin_VersionString) == "1.6.1");
 
     MegaDelayProcessor proc;
     proc.prepareToPlay (48000.0, 128);
@@ -4324,6 +4324,212 @@ void testZoneCWave1ClockDegradeAndSpectral()
     }
 }
 
+void testPedalRigsAndStereoModPhase()
+{
+    // 1. Stereo L/R clock modulation phase offset (clockModStereoPhase = 180 deg) creates L/R divergence from mono sine
+    {
+        auto measureLrDiff = [] (float phaseDeg) -> double
+        {
+            MegaDelayProcessor p;
+            p.prepareToPlay (48000.0, 128);
+            p.setActiveTapCount (2);
+            setFloatParam (p, "timeMs", 80.0f);
+            setFloatParam (p, "feedback", 0.0f);
+            setFloatParam (p, "mix", 1.0f);
+            setBoolParam  (p, "killDry", true);
+            setFloatParam (p, "tap0pan", 0.0f);
+            setFloatParam (p, "tap1gain", 0.0f);
+            setChoiceParam (p, "clockModWave", 1); // Morph
+            setFloatParam (p, "clockModRate", 3.5f);
+            setFloatParam (p, "clockModDepth", 0.65f);
+            setFloatParam (p, "clockModStereoPhase", phaseDeg);
+
+            double diffSq = 0.0;
+            juce::MidiBuffer m;
+            for (int b = 0; b < 90; ++b)
+            {
+                juce::AudioBuffer<float> buf (2, 128);
+                for (int s = 0; s < 128; ++s)
+                {
+                    const float v = 0.5f * std::sin (2.0f * juce::MathConstants<float>::pi * 440.0f
+                                                     * static_cast<float> (b * 128 + s) / 48000.0f);
+                    buf.setSample (0, s, v);
+                    buf.setSample (1, s, v);
+                }
+                p.processBlock (buf, m);
+                if (b >= 30)
+                {
+                    for (int s = 0; s < 128; ++s)
+                    {
+                        const double d = static_cast<double> (buf.getSample (0, s) - buf.getSample (1, s));
+                        diffSq += d * d;
+                    }
+                }
+            }
+            return std::sqrt (diffSq / static_cast<double> (60 * 128));
+        };
+
+        const double monoDiff   = measureLrDiff (0.0f);
+        const double stereoDiff = measureLrDiff (180.0f);
+        EXPECT_TRUE (monoDiff < 1.0e-5);
+        EXPECT_TRUE (stereoDiff > 0.05);
+    }
+
+    // 2. All 5 built-in Pedal Rigs load cleanly, keep getNumPrograms() == 10, and process finite audio
+    MegaDelayProcessor proc;
+    proc.prepareToPlay (48000.0, 128);
+    EXPECT_TRUE (proc.getNumPrograms() == 10);
+    EXPECT_TRUE (proc.getNumPedalRigs() == 5);
+    EXPECT_TRUE (proc.getActiveRigIndex() == -1);
+
+    for (int r = 0; r < proc.getNumPedalRigs(); ++r)
+    {
+        proc.loadPedalRig (r);
+        EXPECT_TRUE (proc.getActiveRigIndex() == r);
+        EXPECT_TRUE (proc.hasActiveRig());
+        EXPECT_TRUE (proc.getActivePresetDisplayName() == proc.getPedalRigName (r));
+
+        juce::MidiBuffer m;
+        bool finiteOk = true;
+        double energy = 0.0;
+        for (int b = 0; b < 45; ++b)
+        {
+            juce::AudioBuffer<float> buf (2, 128);
+            for (int s = 0; s < 128; ++s)
+            {
+                const float v = (b < 8) ? 0.45f * std::sin (0.11f * static_cast<float> (b * 128 + s)) : 0.0f;
+                buf.setSample (0, s, v);
+                buf.setSample (1, s, v);
+            }
+            proc.processBlock (buf, m);
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                for (int s = 0; s < 128; ++s)
+                {
+                    const float x = buf.getSample (ch, s);
+                    if (! std::isfinite (x))
+                        finiteOk = false;
+                    energy += static_cast<double> (x) * static_cast<double> (x);
+                }
+            }
+        }
+        EXPECT_TRUE (finiteOk);
+        EXPECT_TRUE (energy > 0.05);
+    }
+
+    // 3. Verify presetLockCore preserves timeMs, mix, killDry, and numTaps when swapping rigs
+    proc.loadPedalRig (0); // Dual MN3005 BBD (2 taps, 390 ms)
+    setFloatParam (proc, "timeMs", 612.0f);
+    setFloatParam (proc, "mix", 0.71f);
+    setBoolParam  (proc, "killDry", true);
+    proc.setActiveTapCount (5);
+    proc.setPresetLockCore (true);
+
+    proc.loadPedalRig (3); // Dark Oil Can (normally 3 taps, 410 ms, 48% mix)
+    EXPECT_TRUE (proc.isPresetLockCoreEnabled());
+    EXPECT_NEAR (getRawParam (proc, "timeMs"), 612.0f, 0.5);
+    EXPECT_NEAR (getRawParam (proc, "mix"), 0.71f, 0.02);
+    EXPECT_TRUE (getRawParam (proc, "killDry") > 0.5f);
+    EXPECT_TRUE (proc.getActiveTapCount() == 5);
+    EXPECT_TRUE (juce::roundToInt (getRawParam (proc, "dacModel")) == 9); // OilCan circuit still loaded!
+
+    proc.setPresetLockCore (false);
+
+    // 4. Level 2 headless macro automation updates underlying APVTS parameters without an editor open
+    proc.loadPedalRig (0); // Phase is macro 1 -> clockModStereoPhase (0..180 deg)
+    setFloatParam (proc, "rigMacro1", 0.25f);
+    setFloatParam (proc, "rigMacro2", 0.90f); // Tone -> tap*hiCut wildcard
+    proc.pollRigMacroAutomation();
+    EXPECT_NEAR (getRawParam (proc, "clockModStereoPhase"), 45.0f, 1.5);
+    EXPECT_TRUE (getRawParam (proc, "tap0hiCut") > 6500.0f);
+    EXPECT_TRUE (getRawParam (proc, "tap1hiCut") > 6500.0f);
+
+    // Quick routing toggle Par / Ping / Ser
+    proc.setRigQuickRoutingMode (2);
+    EXPECT_TRUE (proc.getRigQuickRoutingMode() == 2);
+    proc.setRigQuickRoutingMode (0);
+    EXPECT_TRUE (proc.getRigQuickRoutingMode() == 0);
+    proc.setRigQuickRoutingMode (1);
+    EXPECT_TRUE (proc.getRigQuickRoutingMode() == 1);
+
+    // 5. XML getStateInformation / setStateInformation round-trips activeRigIndex, macros, lock, and custom <RigProfile>
+    proc.loadPedalRig (4); // Multi-Tap Hazarai
+    setFloatParam (proc, "rigMacro2", 0.85f); // Reverse gradient
+    proc.pollRigMacroAutomation();
+    EXPECT_TRUE (getRawParam (proc, "tap5reverse") > 0.5f);
+    proc.setPresetLockCore (true);
+
+    juce::MemoryBlock stateBlob;
+    proc.getStateInformation (stateBlob);
+
+    MegaDelayProcessor restored;
+    restored.setStateInformation (stateBlob.getData(), static_cast<int> (stateBlob.getSize()));
+    EXPECT_TRUE (restored.getActiveRigIndex() == 4);
+    EXPECT_TRUE (restored.isPresetLockCoreEnabled());
+    EXPECT_NEAR (getRawParam (restored, "rigMacro2"), 0.85f, 0.01);
+    EXPECT_TRUE (restored.getActiveRigDefinition().name == "Multi-Tap Hazarai");
+
+    // Switching back to a standard factory preset clears activeRigIndex
+    restored.setPresetLockCore (false);
+    restored.setCurrentProgram (1);
+    EXPECT_TRUE (restored.getActiveRigIndex() == -1);
+    EXPECT_TRUE (! restored.hasActiveRig());
+
+    // Custom <RigProfile> round-trip
+    RigDefinition custom = proc.getPedalRigDefinition (2);
+    custom.name = "Studio Halo Mod";
+    custom.subtitle = "Custom user rig profile";
+    custom.macros[0].name = "Wash";
+    restored.setCustomRigProfile (custom);
+    juce::MemoryBlock customBlob;
+    restored.getStateInformation (customBlob);
+    MegaDelayProcessor restoredCustom;
+    restoredCustom.setStateInformation (customBlob.getData(), static_cast<int> (customBlob.getSize()));
+    EXPECT_TRUE (restoredCustom.hasActiveRig());
+    EXPECT_TRUE (restoredCustom.getActiveRigDefinition().name == "Studio Halo Mod");
+    EXPECT_TRUE (restoredCustom.getActiveRigDefinition().macros[0].name == "Wash");
+
+    // 6. Level 3 RigFaceplateView audit (hidden by default, tooltips <= 4 words, scale == 1.0, unclipped across all 5 rigs)
+    MegaDelayProcessor uiProc;
+    MegaDelayEditor ed (uiProc);
+    EXPECT_TRUE (! ed.isRigViewVisible());
+    ed.setRigViewVisible (true);
+    EXPECT_TRUE (ed.isRigViewVisible());
+    EXPECT_TRUE (uiProc.getActiveRigIndex() == 0); // auto-loads Rig 0 when opening without active rig
+
+    for (int r = 0; r < uiProc.getNumPedalRigs(); ++r)
+    {
+        uiProc.loadPedalRig (r);
+        ed.refreshUiForTest();
+        for (int w : { 1080, 940 })
+        {
+            ed.setSize (w, 446);
+            ed.resized();
+            juce::StringArray lTxt, bTxt;
+            collectLabelsAndCheckControlsRecursive (ed, false, lTxt, bTxt);
+        }
+    }
+
+    // Verify RigFaceplateView exposes 7 rotary pedal knobs (>= 78 px wide)
+    int rotaryCount = 0;
+    for (int i = 0; i < ed.getNumChildComponents(); ++i)
+    {
+        auto* child = ed.getChildComponent (i);
+        if (child != nullptr && child->isVisible())
+        {
+            for (int j = 0; j < child->getNumChildComponents(); ++j)
+                if (auto* s = dynamic_cast<juce::Slider*> (child->getChildComponent (j)))
+                    if (s->isVisible() && s->isRotary() && s->getWidth() >= 78)
+                        ++rotaryCount;
+        }
+    }
+    EXPECT_TRUE (rotaryCount == 7);
+
+    // Dive In returns to full rack editor
+    ed.setRigViewVisible (false);
+    EXPECT_TRUE (! ed.isRigViewVisible());
+}
+
 int main (int argc, char** argv)
 {
 #if defined(_WIN32)
@@ -4361,6 +4567,7 @@ int main (int argc, char** argv)
     runTest ("testUiPolishAndPresetSizeGuard", testUiPolishAndPresetSizeGuard);
     runTest ("testZoneBCompleteAndCrashSafety", testZoneBCompleteAndCrashSafety);
     runTest ("testZoneCWave1ClockDegradeAndSpectral", testZoneCWave1ClockDegradeAndSpectral);
+    runTest ("testPedalRigsAndStereoModPhase", testPedalRigsAndStereoModPhase);
     gCurrentTest = "shutdown";
 
     if (argc >= 3 && juce::String (argv[1]) == "--snapshots")
@@ -4573,6 +4780,28 @@ int main (int argc, char** argv)
         voiceFile.deleteFile();
         if (auto s = voiceFile.createOutputStream())
             png.writeImageToStream (imgVoice, *s);
+
+        // Stompbox Pedal Rig faceplate snapshot (Dual MN3005 BBD)
+        MegaDelayProcessor pRig;
+        pRig.loadPedalRig (0);
+        MegaDelayEditor edRig (pRig);
+        edRig.setRigViewVisible (true);
+        edRig.setSize (1120, 446);
+        edRig.resized();
+        auto imgRig = edRig.createComponentSnapshot (edRig.getLocalBounds(), true, 2.0f);
+        const auto rigFile = outDir.getChildFile ("rig_faceplate.png");
+        rigFile.deleteFile();
+        if (auto s = rigFile.createOutputStream())
+            png.writeImageToStream (imgRig, *s);
+
+        // Second Pedal Rig faceplate snapshot (Dark Oil Can)
+        pRig.loadPedalRig (3);
+        edRig.refreshUiForTest();
+        auto imgRigOil = edRig.createComponentSnapshot (edRig.getLocalBounds(), true, 2.0f);
+        const auto rigOilFile = outDir.getChildFile ("rig_faceplate_oilcan.png");
+        rigOilFile.deleteFile();
+        if (auto s = rigOilFile.createOutputStream())
+            png.writeImageToStream (imgRigOil, *s);
     }
 
     if (gFailures > 0)

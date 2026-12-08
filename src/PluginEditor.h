@@ -20,9 +20,12 @@ public:
 
     bool isRoutingViewVisible() const noexcept { return routingViewOpen; }
     bool isRoutingCircularMode() const noexcept { return routingCircularMode; }
-    bool isVoiceDrawerVisible() const noexcept { return voiceDrawerOpen && ! routingViewOpen; }
+    bool isVoiceDrawerVisible() const noexcept { return voiceDrawerOpen && ! routingViewOpen && ! rigViewOpen; }
+    bool isRigViewVisible() const noexcept { return rigViewOpen; }
     void toggleRoutingView();
     void toggleVoiceDrawer();
+    void setRigViewVisible (bool visible);
+    void toggleRigView();
     void showPresetMenu();
     void refreshUiForTest() { timerCallback(); }
     juce::DialogWindow* getScannerDialogWindow() const noexcept { return scannerWindow.getComponent(); }
@@ -242,6 +245,66 @@ private:
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ZoneBDrawer)
     };
 
+    class RigFaceplateView : public juce::Component
+    {
+    public:
+        RigFaceplateView (MegaDelayEditor& ownerEditor, MegaDelayProcessor& processor);
+        ~RigFaceplateView() override;
+
+        void syncFromProcessor();
+        void tickAnimation();
+        void releaseMomentarySwitches();
+        void enforceLabelMetrics();
+        void paint (juce::Graphics& g) override;
+        void resized() override;
+
+    private:
+        void configureRotaryKnob (juce::Slider& s, const juce::String& tooltip);
+        juce::Rectangle<float> getEnclosureBounds() const noexcept;
+
+        MegaDelayEditor& editor;
+        MegaDelayProcessor& proc;
+
+        juce::TextButton prevRigBtn { "<" };
+        juce::ComboBox rigSelectorBox;
+        juce::TextButton nextRigBtn { ">" };
+        juce::Label subtitleLabel;
+
+        juce::TextButton routeParBtn  { "Par" };
+        juce::TextButton routePingBtn { "Ping" };
+        juce::TextButton routeSerBtn  { "Ser" };
+        juce::TextButton lockCoreBtn  { "Lock" };
+        juce::TextButton diveInBtn    { "Dive In" };
+
+        juce::Label timeNameLbl { {}, "TIME" };
+        juce::Label fbNameLbl   { {}, "FEEDBACK" };
+        juce::Label mixNameLbl  { {}, "MIX" };
+        juce::Slider timeKnob;
+        juce::Slider fbKnob;
+        juce::Slider mixKnob;
+
+        std::array<juce::Label, 4> macroNameLbls;
+        std::array<juce::Slider, 4> macroKnobs;
+
+        juce::TextButton tapTempoBtn { "TAP" };
+        MomentaryChickletButton warpFootBtn { "WARP" };
+
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> timeAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> fbAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> mixAtt;
+        std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 4> macroAtts;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> lockCoreAtt;
+
+        juce::Rectangle<float> vfdRect;
+        float coreDividerX = 0.0f;
+        float tapFlashEnv = 0.0f;
+        int syncedRigIndex = -99;
+        juce::String syncedRigName;
+        bool suppressingCombo = false;
+
+        JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RigFaceplateView)
+    };
+
     class TapStrip : public juce::Component,
                      public juce::TooltipClient
     {
@@ -434,12 +497,14 @@ private:
     ZoneBDrawer voiceDrawer;
     MultitapTimeline timeline;
     RoutingDiagram routingDiagram;
+    RigFaceplateView rigFaceplate;
     juce::Viewport tapViewport;
     juce::Component tapContainer;
     bool stackVertical = true;
     bool routingViewOpen = false;
     bool routingCircularMode = false;
     bool voiceDrawerOpen = false;
+    bool rigViewOpen = false;
     int lastDisplayedTaps = -1;
     bool updatingWindowLimits = false;
     bool constructing = true;

@@ -162,6 +162,8 @@ private:
     int hoveredHead = -1;
     int draggingHeadTap = -1;
     float dragLockedLoopMaxMs = 0.0f;
+    float dragHeadGrabOffsetX = 0.0f;
+    bool dragShiftHeld = false;
     bool dragThresholdMet = false;
     float dragStartGain = 0.75f;
     juce::Point<float> mouseDownPos;

@@ -191,8 +191,9 @@ struct ClockModConfigData
     float randRatio = 0.0f;   // 0..1 (periodic to random S&H blend)
     float glideMs = 40.0f;    // 1..400 ms edge-slew glide
     int overModIdx = 0;       // 0=1X, 1=4X, 2=8X, 3=16X, 4=32X
-    float vcoFactor = 1.0f;   // 0.25..1.25 VCO clock multiplier
-    float selfFmAmt = 0.0f;   // 0..1 audio-rate feedback-to-clock FM
+    float vcoFactor = 1.0f;      // 0.25..1.25 VCO clock multiplier
+    float selfFmAmt = 0.0f;      // 0..1 audio-rate feedback-to-clock FM
+    float stereoPhaseDeg = 0.0f; // 0..180 deg L/R modulation phase offset
 };
 
 // Zone C (#7): Envelope tape-eating warp, lo-fi degrade, burned oxide, reverse tremolo, splice clicks & FSR clock drop
@@ -313,7 +314,8 @@ private:
     double wowPhase = 0.0;
     double flutterPhase = 0.0;
     float currentWowSamples = 0.0f;
-    std::vector<float> modLagPerSample; // wow/flutter + crinkle + brake lag for each sample of the current block
+    std::vector<float> modLagPerSample;  // L wow/flutter + crinkle + brake + ext mod lag per sample
+    std::vector<float> modLagPerSampleR; // R lag per sample (diverges when stereoPhaseDeg > 0)
 
     // Momentary Rubberneck & Tape Brake state
     std::atomic<float> currentPerfTimeScale { 1.0f };
@@ -345,8 +347,11 @@ private:
     double extLfoPhaseB = 0.23;
     double lorenzX = 0.1, lorenzY = 0.0, lorenzZ = 20.0;
     float randWalkState = 0.0f;
+    float randWalkStateR = 0.0f;
     float randHoldTarget = 0.0f;
+    float randHoldTargetR = 0.0f;
     float modGlideState = 0.0f;
+    float modGlideStateR = 0.0f;
     std::vector<float> lastFeedbackMono;
 
     // Zone C (#7): Envelope warp, degrade, VHS scrape, burned oxide, reverse tremolo, splice click & FSR drop

@@ -28,6 +28,7 @@ private:
         proc.pollVstMacroAutomation();
         proc.pollMorphAutomation();
         proc.pollMetaScanAutomation();
+        proc.pollRigMacroAutomation();
         proc.commitPendingStrumCapture();
     }
 
@@ -478,6 +479,22 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
         juce::ParameterID { "selfFmAmt", 1 }, "Audio-Rate Self-FM",
         juce::NormalisableRange<float> (0.0f, 1.0f, 0.005f), 0.0f));
 
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "clockModStereoPhase", 1 }, "Clock Mod Stereo Phase",
+        juce::NormalisableRange<float> (0.0f, 180.0f, 1.0f), 0.0f));
+
+    // Hardware Pedal Rigs: core lock toggle + 4 host-automatable macro parameters
+    layout.add (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "presetLockCore", 1 }, "Lock Time Mix Taps", false));
+
+    for (int m = 0; m < kNumRigMacros; ++m)
+    {
+        layout.add (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { "rigMacro" + juce::String (m), 1 },
+            "Rig Macro " + juce::String (m + 1),
+            juce::NormalisableRange<float> (0.0f, 1.0f, 0.005f), 0.5f));
+    }
+
     // Zone C Wave 1 (#7): Envelope Tape-Eating Warp, Lo-Fi Degrade, VHS Scrape, Burned Oxide, Rev Trem & Splice Clicks
     layout.add (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "envWarpAmt", 1 }, "Env Tape Warp",
@@ -772,8 +789,12 @@ MegaDelayProcessor::MegaDelayProcessor()
     rawGlobal.clockModRand     = apvts.getRawParameterValue ("clockModRand");
     rawGlobal.clockModGlide    = apvts.getRawParameterValue ("clockModGlide");
     rawGlobal.overModScale     = apvts.getRawParameterValue ("overModScale");
-    rawGlobal.vcoFactor        = apvts.getRawParameterValue ("vcoFactor");
-    rawGlobal.selfFmAmt        = apvts.getRawParameterValue ("selfFmAmt");
+    rawGlobal.vcoFactor           = apvts.getRawParameterValue ("vcoFactor");
+    rawGlobal.selfFmAmt           = apvts.getRawParameterValue ("selfFmAmt");
+    rawGlobal.clockModStereoPhase = apvts.getRawParameterValue ("clockModStereoPhase");
+    rawGlobal.presetLockCore      = apvts.getRawParameterValue ("presetLockCore");
+    for (int m = 0; m < kNumRigMacros; ++m)
+        rawGlobal.rigMacros[static_cast<size_t> (m)] = apvts.getRawParameterValue ("rigMacro" + juce::String (m));
 
     rawGlobal.envWarpAmt       = apvts.getRawParameterValue ("envWarpAmt");
     rawGlobal.envWarpThresh    = apvts.getRawParameterValue ("envWarpThresh");
@@ -1039,6 +1060,224 @@ void setPresetInt (juce::AudioProcessorValueTreeState& apvts, const juce::String
     if (auto* p = apvts.getParameter (id))
         p->setValueNotifyingHost (p->convertTo0to1 (static_cast<float> (val)));
 }
+
+RigDefinition makeBuiltInRigDef (int rigIndex)
+{
+    RigDefinition r;
+    switch (juce::jlimit (0, MegaDelayProcessor::kNumPedalRigs - 1, rigIndex))
+    {
+        case 0:
+            r.name = "Dual MN3005 BBD";
+            r.subtitle = "Walrus Meraki-inspired dual analog stereo BBD";
+            r.defaultRouteMode = 1; // PingPong
+            r.numTaps = 2;
+            r.defaultTimeMs = 390.0f;
+            r.defaultFeedback = 0.46f;
+            r.defaultMix = 0.44f;
+            r.macros[0] = { "Swirl", "%", 0.48f, {
+                { "clockModDepth", 0.0f, 0.72f, 1.2f, false },
+                { "clockModRate",  0.30f, 2.80f, 1.4f, false }
+            } };
+            r.macros[1] = { "Phase", "deg", 120.0f / 180.0f, {
+                { "clockModStereoPhase", 0.0f, 180.0f, 1.0f, false }
+            } };
+            r.macros[2] = { "Tone", "%", 0.45f, {
+                { "tap*hiCut", 1100.0f, 8800.0f, 1.8f, false },
+                { "tiltEqDb", -5.5f, 3.0f, 1.0f, false }
+            } };
+            r.macros[3] = { "Drive", "%", 0.35f, {
+                { "preampDrive", 0.0f, 0.82f, 1.0f, false },
+                { "driveNoise",  0.0f, 0.22f, 1.3f, false }
+            } };
+            break;
+
+        case 1:
+            r.name = "Cross-BBD Chaos";
+            r.subtitle = "Flower Dahlia-inspired dual cross-mod BBD";
+            r.defaultRouteMode = 1; // PingPong / CrissX
+            r.numTaps = 4;
+            r.defaultTimeMs = 360.0f;
+            r.defaultFeedback = 0.56f;
+            r.defaultMix = 0.46f;
+            r.macros[0] = { "Cross", "%", 0.55f, {
+                { "crossFeedback", 0.0f, 0.96f, 1.0f, false },
+                { "recPanAmt",     0.0f, 0.75f, 1.0f, false }
+            } };
+            r.macros[1] = { "Mod", "%", 0.48f, {
+                { "clockModDepth", 0.0f, 0.80f, 1.1f, false },
+                { "clockModRate",  0.35f, 5.20f, 1.6f, false }
+            } };
+            r.macros[2] = { "Chaos", "%", 0.36f, {
+                { "clockModShape", 0.0f, 1.0f, 1.0f, false },
+                { "selfFmAmt",     0.0f, 0.55f, 1.5f, false }
+            } };
+            r.macros[3] = { "Tone", "%", 0.46f, {
+                { "tap*hiCut", 1200.0f, 9600.0f, 1.8f, false },
+                { "tiltEqDb", -6.0f, 3.5f, 1.0f, false }
+            } };
+            break;
+
+        case 2:
+            r.name = "Dual Series Halo";
+            r.subtitle = "Keeley Halo-inspired dual series Memory Man";
+            r.defaultRouteMode = 2; // Ser (2xN)
+            r.numTaps = 4;
+            r.defaultTimeMs = 440.0f;
+            r.defaultFeedback = 0.54f;
+            r.defaultMix = 0.45f;
+            r.macros[0] = { "Halo", "%", 0.50f, {
+                { "echoDensity", 0.0f, 0.78f, 1.0f, false },
+                { "slurmAmt",    0.0f, 0.88f, 1.0f, false },
+                { "diffSize",    0.45f, 1.50f, 1.0f, false }
+            } };
+            r.macros[1] = { "Mod", "%", 0.44f, {
+                { "clockModDepth", 0.0f, 0.65f, 1.1f, false },
+                { "clockModRate",  0.25f, 2.40f, 1.3f, false }
+            } };
+            r.macros[2] = { "Tone", "%", 0.48f, {
+                { "tap*hiCut", 1400.0f, 10500.0f, 1.8f, false },
+                { "tiltEqDb", -6.5f, 2.5f, 1.0f, false }
+            } };
+            r.macros[3] = { "Drive", "%", 0.32f, {
+                { "preampDrive", 0.0f, 0.78f, 1.0f, false },
+                { "tapeAge",     0.0f, 0.45f, 1.2f, false }
+            } };
+            break;
+
+        case 3:
+            r.name = "Dark Oil Can";
+            r.subtitle = "OBNE Black Fountain-inspired oil-can echo";
+            r.defaultRouteMode = 0; // Par
+            r.numTaps = 3;
+            r.defaultTimeMs = 410.0f;
+            r.defaultFeedback = 0.52f;
+            r.defaultMix = 0.48f;
+            r.macros[0] = { "Fluid", "%", 0.56f, {
+                { "clockModDepth", 0.0f, 0.88f, 1.0f, false },
+                { "clockModShape", 0.10f, 0.95f, 1.0f, false },
+                { "clockModRate",  0.45f, 3.60f, 1.4f, false }
+            } };
+            r.macros[1] = { "Wah", "%", 0.42f, {
+                { "sweepDepth",  0.0f, 0.78f, 1.0f, false },
+                { "sweepRateHz", 0.40f, 3.80f, 1.4f, false },
+                { "tap*res",     0.0f, 0.52f, 1.2f, false }
+            } };
+            r.macros[2] = { "Grit", "%", 0.38f, {
+                { "preampDrive", 0.0f, 0.85f, 1.0f, false },
+                { "tapeAge",     0.0f, 0.82f, 1.0f, false },
+                { "burnTape",    0.0f, 0.30f, 1.5f, false }
+            } };
+            r.macros[3] = { "Tone", "%", 0.38f, {
+                { "tap*hiCut", 850.0f, 5800.0f, 1.8f, false },
+                { "tiltEqDb", -8.0f, 1.5f, 1.0f, false }
+            } };
+            break;
+
+        case 4:
+        default:
+            r.name = "Multi-Tap Hazarai";
+            r.subtitle = "EHX Hazarai-inspired multi-tap & reverse";
+            r.defaultRouteMode = 0; // Par (Dim-W)
+            r.numTaps = 6;
+            r.defaultTimeMs = 520.0f;
+            r.defaultFeedback = 0.48f;
+            r.defaultMix = 0.46f;
+            r.macros[0] = { "Decay", "%", 0.32f, {
+                { "taper", -0.95f, 0.95f, 1.0f, false }
+            } };
+            r.macros[1] = { "Mod", "%", 0.42f, {
+                { "tap*detune",    0.0f, 36.0f, 1.0f, true },
+                { "clockModDepth", 0.0f, 0.55f, 1.1f, false }
+            } };
+            r.macros[2] = { "Reverse", "%", 0.50f, {
+                { "tap*revGrad", 0.0f, 1.0f, 1.0f, false },
+                { "tap*attack",  0.0f, 0.55f, 1.2f, false }
+            } };
+            r.macros[3] = { "Filter", "%", 0.62f, {
+                { "tap*hiCut", 1100.0f, 18500.0f, 2.2f, false },
+                { "tiltEqDb", -7.0f, 5.0f, 1.0f, false }
+            } };
+            break;
+    }
+    return r;
+}
+
+void writeRigProfileXml (juce::XmlElement& parent, const RigDefinition& def)
+{
+    auto* rp = parent.createNewChildElement ("RigProfile");
+    rp->setAttribute ("name", def.name);
+    rp->setAttribute ("subtitle", def.subtitle);
+    rp->setAttribute ("defaultRouteMode", def.defaultRouteMode);
+    rp->setAttribute ("numTaps", def.numTaps);
+    rp->setAttribute ("defaultTimeMs", static_cast<double> (def.defaultTimeMs));
+    rp->setAttribute ("defaultFeedback", static_cast<double> (def.defaultFeedback));
+    rp->setAttribute ("defaultMix", static_cast<double> (def.defaultMix));
+    for (int m = 0; m < MegaDelayProcessor::kNumRigMacros; ++m)
+    {
+        const auto& mac = def.macros[static_cast<size_t> (m)];
+        auto* mElem = rp->createNewChildElement ("Macro");
+        mElem->setAttribute ("index", m);
+        mElem->setAttribute ("name", mac.name);
+        mElem->setAttribute ("unit", mac.unit);
+        mElem->setAttribute ("default", static_cast<double> (mac.defaultNorm));
+        for (const auto& t : mac.targets)
+        {
+            auto* tElem = mElem->createNewChildElement ("Target");
+            tElem->setAttribute ("param", t.paramId);
+            tElem->setAttribute ("min", static_cast<double> (t.minVal));
+            tElem->setAttribute ("max", static_cast<double> (t.maxVal));
+            tElem->setAttribute ("curve", static_cast<double> (t.curveExp));
+            if (t.alternateSign)
+                tElem->setAttribute ("altSign", 1);
+        }
+    }
+}
+
+bool readRigProfileXml (const juce::XmlElement& rp, RigDefinition& outDef)
+{
+    const auto nm = rp.getStringAttribute ("name").trim();
+    if (nm.isEmpty())
+        return false;
+    outDef = {};
+    outDef.name = nm.substring (0, 48);
+    outDef.subtitle = rp.getStringAttribute ("subtitle").trim().substring (0, 96);
+    outDef.defaultRouteMode = juce::jlimit (0, 2, rp.getIntAttribute ("defaultRouteMode", 0));
+    outDef.numTaps = juce::jlimit (kMinTaps, kMaxTaps, rp.getIntAttribute ("numTaps", kDefaultTaps));
+    outDef.defaultTimeMs = juce::jlimit (1.0f, static_cast<float> (kMaxDelaySec * 1000.0),
+                                         static_cast<float> (rp.getDoubleAttribute ("defaultTimeMs", 380.0)));
+    outDef.defaultFeedback = juce::jlimit (0.0f, 1.0f, static_cast<float> (rp.getDoubleAttribute ("defaultFeedback", 0.45)));
+    outDef.defaultMix = juce::jlimit (0.0f, 1.0f, static_cast<float> (rp.getDoubleAttribute ("defaultMix", 0.44)));
+    for (int m = 0; m < MegaDelayProcessor::kNumRigMacros; ++m)
+    {
+        outDef.macros[static_cast<size_t> (m)].name = "Macro " + juce::String (m + 1);
+        outDef.macros[static_cast<size_t> (m)].unit = "%";
+        outDef.macros[static_cast<size_t> (m)].defaultNorm = 0.5f;
+    }
+    for (auto* mElem : rp.getChildWithTagNameIterator ("Macro"))
+    {
+        const int idx = mElem->getIntAttribute ("index", -1);
+        if (idx < 0 || idx >= MegaDelayProcessor::kNumRigMacros)
+            continue;
+        auto& mac = outDef.macros[static_cast<size_t> (idx)];
+        mac.name = mElem->getStringAttribute ("name", mac.name).trim().substring (0, 18);
+        mac.unit = mElem->getStringAttribute ("unit", "%").trim().substring (0, 8);
+        mac.defaultNorm = juce::jlimit (0.0f, 1.0f, static_cast<float> (mElem->getDoubleAttribute ("default", 0.5)));
+        mac.targets.clear();
+        for (auto* tElem : mElem->getChildWithTagNameIterator ("Target"))
+        {
+            RigMacroTarget t;
+            t.paramId = tElem->getStringAttribute ("param").trim();
+            if (t.paramId.isEmpty())
+                continue;
+            t.minVal = static_cast<float> (tElem->getDoubleAttribute ("min", 0.0));
+            t.maxVal = static_cast<float> (tElem->getDoubleAttribute ("max", 1.0));
+            t.curveExp = juce::jlimit (0.1f, 8.0f, static_cast<float> (tElem->getDoubleAttribute ("curve", 1.0)));
+            t.alternateSign = tElem->getIntAttribute ("altSign", 0) != 0;
+            mac.targets.push_back (std::move (t));
+        }
+    }
+    return true;
+}
 } // namespace
 
 int MegaDelayProcessor::getNumPrograms()
@@ -1074,6 +1313,14 @@ void MegaDelayProcessor::setCurrentProgram (int index)
 {
     const int idx = juce::jlimit (0, kNumFactoryPresets - 1, index);
     currentProgramIndex.store (idx, std::memory_order_release);
+    clearActiveRig();
+
+    const bool lockCore = isPresetLockCoreEnabled();
+    const float savedTimeMs = rawGlobal.timeMs != nullptr ? rawGlobal.timeMs->load (std::memory_order_relaxed) : 500.0f;
+    const bool savedSync    = rawGlobal.tempoSync != nullptr && rawGlobal.tempoSync->load (std::memory_order_relaxed) > 0.5f;
+    const float savedMix    = rawGlobal.mix != nullptr ? rawGlobal.mix->load (std::memory_order_relaxed) : 0.5f;
+    const bool savedKillDry = rawGlobal.killDry != nullptr && rawGlobal.killDry->load (std::memory_order_relaxed) > 0.5f;
+    const int savedTaps     = getActiveTapCount();
 
     {
         const juce::ScopedLock sl (userPresetLock);
@@ -1281,6 +1528,403 @@ void MegaDelayProcessor::setCurrentProgram (int index)
             setPresetFloat (apvts, "tap3pan",  0.60f);
             break;
     }
+
+    if (lockCore)
+    {
+        setPresetBool  (apvts, "presetLockCore", true);
+        setPresetFloat (apvts, "timeMs", savedTimeMs);
+        setPresetBool  (apvts, "tempoSync", savedSync);
+        setPresetFloat (apvts, "mix", savedMix);
+        setPresetBool  (apvts, "killDry", savedKillDry);
+        setPresetInt   (apvts, "numTaps", savedTaps);
+    }
+
+    updateHostDisplay (ChangeDetails().withProgramChanged (true));
+}
+
+juce::String MegaDelayProcessor::getPedalRigName (int rigIndex) const
+{
+    if (rigIndex < 0 || rigIndex >= kNumPedalRigs)
+        return {};
+    return makeBuiltInRigDef (rigIndex).name;
+}
+
+juce::String MegaDelayProcessor::getPedalRigSubtitle (int rigIndex) const
+{
+    if (rigIndex < 0 || rigIndex >= kNumPedalRigs)
+        return {};
+    return makeBuiltInRigDef (rigIndex).subtitle;
+}
+
+RigDefinition MegaDelayProcessor::getPedalRigDefinition (int rigIndex) const
+{
+    return makeBuiltInRigDef (rigIndex);
+}
+
+RigDefinition MegaDelayProcessor::getActiveRigDefinition() const
+{
+    const juce::ScopedLock sl (rigLock);
+    if (hasCustomRigProfile)
+        return activeRigProfile;
+    const int idx = activeRigIndex.load (std::memory_order_acquire);
+    if (idx >= 0 && idx < kNumPedalRigs)
+        return makeBuiltInRigDef (idx);
+    return makeBuiltInRigDef (0);
+}
+
+bool MegaDelayProcessor::hasActiveRig() const
+{
+    if (activeRigIndex.load (std::memory_order_acquire) >= 0)
+        return true;
+    const juce::ScopedLock sl (rigLock);
+    return hasCustomRigProfile;
+}
+
+void MegaDelayProcessor::clearActiveRig()
+{
+    activeRigIndex.store (-1, std::memory_order_release);
+    const juce::ScopedLock sl (rigLock);
+    hasCustomRigProfile = false;
+    activeRigProfile = {};
+}
+
+void MegaDelayProcessor::setCustomRigProfile (const RigDefinition& profile)
+{
+    const juce::ScopedLock sl (rigLock);
+    activeRigProfile = profile;
+    hasCustomRigProfile = true;
+    for (int m = 0; m < kNumRigMacros; ++m)
+        if (auto* p = rawGlobal.rigMacros[static_cast<size_t> (m)])
+            lastAppliedRigMacros[static_cast<size_t> (m)] = p->load (std::memory_order_relaxed);
+}
+
+bool MegaDelayProcessor::isPresetLockCoreEnabled() const noexcept
+{
+    return rawGlobal.presetLockCore != nullptr && rawGlobal.presetLockCore->load (std::memory_order_relaxed) > 0.5f;
+}
+
+void MegaDelayProcessor::setPresetLockCore (bool locked)
+{
+    setPresetBool (apvts, "presetLockCore", locked);
+}
+
+int MegaDelayProcessor::getRigQuickRoutingMode() const noexcept
+{
+    const int active = getActiveTapCount();
+    bool anySerial = false;
+    for (int t = 1; t < active; ++t)
+        if (getTapSerialBlend (t) >= 0.5f)
+            anySerial = true;
+    if (anySerial)
+        return 2; // Ser
+
+    const int sMode = rawGlobal.stereoMode != nullptr ? juce::roundToInt (rawGlobal.stereoMode->load (std::memory_order_relaxed)) : 0;
+    if (sMode == 1 || sMode == 2)
+        return 1; // PingPong / CrissX
+    return 0; // Par
+}
+
+void MegaDelayProcessor::setRigQuickRoutingMode (int mode)
+{
+    const int clamped = juce::jlimit (0, 2, mode);
+    const int active = getActiveTapCount();
+    if (clamped == 0)
+    {
+        setAllTapsSerialBlend (0.0f);
+        const int curStereo = rawGlobal.stereoMode != nullptr ? juce::roundToInt (rawGlobal.stereoMode->load (std::memory_order_relaxed)) : 0;
+        if (curStereo == 1 || curStereo == 2)
+            setPresetInt (apvts, "stereoMode", 0); // Normal parallel
+    }
+    else if (clamped == 1)
+    {
+        setAllTapsSerialBlend (0.0f);
+        const int rigIdx = activeRigIndex.load (std::memory_order_acquire);
+        setPresetInt (apvts, "stereoMode", (rigIdx == 1) ? 2 : 1); // CrissX for Cross-BBD Chaos, PingPong otherwise
+    }
+    else
+    {
+        if (active >= 4)
+            applyRoutingPattern (1); // 2xN dual-series pairs
+        else
+            setAllTapsSerialBlend (1.0f);
+        const int curStereo = rawGlobal.stereoMode != nullptr ? juce::roundToInt (rawGlobal.stereoMode->load (std::memory_order_relaxed)) : 0;
+        if (curStereo == 1 || curStereo == 2)
+            setPresetInt (apvts, "stereoMode", 0);
+    }
+}
+
+void MegaDelayProcessor::applySingleRigMacro (int macroIndex, float normVal)
+{
+    if (macroIndex < 0 || macroIndex >= kNumRigMacros)
+        return;
+
+    RigMacroDef macroCopy;
+    {
+        const juce::ScopedLock sl (rigLock);
+        if (hasCustomRigProfile)
+        {
+            macroCopy = activeRigProfile.macros[static_cast<size_t> (macroIndex)];
+        }
+        else
+        {
+            const int idx = activeRigIndex.load (std::memory_order_acquire);
+            if (idx < 0 || idx >= kNumPedalRigs)
+                return;
+            macroCopy = makeBuiltInRigDef (idx).macros[static_cast<size_t> (macroIndex)];
+        }
+    }
+
+    const float u = juce::jlimit (0.0f, 1.0f, normVal);
+    const int activeTaps = getActiveTapCount();
+
+    for (const auto& tgt : macroCopy.targets)
+    {
+        const float expVal = juce::jlimit (0.1f, 8.0f, tgt.curveExp);
+        const float shaped = (u <= 0.0f) ? 0.0f : ((u >= 1.0f) ? 1.0f : std::pow (u, expVal));
+        const float plain = tgt.minVal + (tgt.maxVal - tgt.minVal) * shaped;
+
+        if (tgt.paramId.startsWith ("tap*"))
+        {
+            const auto suffix = tgt.paramId.substring (4);
+            if (suffix == "revGrad")
+            {
+                const int revCount = juce::roundToInt (juce::jlimit (0.0f, 1.0f, plain) * static_cast<float> (activeTaps));
+                for (int t = 0; t < activeTaps; ++t)
+                    setPresetBool (apvts, tapParamId (t, "reverse"), t >= (activeTaps - revCount));
+            }
+            else
+            {
+                for (int t = 0; t < activeTaps; ++t)
+                {
+                    const float sign = (tgt.alternateSign && (t % 2 == 1)) ? -1.0f : 1.0f;
+                    setPresetFloat (apvts, tapParamId (t, suffix.toRawUTF8()), plain * sign);
+                }
+            }
+        }
+        else
+        {
+            setPresetFloat (apvts, tgt.paramId, plain);
+        }
+    }
+}
+
+void MegaDelayProcessor::applyRigMacros()
+{
+    for (int m = 0; m < kNumRigMacros; ++m)
+    {
+        const float val = rawGlobal.rigMacros[static_cast<size_t> (m)] != nullptr
+                              ? rawGlobal.rigMacros[static_cast<size_t> (m)]->load (std::memory_order_relaxed)
+                              : 0.5f;
+        applySingleRigMacro (m, val);
+        lastAppliedRigMacros[static_cast<size_t> (m)] = val;
+    }
+}
+
+void MegaDelayProcessor::pollRigMacroAutomation()
+{
+    if (suppressRigMacroPoll || ! hasActiveRig())
+        return;
+
+    for (int m = 0; m < kNumRigMacros; ++m)
+    {
+        auto* raw = rawGlobal.rigMacros[static_cast<size_t> (m)];
+        if (raw == nullptr)
+            continue;
+        const float cur = raw->load (std::memory_order_relaxed);
+        if (std::abs (cur - lastAppliedRigMacros[static_cast<size_t> (m)]) > 0.0005f)
+        {
+            lastAppliedRigMacros[static_cast<size_t> (m)] = cur;
+            applySingleRigMacro (m, cur);
+        }
+    }
+}
+
+void MegaDelayProcessor::loadPedalRig (int rigIndex)
+{
+    const int idx = juce::jlimit (0, kNumPedalRigs - 1, rigIndex);
+    const auto def = makeBuiltInRigDef (idx);
+
+    const bool lockCore = isPresetLockCoreEnabled();
+    const float savedTimeMs = rawGlobal.timeMs != nullptr ? rawGlobal.timeMs->load (std::memory_order_relaxed) : def.defaultTimeMs;
+    const bool savedSync    = rawGlobal.tempoSync != nullptr && rawGlobal.tempoSync->load (std::memory_order_relaxed) > 0.5f;
+    const float savedMix    = rawGlobal.mix != nullptr ? rawGlobal.mix->load (std::memory_order_relaxed) : def.defaultMix;
+    const bool savedKillDry = rawGlobal.killDry != nullptr && rawGlobal.killDry->load (std::memory_order_relaxed) > 0.5f;
+    const int savedTaps     = getActiveTapCount();
+
+    suppressRigMacroPoll = true;
+
+    {
+        const juce::ScopedLock sl (userPresetLock);
+        activeUserPresetFile = juce::File();
+        activeUserPresetName.clear();
+    }
+
+    for (auto& idxAtom : tapMacroParamIndices)
+        idxAtom.store (-1, std::memory_order_release);
+
+    {
+        const juce::ScopedLock sl (morphLock);
+        morphSnapshots[0] = {};
+        morphSnapshots[1] = {};
+        for (auto& ms : metaSnapshots)
+            ms = {};
+        lastAppliedAbMorph = 0.0f;
+        lastAppliedMetaScan = 0.0f;
+    }
+
+    // Reset all APVTS parameters cleanly while preserving user-loaded hosted VST3/AU plugins
+    for (auto* param : getParameters())
+    {
+        if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (param))
+            ranged->setValueNotifyingHost (ranged->getDefaultValue());
+    }
+
+    setPresetInt   (apvts, "numTaps", def.numTaps);
+    setPresetFloat (apvts, "timeMs", def.defaultTimeMs);
+    setPresetFloat (apvts, "feedback", def.defaultFeedback);
+    setPresetFloat (apvts, "mix", def.defaultMix);
+
+    switch (idx)
+    {
+        case 0: // Dual MN3005 BBD (Walrus Meraki-inspired true stereo 8xMN3005 analog BBD)
+            setPresetBool  (apvts, "fbAllTaps", false);
+            setPresetBool  (apvts, "fbComp", true);
+            setPresetInt   (apvts, "preampModel", 2); // DMM
+            setPresetInt   (apvts, "dacModel", 2);    // BBD
+            setPresetBool  (apvts, "companderOn", true);
+            setPresetInt   (apvts, "stereoMode", 1);  // PingPong
+            setPresetFloat (apvts, "stereoWidth", 1.35f);
+            setPresetFloat (apvts, "stereoRatio", 0.985f);
+            setPresetFloat (apvts, "stereoSpreadMs", 9.0f);
+            setPresetInt   (apvts, "clockModWave", 1); // Morph
+            setPresetFloat (apvts, "clockModShape", 0.20f);
+            setPresetInt   (apvts, "tap0subdiv", 7); // 1/8.
+            setPresetInt   (apvts, "tap1subdiv", 8); // 1/4
+            setPresetFloat (apvts, "tap0pan", -0.78f);
+            setPresetFloat (apvts, "tap1pan",  0.78f);
+            for (int t = 0; t < kMaxTaps; ++t)
+                setPresetFloat (apvts, tapParamId (t, "loCut"), 95.0f);
+            break;
+
+        case 1: // Cross-BBD Chaos (Flower Dahlia-inspired dual analog cross-mod BBD)
+            setPresetBool  (apvts, "fbAllTaps", true);
+            setPresetBool  (apvts, "fbComp", true);
+            setPresetInt   (apvts, "preampModel", 2); // DMM
+            setPresetFloat (apvts, "preampDrive", 0.34f);
+            setPresetInt   (apvts, "dacModel", 2);    // BBD
+            setPresetBool  (apvts, "companderOn", true);
+            setPresetInt   (apvts, "stereoMode", 2);  // CrissX
+            setPresetFloat (apvts, "stereoWidth", 1.45f);
+            setPresetInt   (apvts, "clockModWave", 4); // CrossLFO
+            setPresetFloat (apvts, "clockModStereoPhase", 180.0f);
+            setPresetInt   (apvts, "tap0subdiv", 5);  // 1/8
+            setPresetInt   (apvts, "tap1subdiv", 7);  // 1/8.
+            setPresetInt   (apvts, "tap2subdiv", 8);  // 1/4
+            setPresetInt   (apvts, "tap3subdiv", 10); // 1/4.
+            setPresetFloat (apvts, "tap0pan", -0.82f);
+            setPresetFloat (apvts, "tap1pan",  0.82f);
+            setPresetFloat (apvts, "tap2pan", -0.52f);
+            setPresetFloat (apvts, "tap3pan",  0.52f);
+            for (int t = 0; t < kMaxTaps; ++t)
+                setPresetFloat (apvts, tapParamId (t, "loCut"), 105.0f);
+            break;
+
+        case 2: // Dual Series Halo (Keeley Halo-inspired dual Memory Men in series)
+            setPresetBool  (apvts, "fbAllTaps", true);
+            setPresetBool  (apvts, "fbComp", true);
+            setPresetInt   (apvts, "preampModel", 2); // DMM
+            setPresetInt   (apvts, "dacModel", 2);    // BBD
+            setPresetInt   (apvts, "eraMode", 1);     // Past
+            setPresetBool  (apvts, "companderOn", true);
+            setPresetInt   (apvts, "stereoMode", 0);  // Normal
+            setPresetFloat (apvts, "stereoWidth", 1.38f);
+            setPresetFloat (apvts, "stereoSpreadMs", 8.5f);
+            setPresetInt   (apvts, "clockModWave", 1); // Morph
+            setPresetFloat (apvts, "clockModShape", 0.10f);
+            setPresetFloat (apvts, "clockModStereoPhase", 90.0f);
+            setPresetInt   (apvts, "tap0subdiv", 7);  // 1/8.
+            setPresetInt   (apvts, "tap1subdiv", 8);  // 1/4 (serial off tap 0)
+            setPresetInt   (apvts, "tap2subdiv", 7);  // 1/8.
+            setPresetInt   (apvts, "tap3subdiv", 8);  // 1/4 (serial off tap 2)
+            setPresetFloat (apvts, "tap0pan", -0.60f);
+            setPresetFloat (apvts, "tap1pan",  0.60f);
+            setPresetFloat (apvts, "tap2pan",  0.34f);
+            setPresetFloat (apvts, "tap3pan", -0.34f);
+            for (int t = 0; t < kMaxTaps; ++t)
+            {
+                setPresetFloat (apvts, tapParamId (t, "loCut"), 120.0f);
+                setPresetFloat (apvts, tapParamId (t, "serial"), (t % 2 == 1) ? 1.0f : 0.0f);
+            }
+            break;
+
+        case 3: // Dark Oil Can (OBNE Black Fountain-inspired dark pulsing oil-can delay)
+            setPresetBool  (apvts, "fbAllTaps", true);
+            setPresetBool  (apvts, "fbComp", true);
+            setPresetInt   (apvts, "preampModel", 3); // Tube
+            setPresetInt   (apvts, "dacModel", 9);    // OilCan
+            setPresetInt   (apvts, "eraMode", 1);     // Past
+            setPresetInt   (apvts, "stereoMode", 0);
+            setPresetFloat (apvts, "stereoWidth", 1.12f);
+            setPresetInt   (apvts, "clockModWave", 5); // OilCan flywheel + tremolo
+            setPresetFloat (apvts, "clockModStereoPhase", 45.0f);
+            setPresetInt   (apvts, "tap0subdiv", 5);  // 1/8
+            setPresetInt   (apvts, "tap1subdiv", 8);  // 1/4
+            setPresetInt   (apvts, "tap2subdiv", 10); // 1/4.
+            setPresetFloat (apvts, "tap0pan", -0.26f);
+            setPresetFloat (apvts, "tap1pan",  0.26f);
+            setPresetFloat (apvts, "tap2pan",  0.0f);
+            for (int t = 0; t < kMaxTaps; ++t)
+                setPresetFloat (apvts, tapParamId (t, "loCut"), 140.0f);
+            break;
+
+        case 4: // Multi-Tap Hazarai (EHX Stereo Memory Man w/ Hazarai-inspired)
+        default:
+            setPresetInt   (apvts, "spacingMode", 1); // Golden
+            setPresetBool  (apvts, "fbAllTaps", true);
+            setPresetBool  (apvts, "fbComp", true);
+            setPresetInt   (apvts, "preampModel", 0); // Clean
+            setPresetFloat (apvts, "preampDrive", 0.08f);
+            setPresetInt   (apvts, "dacModel", 6);    // 18-Bit
+            setPresetInt   (apvts, "stereoMode", 5);  // Dim-W
+            setPresetFloat (apvts, "stereoWidth", 1.48f);
+            setPresetInt   (apvts, "clockModWave", 1); // Morph
+            setPresetFloat (apvts, "clockModRate", 0.65f);
+            setPresetFloat (apvts, "clockModStereoPhase", 135.0f);
+            for (int t = 0; t < kMaxTaps; ++t)
+            {
+                const float spread = juce::jmax (0.24f, 0.84f - 0.10f * static_cast<float> (t / 2));
+                setPresetFloat (apvts, tapParamId (t, "pan"), (t % 2 == 0) ? -spread : spread);
+                setPresetFloat (apvts, tapParamId (t, "loCut"), 85.0f);
+            }
+            break;
+    }
+
+    if (lockCore)
+    {
+        setPresetBool  (apvts, "presetLockCore", true);
+        setPresetFloat (apvts, "timeMs", savedTimeMs);
+        setPresetBool  (apvts, "tempoSync", savedSync);
+        setPresetFloat (apvts, "mix", savedMix);
+        setPresetBool  (apvts, "killDry", savedKillDry);
+        setPresetInt   (apvts, "numTaps", savedTaps);
+    }
+
+    activeRigIndex.store (idx, std::memory_order_release);
+    {
+        const juce::ScopedLock sl (rigLock);
+        hasCustomRigProfile = false;
+        activeRigProfile = def;
+    }
+
+    for (int m = 0; m < kNumRigMacros; ++m)
+    {
+        const float defNorm = def.macros[static_cast<size_t> (m)].defaultNorm;
+        setPresetFloat (apvts, "rigMacro" + juce::String (m), defNorm);
+        lastAppliedRigMacros[static_cast<size_t> (m)] = defNorm;
+    }
+
+    applyRigMacros();
+    suppressRigMacroPoll = false;
 
     updateHostDisplay (ChangeDetails().withProgramChanged (true));
 }
@@ -1586,8 +2230,9 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
     clockModCfg.randRatio  = rawGlobal.clockModRand != nullptr ? rawGlobal.clockModRand->load (std::memory_order_relaxed) : 0.0f;
     clockModCfg.glideMs    = rawGlobal.clockModGlide != nullptr ? rawGlobal.clockModGlide->load (std::memory_order_relaxed) : 40.0f;
     clockModCfg.overModIdx = rawGlobal.overModScale != nullptr ? juce::roundToInt (rawGlobal.overModScale->load (std::memory_order_relaxed)) : 0;
-    clockModCfg.vcoFactor  = rawGlobal.vcoFactor != nullptr ? rawGlobal.vcoFactor->load (std::memory_order_relaxed) : 1.0f;
-    clockModCfg.selfFmAmt  = rawGlobal.selfFmAmt != nullptr ? rawGlobal.selfFmAmt->load (std::memory_order_relaxed) : 0.0f;
+    clockModCfg.vcoFactor      = rawGlobal.vcoFactor != nullptr ? rawGlobal.vcoFactor->load (std::memory_order_relaxed) : 1.0f;
+    clockModCfg.selfFmAmt      = rawGlobal.selfFmAmt != nullptr ? rawGlobal.selfFmAmt->load (std::memory_order_relaxed) : 0.0f;
+    clockModCfg.stereoPhaseDeg = rawGlobal.clockModStereoPhase != nullptr ? rawGlobal.clockModStereoPhase->load (std::memory_order_relaxed) : 0.0f;
 
     Layer1Clock::DegradeConfig degradeCfg;
     degradeCfg.envWarpAmt     = rawGlobal.envWarpAmt != nullptr ? rawGlobal.envWarpAmt->load (std::memory_order_relaxed) : 0.0f;
@@ -3225,6 +3870,16 @@ std::unique_ptr<juce::XmlElement> MegaDelayProcessor::createStateXml (const juce
     auto* metaElem = root->createNewChildElement ("EngineMeta");
     metaElem->setAttribute ("stackVertical", stackVerticalPref.load (std::memory_order_acquire) ? 1 : 0);
     metaElem->setAttribute ("programIndex", currentProgramIndex.load (std::memory_order_acquire));
+    const int savedRigIdx = activeRigIndex.load (std::memory_order_acquire);
+    metaElem->setAttribute ("activeRigIndex", savedRigIdx);
+
+    {
+        const juce::ScopedLock sl (rigLock);
+        if (hasCustomRigProfile)
+            writeRigProfileXml (*root, activeRigProfile);
+        else if (savedRigIdx >= 0 && savedRigIdx < kNumPedalRigs)
+            writeRigProfileXml (*root, makeBuiltInRigDef (savedRigIdx));
+    }
 
     {
         const juce::ScopedLock sl (tapNamesLock);
@@ -3419,12 +4074,45 @@ bool MegaDelayProcessor::loadStateFromXml (const juce::XmlElement& root)
         apvts.replaceState (juce::ValueTree::fromXml (paramsCopy));
     }
 
+    suppressRigMacroPoll = true;
+    int restoredRigIdx = -1;
     if (const auto* metaElem = root.getChildByName ("EngineMeta"))
     {
         stackVerticalPref.store (metaElem->getIntAttribute ("stackVertical", 1) != 0, std::memory_order_release);
         currentProgramIndex.store (juce::jlimit (0, kNumFactoryPresets - 1, metaElem->getIntAttribute ("programIndex", 0)),
                                    std::memory_order_release);
+        restoredRigIdx = metaElem->getIntAttribute ("activeRigIndex", -1);
+        if (restoredRigIdx < -1 || restoredRigIdx >= kNumPedalRigs)
+            restoredRigIdx = -1;
     }
+
+    activeRigIndex.store (restoredRigIdx, std::memory_order_release);
+    {
+        const juce::ScopedLock sl (rigLock);
+        hasCustomRigProfile = false;
+        activeRigProfile = {};
+        if (const auto* rpElem = root.getChildByName ("RigProfile"))
+        {
+            RigDefinition parsed;
+            if (readRigProfileXml (*rpElem, parsed))
+            {
+                activeRigProfile = std::move (parsed);
+                hasCustomRigProfile = (restoredRigIdx < 0)
+                                   || (activeRigProfile.name != makeBuiltInRigDef (restoredRigIdx).name);
+            }
+        }
+        else if (restoredRigIdx >= 0 && restoredRigIdx < kNumPedalRigs)
+        {
+            activeRigProfile = makeBuiltInRigDef (restoredRigIdx);
+        }
+    }
+    for (int m = 0; m < kNumRigMacros; ++m)
+    {
+        lastAppliedRigMacros[static_cast<size_t> (m)] = rawGlobal.rigMacros[static_cast<size_t> (m)] != nullptr
+                                                            ? rawGlobal.rigMacros[static_cast<size_t> (m)]->load (std::memory_order_relaxed)
+                                                            : 0.5f;
+    }
+    suppressRigMacroPoll = false;
 
     {
         const juce::ScopedLock sl (userPresetLock);
@@ -3760,6 +4448,15 @@ juce::String MegaDelayProcessor::getActivePresetDisplayName() const
         if (activeUserPresetName.isNotEmpty())
             return activeUserPresetName;
     }
+    const int rigIdx = activeRigIndex.load (std::memory_order_acquire);
+    {
+        const juce::ScopedLock sl (rigLock);
+        if (hasCustomRigProfile && activeRigProfile.name.isNotEmpty())
+            return activeRigProfile.name;
+    }
+    if (rigIdx >= 0 && rigIdx < kNumPedalRigs)
+        return makeBuiltInRigDef (rigIdx).name;
+
     const int idx = juce::jlimit (0, kNumFactoryPresets - 1, currentProgramIndex.load (std::memory_order_acquire));
     return kFactoryPresetNames[idx];
 }

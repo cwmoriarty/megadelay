@@ -120,6 +120,7 @@ void Layer1Clock::prepare (double sr, int maxBlock)
     fbBuffer.setSize (2, totalSize, false, true, false);
     freezeLoopBuf.setSize (2, totalSize, false, true, false);
     modLagPerSample.assign (static_cast<size_t> (safeMaxBlock) + 16u, 0.0f);
+    modLagPerSampleR.assign (static_cast<size_t> (safeMaxBlock) + 16u, 0.0f);
     lastFeedbackMono.assign (static_cast<size_t> (safeMaxBlock) + 16u, 0.0f);
     clear();
 }
@@ -172,8 +173,11 @@ void Layer1Clock::clear()
     extLfoPhaseB = 0.23;
     lorenzX = 0.1; lorenzY = 0.0; lorenzZ = 20.0;
     randWalkState = 0.0f;
+    randWalkStateR = 0.0f;
     randHoldTarget = 0.0f;
+    randHoldTargetR = 0.0f;
     modGlideState = 0.0f;
+    modGlideStateR = 0.0f;
     std::fill (lastFeedbackMono.begin(), lastFeedbackMono.end(), 0.0f);
     envWarpDet = 0.0f;
     envWarpLag = 0.0f;
@@ -522,6 +526,12 @@ void Layer1Clock::beginBlock (const float* dryL,
     const float extGlideCoeff = static_cast<float> (1.0 - std::exp (-1.0 / (extGlideSec * sampleRate)));
     const float overModMult = kOverModMults[static_cast<size_t> (juce::jlimit (0, 4, clockMod.overModIdx))];
     const float safeSelfFm = juce::jlimit (0.0f, 1.0f, clockMod.selfFmAmt);
+    const double stereoPhaseRad = juce::jlimit (0.0, juce::MathConstants<double>::pi,
+                                                static_cast<double> (clockMod.stereoPhaseDeg) * (juce::MathConstants<double>::pi / 180.0));
+    const double stereoPhaseCycles = stereoPhaseRad / twoPi;
+    const bool hasStereoModPhase = stereoPhaseRad > 1.0e-4;
+    const float cosStereo = static_cast<float> (std::cos (stereoPhaseRad));
+    const float sinStereo = static_cast<float> (std::sin (stereoPhaseRad));
     const float maxSafeModLag = maxDelaySamp * 0.48f;
     const float extMaxSamples = juce::jmin (maxSafeModLag * 0.65f,
                                             extDepth * overModMult * static_cast<float> (sampleRate * 0.0045));
@@ -587,13 +597,16 @@ void Layer1Clock::beginBlock (const float* dryL,
             crinkleDropEnv = 0.0f;
         }
 
-        // Zone C (#6): Extended clock oscillator evaluation
-        float extLag = 0.0f;
-        float oilCanAmpGain = 1.0f;
+        // Zone C (#6): Extended clock oscillator evaluation (with optional L/R stereo phase offset)
+        float extLagL = 0.0f;
+        float extLagR = 0.0f;
+        float oilCanAmpGainL = 1.0f;
+        float oilCanAmpGainR = 1.0f;
         if (extWave > 0 && extDepth > 0.0005f)
         {
             const double prevA = extLfoPhaseA;
-            float periodicVal = 0.0f;
+            float periodicValL = 0.0f;
+            float periodicValR = 0.0f;
 
             switch (extWave)
             {
@@ -601,9 +614,21 @@ void Layer1Clock::beginBlock (const float* dryL,
                 {
                     extLfoPhaseA += extRate / sampleRate;
                     if (extLfoPhaseA >= 1.0) extLfoPhaseA -= std::floor (extLfoPhaseA);
-                    const float tri = static_cast<float> (1.0 - 4.0 * std::abs (extLfoPhaseA - 0.5));
-                    const float sq  = (extLfoPhaseA < 0.5) ? 1.0f : -1.0f;
-                    periodicVal = tri * (1.0f - extShape) + sq * extShape;
+                    const float triL = static_cast<float> (1.0 - 4.0 * std::abs (extLfoPhaseA - 0.5));
+                    const float sqL  = (extLfoPhaseA < 0.5) ? 1.0f : -1.0f;
+                    periodicValL = triL * (1.0f - extShape) + sqL * extShape;
+                    if (hasStereoModPhase)
+                    {
+                        double phR = extLfoPhaseA + stereoPhaseCycles;
+                        if (phR >= 1.0) phR -= 1.0;
+                        const float triR = static_cast<float> (1.0 - 4.0 * std::abs (phR - 0.5));
+                        const float sqR  = (phR < 0.5) ? 1.0f : -1.0f;
+                        periodicValR = triR * (1.0f - extShape) + sqR * extShape;
+                    }
+                    else
+                    {
+                        periodicValR = periodicValL;
+                    }
                     break;
                 }
                 case 2: // Smooth Brownian Random-Walk Drift (Fairfield Meet Maude)
@@ -611,7 +636,16 @@ void Layer1Clock::beginBlock (const float* dryL,
                     extLfoPhaseA += extRate / sampleRate;
                     if (extLfoPhaseA >= 1.0) extLfoPhaseA -= std::floor (extLfoPhaseA);
                     randWalkState = juce::jlimit (-1.0f, 1.0f, randWalkState * rwLeak + nextWhiteNoise() * rwStep);
-                    periodicVal = randWalkState;
+                    periodicValL = randWalkState;
+                    if (hasStereoModPhase)
+                    {
+                        randWalkStateR = juce::jlimit (-1.0f, 1.0f, randWalkStateR * rwLeak + nextWhiteNoise() * rwStep);
+                        periodicValR = juce::jlimit (-1.0f, 1.0f, randWalkState * cosStereo + randWalkStateR * sinStereo);
+                    }
+                    else
+                    {
+                        periodicValR = periodicValL;
+                    }
                     break;
                 }
                 case 3: // Lorenz Attractor Chaos (EAE Sending V2) — bounded RK2 midpoint
@@ -635,10 +669,19 @@ void Layer1Clock::beginBlock (const float* dryL,
                     lorenzX = juce::jlimit (-45.0, 45.0, lorenzX);
                     lorenzY = juce::jlimit (-45.0, 45.0, lorenzY);
                     lorenzZ = juce::jlimit (0.0, 65.0, lorenzZ);
-                    periodicVal = juce::jlimit (-1.0f, 1.0f, static_cast<float> (lorenzX / 20.0));
+                    periodicValL = juce::jlimit (-1.0f, 1.0f, static_cast<float> (lorenzX / 20.0));
+                    if (hasStereoModPhase)
+                    {
+                        const float quadY = juce::jlimit (-1.0f, 1.0f, static_cast<float> (lorenzY / 26.0));
+                        periodicValR = juce::jlimit (-1.0f, 1.0f, periodicValL * cosStereo + quadY * sinStereo);
+                    }
+                    else
+                    {
+                        periodicValR = periodicValL;
+                    }
                     break;
                 }
-                case 4: // Cross-Modulating Dual Unstable LFOs (Ezhi & Aka)
+                case 4: // Cross-Modulating Dual Unstable LFOs (Ezhi & Aka / Flower Dahlia)
                 {
                     const double sinB = std::sin (twoPi * extLfoPhaseB);
                     const double sinA = std::sin (twoPi * extLfoPhaseA);
@@ -647,7 +690,16 @@ void Layer1Clock::beginBlock (const float* dryL,
                     extLfoPhaseB += std::max (0.02, extRate * 0.618 * (1.0 + fmIdx * 0.8 * sinA)) / sampleRate;
                     extLfoPhaseA -= std::floor (extLfoPhaseA);
                     extLfoPhaseB -= std::floor (extLfoPhaseB);
-                    periodicVal = static_cast<float> (0.72 * std::sin (twoPi * extLfoPhaseA) + 0.28 * sinB);
+                    periodicValL = static_cast<float> (0.72 * std::sin (twoPi * extLfoPhaseA) + 0.28 * sinB);
+                    if (hasStereoModPhase)
+                    {
+                        periodicValR = static_cast<float> (0.72 * std::sin (twoPi * (extLfoPhaseA + stereoPhaseCycles))
+                                                         + 0.28 * std::sin (twoPi * (extLfoPhaseB + stereoPhaseCycles)));
+                    }
+                    else
+                    {
+                        periodicValR = periodicValL;
+                    }
                     break;
                 }
                 case 5: // Viscous Oil Can Flywheel Vibrato + Pulsing Tremolo (Tel-Ray / OBNE Black Fountain)
@@ -657,23 +709,52 @@ void Layer1Clock::beginBlock (const float* dryL,
                     const double visc = 0.22 + 0.35 * static_cast<double> (extShape);
                     extLfoPhaseA += (extRate * (1.0 + visc * std::sin (w))) / sampleRate;
                     extLfoPhaseA -= std::floor (extLfoPhaseA);
-                    const double lope = std::sin (twoPi * extLfoPhaseA) + 0.28 * std::sin (2.0 * twoPi * extLfoPhaseA + 0.7);
-                    periodicVal = juce::jlimit (-1.0f, 1.0f, static_cast<float> (lope * 0.78));
-                    oilCanAmpGain = 1.0f - (0.14f + 0.22f * extShape) * extDepth * (0.5f - 0.5f * periodicVal);
+                    const double lopeL = std::sin (twoPi * extLfoPhaseA) + 0.28 * std::sin (2.0 * twoPi * extLfoPhaseA + 0.7);
+                    periodicValL = juce::jlimit (-1.0f, 1.0f, static_cast<float> (lopeL * 0.78));
+                    const float tremAmt = (0.14f + 0.22f * extShape) * extDepth;
+                    oilCanAmpGainL = 1.0f - tremAmt * (0.5f - 0.5f * periodicValL);
+                    if (hasStereoModPhase)
+                    {
+                        const double phR = extLfoPhaseA + stereoPhaseCycles;
+                        const double lopeR = std::sin (twoPi * phR) + 0.28 * std::sin (2.0 * twoPi * phR + 0.7);
+                        periodicValR = juce::jlimit (-1.0f, 1.0f, static_cast<float> (lopeR * 0.78));
+                        oilCanAmpGainR = 1.0f - tremAmt * (0.5f - 0.5f * periodicValR);
+                    }
+                    else
+                    {
+                        periodicValR = periodicValL;
+                        oilCanAmpGainR = oilCanAmpGainL;
+                    }
                     break;
                 }
             }
 
             if (extLfoPhaseA < prevA)
+            {
                 randHoldTarget = nextWhiteNoise();
+                randHoldTargetR = hasStereoModPhase ? nextWhiteNoise() : randHoldTarget;
+            }
 
-            const float blended = periodicVal * (1.0f - extRandRatio) + randHoldTarget * extRandRatio;
-            modGlideState += extGlideCoeff * (blended - modGlideState);
-            extLag = modGlideState * extMaxSamples;
+            const float blendedL = periodicValL * (1.0f - extRandRatio) + randHoldTarget * extRandRatio;
+            modGlideState += extGlideCoeff * (blendedL - modGlideState);
+            extLagL = modGlideState * extMaxSamples;
+
+            if (hasStereoModPhase)
+            {
+                const float blendedR = periodicValR * (1.0f - extRandRatio) + randHoldTargetR * extRandRatio;
+                modGlideStateR += extGlideCoeff * (blendedR - modGlideStateR);
+                extLagR = modGlideStateR * extMaxSamples;
+            }
+            else
+            {
+                modGlideStateR = modGlideState;
+                extLagR = extLagL;
+            }
         }
         else
         {
             modGlideState *= 0.995f;
+            modGlideStateR *= 0.995f;
         }
 
         // Audio-rate SOMA Lyra-8 Self-FM from prior block feedback buffer
@@ -724,13 +805,16 @@ void Layer1Clock::beginBlock (const float* dryL,
         else
             brakeFreezeLag *= brakeReleaseDecay;
 
-        const float totalLag = juce::jlimit (-maxSafeModLag, maxSafeModLag,
-            Layer4Safety::sanitizeSample (currentWowSamples + extLag + selfFmLag + envWarpSamp + brakeFreezeLag + fsrLag));
+        const float sharedLag = currentWowSamples + selfFmLag + envWarpSamp + brakeFreezeLag + fsrLag;
+        const float totalLagL = juce::jlimit (-maxSafeModLag, maxSafeModLag, Layer4Safety::sanitizeSample (sharedLag + extLagL));
+        const float totalLagR = juce::jlimit (-maxSafeModLag, maxSafeModLag, Layer4Safety::sanitizeSample (sharedLag + extLagR));
         if (static_cast<size_t> (i) < modLagPerSample.size())
-            modLagPerSample[static_cast<size_t> (i)] = totalLag;
+            modLagPerSample[static_cast<size_t> (i)] = totalLagL;
+        if (static_cast<size_t> (i) < modLagPerSampleR.size())
+            modLagPerSampleR[static_cast<size_t> (i)] = totalLagR;
 
-        float sL = rawInL * oilCanAmpGain;
-        float sR = rawInR * oilCanAmpGain;
+        float sL = rawInL * oilCanAmpGainL;
+        float sR = rawInR * oilCanAmpGainR;
 
         if (inputSwell > 0.001f)
         {
@@ -1240,14 +1324,17 @@ void Layer1Clock::readTapSampleStereo (int sampleIdxInBlock,
     }
 
     const int w = (blockStartPos + sampleIdxInBlock) % totalSize;
-    const float modLag = (sampleIdxInBlock >= 0 && static_cast<size_t> (sampleIdxInBlock) < modLagPerSample.size())
-                             ? modLagPerSample[static_cast<size_t> (sampleIdxInBlock)]
-                             : currentWowSamples + brakeFreezeLag;
+    const float modLagL = (sampleIdxInBlock >= 0 && static_cast<size_t> (sampleIdxInBlock) < modLagPerSample.size())
+                              ? modLagPerSample[static_cast<size_t> (sampleIdxInBlock)]
+                              : currentWowSamples + brakeFreezeLag;
+    const float modLagR = (sampleIdxInBlock >= 0 && static_cast<size_t> (sampleIdxInBlock) < modLagPerSampleR.size())
+                              ? modLagPerSampleR[static_cast<size_t> (sampleIdxInBlock)]
+                              : modLagL;
     const float maxDelaySamp = maxDelaySamples.load (std::memory_order_relaxed);
     const float minFbDelay = static_cast<float> (blockSamples + 1);
 
-    const float clampedL = juce::jlimit (0.0f, maxDelaySamp, delaySamplesL + modLag);
-    const float clampedR = juce::jlimit (0.0f, maxDelaySamp, delaySamplesR + modLag);
+    const float clampedL = juce::jlimit (0.0f, maxDelaySamp, delaySamplesL + modLagL);
+    const float clampedR = juce::jlimit (0.0f, maxDelaySamp, delaySamplesR + modLagR);
     const float fbDelayL = juce::jlimit (minFbDelay, maxDelaySamp, clampedL);
     const float fbDelayR = juce::jlimit (minFbDelay, maxDelaySamp, clampedR);
 
