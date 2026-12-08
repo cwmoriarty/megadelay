@@ -28,6 +28,7 @@ public:
     void cancelNameEdit();
 
     juce::Rectangle<float> getTapNodeBounds (int tapIndex) const noexcept;
+    juce::Point<float> getTapHeadPosition (int tapIndex) const noexcept;
     juce::String getTooltip() override;
 
     void paint (juce::Graphics& g) override;
@@ -66,6 +67,7 @@ private:
         int chainIndex = 0;
         int indexInChain = 0;
         int loopRank = 0;
+        int cardRow = 0;
     };
 
     struct SchematicMetrics
@@ -80,10 +82,20 @@ private:
     struct TapeLoopMetrics
     {
         float cx = 480.0f;
-        float cy = 260.0f;
-        float rx = 210.0f;
-        float ry = 130.0f;
-        float recAngle = -2.38f;
+        float cy = 140.0f;
+        float rx = 260.0f;
+        float ry = 76.0f;
+        float tapeTopY = 54.0f;
+        float tapeBotY = 206.0f;
+        float endR = 76.0f;
+        float leftCx = 296.0f;
+        float rightCx = 664.0f;
+        float ersX = 300.0f;
+        float recX = 326.0f;
+        float headRailStartX = 360.0f;
+        float headRailEndX = 690.0f;
+        float axisMaxMs = 500.0f;
+        int cardRows = 1;
         std::array<int, kNumTaps> order {};
     };
 
@@ -104,6 +116,8 @@ private:
                         const TapeLoopMetrics& loop) const;
 
     int hitTestTapNode (juce::Point<float> pt) const noexcept;
+    int hitTestTapeHead (juce::Point<float> pt) const noexcept;
+    void updateHeadDragTime (juce::Point<float> pt, bool quantizeToSubdiv);
 
     // Clickable time pills (recorded while painting)
     struct PillHit
@@ -145,10 +159,16 @@ private:
 
     int hoveredTap = -1;
     int activeTap = -1;
+    int hoveredHead = -1;
+    int draggingHeadTap = -1;
+    float dragLockedLoopMaxMs = 0.0f;
     bool dragThresholdMet = false;
     float dragStartGain = 0.75f;
     juce::Point<float> mouseDownPos;
     juce::RangedAudioParameter* activeGainGestureParam = nullptr;
+    juce::RangedAudioParameter* activeSubdivGestureParam = nullptr;
+    juce::RangedAudioParameter* activeFreeRatioGestureParam = nullptr;
+    juce::RangedAudioParameter* activeFreeFlagGestureParam = nullptr;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RoutingDiagram)
 };

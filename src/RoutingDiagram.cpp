@@ -109,27 +109,107 @@ void drawLs2OutputTerminal (juce::Graphics& g, float arrowTailX, float cy)
                 false);
 }
 
-// The tape loop is a rounded rectangle (a superellipse), like a tape path around two reels
-constexpr float kLoopExp = 3.0f;
-
-juce::Point<float> loopPoint (float cx, float cy, float rx, float ry, float ang) noexcept
+// Counter-clockwise Watkins Copicat endless tape path (C^1 continuous stadium loop with a subtle
+// raised-cosine crown over the top-center spring tensioner roller and a flat bottom head run).
+juce::Point<float> copicatLoopPoint (float leftCx, float rightCx, float cy, float endR, float u) noexcept
 {
-    const float c = std::cos (ang);
-    const float s = std::sin (ang);
-    const float e = 2.0f / kLoopExp;
-    return { cx + std::copysign (std::pow (std::abs (c), e), c) * rx,
-             cy + std::copysign (std::pow (std::abs (s), e), s) * ry };
+    float ph = u - std::floor (u);
+    if (ph < 0.0f)
+        ph += 1.0f;
+
+    const float straight = juce::jmax (20.0f, rightCx - leftCx);
+    const float arc = juce::MathConstants<float>::pi * endR;
+    const float perim = 2.0f * straight + 2.0f * arc;
+    const float dist = ph * perim;
+
+    if (dist < straight) // 1. Bottom head-block run: left -> right
+        return { leftCx + dist, cy + endR };
+
+    if (dist < straight + arc) // 2. Right drive-capstan semicircle: bottom -> top
+    {
+        const float th = ((dist - straight) / juce::jmax (1.0f, arc)) * juce::MathConstants<float>::pi;
+        return { rightCx + std::sin (th) * endR, cy + std::cos (th) * endR };
+    }
+
+    if (dist < 2.0f * straight + arc) // 3. Top return span over spring tensioner: right -> left
+    {
+        const float t = (dist - (straight + arc)) / straight; // 0 .. 1
+        const float crown = 9.0f * 0.5f * (1.0f - std::cos (juce::MathConstants<float>::twoPi * t));
+        return { rightCx - t * straight, (cy - endR) - crown };
+    }
+
+    // 4. Left guide-roller semicircle: top -> bottom
+    const float th = ((dist - (2.0f * straight + arc)) / juce::jmax (1.0f, arc)) * juce::MathConstants<float>::pi;
+    return { leftCx - std::sin (th) * endR, cy - std::cos (th) * endR };
 }
 
-juce::Point<float> loopNormal (float cx, float cy, float rx, float ry, float ang) noexcept
+void bottomHeadPointAndNormal (float rightCx, float cy, float endR, float x,
+                               juce::Point<float>& outPt, juce::Point<float>& outNormal) noexcept
 {
-    const auto p = loopPoint (cx, cy, rx, ry, ang);
-    const float dx = (p.x - cx) / rx;
-    const float dy = (p.y - cy) / ry;
-    juce::Point<float> n (std::copysign (std::pow (std::abs (dx), kLoopExp - 1.0f), dx) / rx,
-                          std::copysign (std::pow (std::abs (dy), kLoopExp - 1.0f), dy) / ry);
+    if (x <= rightCx)
+    {
+        outPt = { x, cy + endR };
+        outNormal = { 0.0f, 1.0f };
+        return;
+    }
+
+    const float dx = juce::jlimit (0.0f, endR * 0.92f, x - rightCx);
+    const float dy = std::sqrt (juce::jmax (0.0f, endR * endR - dx * dx));
+    outPt = { rightCx + dx, cy + dy };
+    juce::Point<float> n (dx, dy);
     const float len = n.getDistanceFromOrigin();
-    return len > 1.0e-5f ? n / len : juce::Point<float> (0.0f, -1.0f);
+    outNormal = len > 1.0e-5f ? (n / len) : juce::Point<float> (0.0f, 1.0f);
+}
+
+void drawBraunPlatter (juce::Graphics& g, float rcx, float rcy, float reelR, float phase, bool isDriveFlywheel)
+{
+    const float twoPi = juce::MathConstants<float>::twoPi;
+
+    // Outer anodized platter disk
+    g.setColour (juce::Colour (0xff0e1411));
+    g.fillEllipse (rcx - reelR, rcy - reelR, reelR * 2.0f, reelR * 2.0f);
+    g.setColour (juce::Colour (0xff2c3833));
+    g.drawEllipse (rcx - reelR, rcy - reelR, reelR * 2.0f, reelR * 2.0f, 1.25f);
+
+    // Dieter Rams concentric step ring / strobe dots on flywheel
+    if (isDriveFlywheel)
+    {
+        constexpr int kStrobeDots = 24;
+        const float strobeR = reelR - 4.2f;
+        g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.28f));
+        for (int d = 0; d < kStrobeDots; ++d)
+        {
+            const float a = phase * twoPi + (static_cast<float> (d) / static_cast<float> (kStrobeDots)) * twoPi;
+            g.fillEllipse (rcx + std::cos (a) * strobeR - 0.85f,
+                           rcy + std::sin (a) * strobeR - 0.85f, 1.7f, 1.7f);
+        }
+    }
+
+    const float midR = reelR * 0.62f;
+    g.setColour (juce::Colour (0xff232d28));
+    g.drawEllipse (rcx - midR, rcy - midR, midR * 2.0f, midR * 2.0f, 0.9f);
+
+    // Three Braun TG-1000 radial cutout slots
+    for (int spoke = 0; spoke < 3; ++spoke)
+    {
+        const float sa = phase * twoPi + static_cast<float> (spoke) * (twoPi / 3.0f) - juce::MathConstants<float>::halfPi;
+        const float r0 = 7.5f;
+        const float r1 = reelR - (isDriveFlywheel ? 8.0f : 5.5f);
+        g.setColour (juce::Colour (0xff090d0b));
+        g.drawLine (rcx + std::cos (sa) * r0, rcy + std::sin (sa) * r0,
+                    rcx + std::cos (sa) * r1, rcy + std::sin (sa) * r1, 4.2f);
+        g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.36f));
+        g.drawLine (rcx + std::cos (sa) * r0, rcy + std::sin (sa) * r0,
+                    rcx + std::cos (sa) * r1, rcy + std::sin (sa) * r1, 1.2f);
+    }
+
+    // Center machined aluminum hub collar & spindle pin
+    g.setColour (juce::Colour (0xff17201c));
+    g.fillEllipse (rcx - 6.0f, rcy - 6.0f, 12.0f, 12.0f);
+    g.setColour (juce::Colour (kRdTextSecond).withAlpha (0.75f));
+    g.drawEllipse (rcx - 6.0f, rcy - 6.0f, 12.0f, 12.0f, 1.0f);
+    g.setColour (juce::Colour (kRdTextPrimary));
+    g.fillEllipse (rcx - 2.0f, rcy - 2.0f, 4.0f, 4.0f);
 }
 
 juce::Rectangle<float> drawTimePillOnConnector (juce::Graphics& g, juce::Point<float> centre, const juce::String& text, bool bright)
@@ -148,26 +228,26 @@ juce::Rectangle<float> drawTimePillOnConnector (juce::Graphics& g, juce::Point<f
     return pill;
 }
 
-// Physical chamfered magnetic tape head mounted against the tape ribbon at `tapePt` along `outwardNormal`
 void drawMagneticTapeHead (juce::Graphics& g,
                            juce::Point<float> tapePt,
                            juce::Point<float> outwardNormal,
                            float pulse,
                            bool isRecordHead,
                            bool audible,
-                           bool hovered)
+                           bool hovered,
+                           int headNumber = 0)
 {
     const float ang = std::atan2 (outwardNormal.y, outwardNormal.x);
-    const float scale = 1.0f + pulse * 0.11f;
+    const float scale = 1.0f + pulse * 0.09f;
 
-    // Local coordinates: x = 0 is the tape surface, +x points radially outward from the tape
+    // Local coordinates: x = 0 is the tape surface, +x points outward onto the head rail
     juce::Path housing;
-    housing.startNewSubPath (0.5f, -4.8f * scale);
-    housing.lineTo (3.5f * scale, -7.8f * scale);
-    housing.lineTo (13.5f * scale, -8.4f * scale);
-    housing.lineTo (13.5f * scale, 8.4f * scale);
-    housing.lineTo (3.5f * scale, 7.8f * scale);
-    housing.lineTo (0.5f, 4.8f * scale);
+    housing.startNewSubPath (0.4f, -5.0f * scale);
+    housing.lineTo (2.8f * scale, -7.8f * scale);
+    housing.lineTo (16.2f * scale, -7.8f * scale);
+    housing.lineTo (16.2f * scale, 7.8f * scale);
+    housing.lineTo (2.8f * scale, 7.8f * scale);
+    housing.lineTo (0.4f, 5.0f * scale);
     housing.closeSubPath();
 
     const auto xf = juce::AffineTransform::rotation (ang).translated (tapePt.x, tapePt.y);
@@ -176,33 +256,44 @@ void drawMagneticTapeHead (juce::Graphics& g,
     if (pulse > 0.02f)
     {
         g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.28f * pulse));
-        g.fillEllipse (tapePt.x - 9.0f, tapePt.y - 9.0f, 18.0f, 18.0f);
+        g.fillEllipse (tapePt.x - 9.5f, tapePt.y - 9.5f, 19.0f, 19.0f);
     }
 
-    g.setColour (juce::Colour (hovered ? 0xff222d28 : 0xff161e1a));
+    g.setColour (juce::Colour (hovered ? 0xff26352e : 0xff161d1a));
     g.fillPath (housing);
 
     const auto rimCol = isRecordHead
                             ? juce::Colour (kRdTextPrimary)
                             : (audible ? juce::Colour (kRdAccentGreen).interpolatedWith (juce::Colour (kRdTextWhite), pulse * 0.45f)
                                        : juce::Colour (kRdWireDim));
-    g.setColour (rimCol);
-    g.strokePath (housing, juce::PathStrokeType (hovered || pulse > 0.15f ? 1.5f : 1.15f));
+    g.setColour (hovered ? juce::Colour (kRdTextWhite) : rimCol);
+    g.strokePath (housing, juce::PathStrokeType (hovered || pulse > 0.15f ? 1.5f : 1.1f));
 
-    // Internal mu-metal core window
-    juce::Path core;
-    core.addRoundedRectangle (4.8f * scale, -4.2f * scale, 5.8f * scale, 8.4f * scale, 1.0f);
-    core.applyTransform (xf);
-    g.setColour (rimCol.withAlpha (0.45f));
-    g.strokePath (core, juce::PathStrokeType (0.9f));
-
-    // Pole-piece magnetic gap slit right at tape contact
-    juce::Point<float> gapA (0.0f, -2.2f * scale);
-    juce::Point<float> gapB (2.8f * scale, 0.0f);
-    gapA.applyTransform (xf);
+    // Pole-piece magnetic gap slit at tape contact
+    juce::Point<float> gapB (3.4f * scale, 0.0f);
     gapB.applyTransform (xf);
     g.setColour (pulse > 0.05f ? juce::Colour (kRdTextWhite) : rimCol);
     g.drawLine (tapePt.x, tapePt.y, gapB.x, gapB.y, 1.8f);
+
+    if (isRecordHead)
+    {
+        // Braun coral-red record tally dot
+        juce::Point<float> dotPt (9.6f * scale, 0.0f);
+        dotPt.applyTransform (xf);
+        g.setColour (juce::Colour (0xffe05a47));
+        g.fillEllipse (dotPt.x - 2.3f, dotPt.y - 2.3f, 4.6f, 4.6f);
+    }
+    else if (headNumber > 0)
+    {
+        // Crisp Dieter Rams head-index numeral on the sliding mu-metal block
+        juce::Point<float> lblPt (9.8f * scale, 0.0f);
+        lblPt.applyTransform (xf);
+        g.setFont (juce::FontOptions ("Google Sans", 7.8f, juce::Font::bold));
+        g.setColour (hovered ? juce::Colour (kRdTextWhite) : rimCol.withAlpha (audible ? 0.92f : 0.55f));
+        g.drawText (juce::String (headNumber),
+                    juce::Rectangle<float> (lblPt.x - 7.0f, lblPt.y - 5.5f, 14.0f, 11.0f),
+                    juce::Justification::centred, false);
+    }
 }
 
 void drawTapBlockCard (juce::Graphics& g,
@@ -443,6 +534,21 @@ void RoutingDiagram::endActiveGesture() noexcept
     {
         activeGainGestureParam->endChangeGesture();
         activeGainGestureParam = nullptr;
+    }
+    if (activeSubdivGestureParam != nullptr)
+    {
+        activeSubdivGestureParam->endChangeGesture();
+        activeSubdivGestureParam = nullptr;
+    }
+    if (activeFreeRatioGestureParam != nullptr)
+    {
+        activeFreeRatioGestureParam->endChangeGesture();
+        activeFreeRatioGestureParam = nullptr;
+    }
+    if (activeFreeFlagGestureParam != nullptr)
+    {
+        activeFreeFlagGestureParam->endChangeGesture();
+        activeFreeFlagGestureParam = nullptr;
     }
 }
 
@@ -770,8 +876,13 @@ void RoutingDiagram::setCircularMode (bool circular) noexcept
     {
         commitNameEdit();
         cancelTimeEdit();
+        endActiveGesture();
         circularMode = circular;
         hoveredTap = -1;
+        hoveredHead = -1;
+        hoveredPill = -1;
+        draggingHeadTap = -1;
+        dragLockedLoopMaxMs = 0.0f;
         repaint();
     }
 }
@@ -828,7 +939,7 @@ bool RoutingDiagram::refreshIfNeeded (bool animating)
     const bool changed = hash != lastVisualHash;
     lastVisualHash = hash;
 
-    if (! (animating || changed))
+    if (! (animating || changed || draggingHeadTap >= 0))
         return false;
 
     repaint();
@@ -847,6 +958,18 @@ juce::Rectangle<float> RoutingDiagram::getTapNodeBounds (int tapIndex) const noe
     return layout[static_cast<size_t> (tapIndex)].box;
 }
 
+juce::Point<float> RoutingDiagram::getTapHeadPosition (int tapIndex) const noexcept
+{
+    if (tapIndex < 0 || tapIndex >= proc.getActiveTapCount())
+        return {};
+
+    std::array<TapLayoutInfo, kNumTaps> layout {};
+    int active = 0, chains = 0;
+    float maxMs = 500.0f;
+    computeLayout (layout, active, chains, maxMs);
+    return layout[static_cast<size_t> (tapIndex)].headTapePt;
+}
+
 int RoutingDiagram::hitTestTapNode (juce::Point<float> pt) const noexcept
 {
     std::array<TapLayoutInfo, kNumTaps> layout {};
@@ -859,14 +982,96 @@ int RoutingDiagram::hitTestTapNode (juce::Point<float> pt) const noexcept
         const auto& info = layout[static_cast<size_t> (i)];
         if (info.box.expanded (2.0f).contains (pt))
             return i;
-        if (circularMode && info.headTapePt.getDistanceSquaredFrom (pt) <= 196.0f)
-            return i;
     }
     return -1;
 }
 
+int RoutingDiagram::hitTestTapeHead (juce::Point<float> pt) const noexcept
+{
+    if (! circularMode)
+        return -1;
+
+    std::array<TapLayoutInfo, kNumTaps> layout {};
+    int active = 0, chains = 0;
+    float maxMs = 500.0f;
+    computeLayout (layout, active, chains, maxMs);
+
+    int bestTap = -1;
+    float bestDistSq = 324.0f; // 18 px radius around head center
+    for (int i = 0; i < active; ++i)
+    {
+        const auto& info = layout[static_cast<size_t> (i)];
+        const auto headCenter = info.headTapePt + info.headNormal * 7.5f;
+        const float dSq = juce::jmin (info.headTapePt.getDistanceSquaredFrom (pt),
+                                      headCenter.getDistanceSquaredFrom (pt));
+        if (dSq <= bestDistSq)
+        {
+            bestDistSq = dSq;
+            bestTap = i;
+        }
+    }
+    return bestTap;
+}
+
+void RoutingDiagram::updateHeadDragTime (juce::Point<float> pt, bool quantizeToSubdiv)
+{
+    if (draggingHeadTap < 0 || draggingHeadTap >= proc.getActiveTapCount())
+        return;
+
+    std::array<TapLayoutInfo, kNumTaps> layout {};
+    int active = 0, chains = 0;
+    float maxMs = 500.0f;
+    TapeLoopMetrics loop {};
+    computeLayout (layout, active, chains, maxMs, nullptr, &loop);
+
+    const float railSpan = juce::jmax (24.0f, loop.headRailEndX - loop.headRailStartX);
+    float frac = (pt.x - loop.headRailStartX) / railSpan;
+
+    // Swinging the head up around the right capstan wheel smoothly extends delay beyond 1.0x
+    if (pt.x > loop.rightCx - 8.0f && pt.y < loop.tapeBotY - 12.0f)
+    {
+        const float upFrac = juce::jlimit (0.0f, 1.6f, (loop.tapeBotY - pt.y) / juce::jmax (24.0f, loop.endR * 2.0f));
+        frac = juce::jmax (frac, 1.0f + upFrac);
+    }
+
+    const float axisMs = dragLockedLoopMaxMs > 1.0f ? dragLockedLoopMaxMs : loop.axisMaxMs;
+    const float targetMs = juce::jlimit (1.0f, static_cast<float> (kMaxDelaySec * 1000.0), juce::jmax (0.004f, frac) * axisMs);
+
+    auto& apvts = proc.getAPVTS();
+    if (quantizeToSubdiv)
+    {
+        float baseMs = 500.0f;
+        if (const auto* timeRaw = apvts.getRawParameterValue ("timeMs"))
+            baseMs = juce::jmax (1.0f, timeRaw->load (std::memory_order_relaxed));
+
+        int bestIdx = 0;
+        double bestDiff = 1.0e9;
+        for (int s = 0; s < kNumSubdivs; ++s)
+        {
+            const double candidateMs = static_cast<double> (baseMs) * static_cast<double> (kSubdivTable[static_cast<size_t> (s)].multiplier);
+            const double diff = std::abs (candidateMs - static_cast<double> (targetMs));
+            if (diff < bestDiff)
+            {
+                bestDiff = diff;
+                bestIdx = s;
+            }
+        }
+
+        proc.clearTapFreeTime (draggingHeadTap);
+        if (auto* subdivParam = apvts.getParameter (rdTapParamId (draggingHeadTap, "subdiv")))
+            subdivParam->setValueNotifyingHost (subdivParam->convertTo0to1 (static_cast<float> (bestIdx)));
+    }
+    else
+    {
+        proc.setTapFreeDelayMs (draggingHeadTap, targetMs);
+    }
+}
+
 juce::String RoutingDiagram::getTooltip()
 {
+    if (draggingHeadTap >= 0 || hoveredHead >= 0)
+        return "Drag: time. Shift: snap";
+
     if (hoveredPill >= 0 && activeTap < 0)
         return "Click: edit. Shift: quantize";
 
@@ -874,7 +1079,7 @@ juce::String RoutingDiagram::getTooltip()
     if (idx >= 0 && idx < proc.getActiveTapCount())
         return "Click to rename";
 
-    return circularMode ? "Drag heads for level" : "Drag taps for level";
+    return circularMode ? "Drag heads for time" : "Drag taps for level";
 }
 
 void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayout,
@@ -1054,14 +1259,36 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
         return;
     }
 
-    // Circular Tape-Loop layout with physical heads mounted around the tape perimeter
-    const float cx = W * 0.475f;
-    const float cy = H * 0.50f;
-    const float rx = juce::jlimit (132.0f, 280.0f, W * 0.235f);
-    const float ry = juce::jlimit (94.0f, 168.0f, H * 0.285f);
-    const float recAngle = -2.38f; // ~10:30 top-left record head
+    // Watkins Copicat × Dieter Rams endless tape-loop transport with all playback heads on the bottom sliding rail
+    float baseTimeMs = 500.0f;
+    if (const auto* tPtr = proc.getAPVTS().getRawParameterValue ("timeMs"))
+        baseTimeMs = juce::jmax (1.0f, tPtr->load (std::memory_order_relaxed));
 
-    // Order chains by ascending root delay, keeping each chain's serial stages contiguous clockwise
+    const float autoAxisMs = juce::jmax (20.0f, maxTapMs * 1.06f, baseTimeMs * 1.05f);
+    outMaxDelayMs = autoAxisMs;
+    const float axisMaxMs = (draggingHeadTap >= 0 && dragLockedLoopMaxMs > 1.0f) ? dragLockedLoopMaxMs : autoAxisMs;
+
+    const int cardRows = (outActiveCount <= 5) ? 1 : ((outActiveCount <= 10) ? 2 : 3);
+    const float estCardH = (cardRows == 1) ? 28.0f : ((cardRows == 2) ? 26.0f : 22.0f);
+    const float estWireGap = (cardRows == 1) ? 12.0f : ((cardRows == 2) ? 14.0f : 11.0f);
+    const float estCardsBlockH = 40.0f + static_cast<float> (cardRows) * (estCardH + estWireGap);
+
+    const float cx = W * 0.46f;
+    const float rx = juce::jlimit (176.0f, 352.0f, W * 0.288f);
+    const float loopH = juce::jlimit (116.0f, 182.0f, (H - estCardsBlockH - 44.0f) * 0.78f);
+    const float totalAssemblyH = loopH + estCardsBlockH;
+    const float tapeTopY = juce::jlimit (28.0f, 92.0f, (H - totalAssemblyH) * 0.50f + 10.0f);
+    const float tapeBotY = tapeTopY + loopH;
+    const float endR     = loopH * 0.5f;
+    const float cy       = tapeTopY + endR;
+    const float leftCx   = cx - rx + endR;
+    const float rightCx  = cx + rx - endR;
+    const float ersX     = leftCx + 6.0f;
+    const float recX     = leftCx + 28.0f;
+    const float headRailStartX = recX + 28.0f;
+    const float headRailEndX   = rightCx + endR * 0.20f;
+
+    // Order chains by ascending root delay, keeping each chain's serial stages contiguous left-to-right
     std::vector<size_t> chainOrder (chains.size());
     std::iota (chainOrder.begin(), chainOrder.end(), 0);
     std::stable_sort (chainOrder.begin(), chainOrder.end(), [&] (size_t a, size_t b)
@@ -1084,17 +1311,50 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
         outLoop->cx = cx;
         outLoop->cy = cy;
         outLoop->rx = rx;
-        outLoop->ry = ry;
-        outLoop->recAngle = recAngle;
+        outLoop->ry = endR;
+        outLoop->tapeTopY = tapeTopY;
+        outLoop->tapeBotY = tapeBotY;
+        outLoop->endR = endR;
+        outLoop->leftCx = leftCx;
+        outLoop->rightCx = rightCx;
+        outLoop->ersX = ersX;
+        outLoop->recX = recX;
+        outLoop->headRailStartX = headRailStartX;
+        outLoop->headRailEndX = headRailEndX;
+        outLoop->axisMaxMs = axisMaxMs;
+        outLoop->cardRows = cardRows;
         for (size_t k = 0; k < headOrder.size(); ++k)
             outLoop->order[k] = headOrder[k];
     }
 
-    const float startAng = -0.95f; // ~1:30, heads sit on the right and bottom of the loop
-    const float endAng   =  2.10f; // ~6:45
-    const float cardW = (outActiveCount > 10) ? 116.0f : 148.0f;
-    const float cardH = (outActiveCount > 10) ? 23.0f : 28.0f;
-    const juce::Rectangle<float> safeZone (14.0f, 14.0f, juce::jmax (cardW + 16.0f, W - 126.0f), juce::jmax (cardH + 16.0f, H - 28.0f));
+    // Position all playback heads along the bottom sliding track proportional to their delay time
+    const float railSpan = juce::jmax (40.0f, headRailEndX - headRailStartX);
+    const float minHeadGap = juce::jmin (18.5f, railSpan / static_cast<float> (juce::jmax (2, outActiveCount) + 1));
+    std::vector<float> headXs (headOrder.size(), headRailStartX);
+
+    for (size_t rank = 0; rank < headOrder.size(); ++rank)
+    {
+        const int tapIdx = headOrder[rank];
+        const float tNorm = juce::jlimit (0.0f, 1.0f, outLayout[static_cast<size_t> (tapIdx)].delayMs / juce::jmax (1.0f, axisMaxMs));
+        headXs[rank] = headRailStartX + tNorm * railSpan;
+    }
+
+    for (size_t rank = 1; rank < headXs.size(); ++rank)
+        headXs[rank] = juce::jmax (headXs[rank], headXs[rank - 1] + minHeadGap);
+
+    if (! headXs.empty() && headXs.back() > headRailEndX)
+    {
+        headXs.back() = headRailEndX;
+        for (int r = static_cast<int> (headXs.size()) - 2; r >= 0; --r)
+            headXs[static_cast<size_t> (r)] = juce::jmin (headXs[static_cast<size_t> (r)],
+                                                          headXs[static_cast<size_t> (r + 1)] - minHeadGap);
+        if (headXs.front() < headRailStartX)
+        {
+            headXs.front() = headRailStartX;
+            for (size_t rank = 1; rank < headXs.size(); ++rank)
+                headXs[rank] = juce::jmax (headXs[rank], headXs[rank - 1] + minHeadGap * 0.85f);
+        }
+    }
 
     float prevParallelDelay = 0.0f;
     for (size_t rank = 0; rank < headOrder.size(); ++rank)
@@ -1102,15 +1362,13 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
         const int tapIdx = headOrder[rank];
         auto& info = outLayout[static_cast<size_t> (tapIdx)];
         info.loopRank = static_cast<int> (rank);
-
-        const float frac = (static_cast<float> (rank) + 0.35f) / (static_cast<float> (outActiveCount) + 0.2f);
-        const float ang = startAng + frac * (endAng - startAng);
-        info.headAngle = ang;
-        info.headTapePt = loopPoint (cx, cy, rx, ry, ang);
-        info.headNormal = loopNormal (cx, cy, rx, ry, ang);
+        info.cardRow = static_cast<int> (rank) % cardRows;
+        info.headAngle = headXs[rank]; // stores horizontal coordinate along the bottom head rail
+        bottomHeadPointAndNormal (rightCx, cy, endR, headXs[rank], info.headTapePt, info.headNormal);
 
         if (info.isSerial)
         {
+            info.segmentBaseMs = 0.0f;
             info.segmentMs = info.delayMs;
         }
         else
@@ -1119,61 +1377,53 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
             info.segmentMs = (rank == 0) ? info.delayMs : juce::jmax (0.0f, info.delayMs - prevParallelDelay);
             prevParallelDelay = info.delayMs;
         }
-
-        const float radialOut = (outActiveCount >= 12 && (rank % 2 == 1)) ? 54.0f : 36.0f;
-        const float tagCx = info.headTapePt.x + info.headNormal.x * (radialOut + cardW * 0.34f);
-        const float tagCy = info.headTapePt.y + info.headNormal.y * (radialOut + cardH * 0.42f);
-
-        info.box = juce::Rectangle<float> (tagCx - cardW * 0.5f, tagCy - cardH * 0.5f, cardW, cardH)
-                       .constrainedWithin (safeZone);
     }
 
-    // Keep all head label tags outside the tape + head ring and pairwise non-overlapping
-    const float keepOutRx = rx + 24.0f;
-    const float keepOutRy = ry + 22.0f;
-    for (int iter = 0; iter < 28; ++iter)
-    {
-        for (int i = 0; i < outActiveCount; ++i)
-        {
-            auto& bi = outLayout[static_cast<size_t> (i)].box;
-            const auto c = bi.getCentre();
-            const float ex = (c.x - cx) / (keepOutRx + bi.getWidth() * 0.46f);
-            const float ey = (c.y - cy) / (keepOutRy + bi.getHeight() * 0.46f);
-            const float eDist = std::pow (std::abs (ex), kLoopExp) + std::pow (std::abs (ey), kLoopExp);
-            if (eDist < 1.0f)
-            {
-                const float len = std::pow (juce::jmax (1.0e-4f, eDist), 1.0f / kLoopExp);
-                const float pushScale = (1.0f / len) - 1.0f;
-                bi = bi.translated ((c.x - cx) * pushScale * 0.65f, (c.y - cy) * pushScale * 0.65f)
-                       .constrainedWithin (safeZone);
-            }
+    // Place tap strip cards in clean non-overlapping Dieter Rams tiers directly beneath the bottom head block
+    const float cardsTopY = tapeBotY + 38.0f;
+    const float cardsBotLimit = H - 12.0f;
+    const float cardsLeftMin = 16.0f;
+    const float cardsRightMax = juce::jmax (cardsLeftMin + 240.0f, W - 124.0f);
+    const float availCardsW = cardsRightMax - cardsLeftMin;
+    const int maxColsInRow = (outActiveCount + cardRows - 1) / cardRows;
+    constexpr float kColGap = 8.0f;
 
-            for (int j = i + 1; j < outActiveCount; ++j)
-            {
-                auto& bj = outLayout[static_cast<size_t> (j)].box;
-                const auto expI = bi.expanded (5.0f);
-                const auto expJ = bj.expanded (5.0f);
-                if (expI.intersects (expJ))
-                {
-                    const float overlapX = juce::jmin (expI.getRight(), expJ.getRight()) - juce::jmax (expI.getX(), expJ.getX());
-                    const float overlapY = juce::jmin (expI.getBottom(), expJ.getBottom()) - juce::jmax (expI.getY(), expJ.getY());
-                    if (overlapY <= overlapX)
-                    {
-                        const float sign = (bi.getCentreY() <= bj.getCentreY()) ? -1.0f : 1.0f;
-                        const float push = overlapY * 0.55f + 0.5f;
-                        bi = bi.translated (0.0f, sign * push).constrainedWithin (safeZone);
-                        bj = bj.translated (0.0f, -sign * push).constrainedWithin (safeZone);
-                    }
-                    else
-                    {
-                        const float sign = (bi.getCentreX() <= bj.getCentreX()) ? -1.0f : 1.0f;
-                        const float push = overlapX * 0.55f + 0.5f;
-                        bi = bi.translated (sign * push, 0.0f).constrainedWithin (safeZone);
-                        bj = bj.translated (-sign * push, 0.0f).constrainedWithin (safeZone);
-                    }
-                }
-            }
+    const float rawCardW = (availCardsW - static_cast<float> (juce::jmax (0, maxColsInRow - 1)) * kColGap)
+                         / static_cast<float> (juce::jmax (1, maxColsInRow));
+    const float cardW = juce::jlimit (96.0f, 148.0f, rawCardW);
+
+    const float availCardsH = juce::jmax (46.0f, cardsBotLimit - cardsTopY);
+    const float rowWireGap = (cardRows == 1) ? 12.0f : ((cardRows == 2) ? 14.0f : 11.0f);
+    const float cardH = juce::jlimit (18.0f, 28.0f, (availCardsH - static_cast<float> (cardRows) * rowWireGap) / static_cast<float> (cardRows));
+
+    for (int row = 0; row < cardRows; ++row)
+    {
+        std::vector<int> rowTaps;
+        for (size_t rank = 0; rank < headOrder.size(); ++rank)
+            if (static_cast<int> (rank) % cardRows == row)
+                rowTaps.push_back (headOrder[rank]);
+
+        const int m = static_cast<int> (rowTaps.size());
+        if (m == 0)
+            continue;
+
+        std::vector<float> xs (static_cast<size_t> (m), cardsLeftMin);
+        for (int k = 0; k < m; ++k)
+        {
+            const float headX = outLayout[static_cast<size_t> (rowTaps[static_cast<size_t> (k)])].headTapePt.x;
+            const float minFeasible = cardsLeftMin + static_cast<float> (k) * (cardW + kColGap);
+            const float maxFeasible = cardsRightMax - static_cast<float> (m - k) * cardW - static_cast<float> (m - 1 - k) * kColGap;
+            xs[static_cast<size_t> (k)] = juce::jlimit (minFeasible, juce::jmax (minFeasible, maxFeasible), headX - cardW * 0.5f);
         }
+
+        for (int k = 1; k < m; ++k)
+            xs[static_cast<size_t> (k)] = juce::jmax (xs[static_cast<size_t> (k)], xs[static_cast<size_t> (k - 1)] + cardW + kColGap);
+        for (int k = m - 2; k >= 0; --k)
+            xs[static_cast<size_t> (k)] = juce::jmin (xs[static_cast<size_t> (k)], xs[static_cast<size_t> (k + 1)] - (cardW + kColGap));
+
+        const float rowY = cardsTopY + static_cast<float> (row) * (cardH + rowWireGap);
+        for (int k = 0; k < m; ++k)
+            outLayout[static_cast<size_t> (rowTaps[static_cast<size_t> (k)])].box = { xs[static_cast<size_t> (k)], rowY, cardW, cardH };
     }
 }
 
@@ -1359,7 +1609,7 @@ void RoutingDiagram::paintSchematic (juce::Graphics& g,
 void RoutingDiagram::paintCircular (juce::Graphics& g,
                                     const std::array<TapLayoutInfo, kNumTaps>& layout,
                                     int activeCount,
-                                    float maxDelayMs,
+                                    float /*maxDelayMs*/,
                                     const TapeLoopMetrics& loop) const
 {
     const auto b = getLocalBounds().toFloat();
@@ -1367,151 +1617,279 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
     const float cx = loop.cx;
     const float cy = loop.cy;
     const float rx = loop.rx;
-    const float ry = loop.ry;
-    const float twoPi = juce::MathConstants<float>::twoPi;
+    const float endR = loop.endR;
+    const float leftCx = loop.leftCx;
+    const float rightCx = loop.rightCx;
+    const float tapeTopY = loop.tapeTopY;
+    const float tapeBotY = loop.tapeBotY;
 
     float feedbackPct = 35.0f;
     if (const auto* fbRaw = proc.getAPVTS().getRawParameterValue ("feedback"))
         feedbackPct = fbRaw->load (std::memory_order_relaxed) * 100.0f;
 
-    // 1. Interior tape transport reels & guide rollers so the loop reads as a physical endless tape transport
-    const float reelOffset = rx * 0.42f;
-    const float reelR = juce::jlimit (26.0f, 46.0f, juce::jmin (rx, ry) * 0.34f);
-    for (float side : { -1.0f, 1.0f })
-    {
-        const float rcx = cx + side * reelOffset;
-        g.setColour (juce::Colour (0xff0d1411));
-        g.fillEllipse (rcx - reelR, cy - reelR, reelR * 2.0f, reelR * 2.0f);
-        g.setColour (juce::Colour (kRdRim));
-        g.drawEllipse (rcx - reelR, cy - reelR, reelR * 2.0f, reelR * 2.0f, 1.2f);
-        g.drawEllipse (rcx - reelR * 0.55f, cy - reelR * 0.55f, reelR * 1.1f, reelR * 1.1f, 0.9f);
+    // 1. Dieter Rams anodized deck plate framing the Watkins Copicat endless-loop mechanism
+    const juce::Rectangle<float> deckPlate (cx - rx - 18.0f,
+                                            juce::jmax (10.0f, tapeTopY - 20.0f),
+                                            (rx + 18.0f) * 2.0f,
+                                            (tapeBotY - juce::jmax (10.0f, tapeTopY - 20.0f)) + 32.0f);
+    g.setColour (juce::Colour (0xff0d1210));
+    g.fillRoundedRectangle (deckPlate, 4.0f);
+    g.setColour (juce::Colour (0xff232d28));
+    g.drawRoundedRectangle (deckPlate.reduced (0.5f), 4.0f, 1.0f);
 
-        for (int spoke = 0; spoke < 3; ++spoke)
-        {
-            const float sa = playheadPhase * twoPi + static_cast<float> (spoke) * (twoPi / 3.0f);
-            g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.35f));
-            g.drawLine (rcx + std::cos (sa) * 4.5f, cy + std::sin (sa) * 4.5f,
-                        rcx + std::cos (sa) * (reelR - 4.0f), cy + std::sin (sa) * (reelR - 4.0f), 1.6f);
-        }
-        g.setColour (juce::Colour (kRdTextSecond));
-        g.fillEllipse (rcx - 3.0f, cy - 3.0f, 6.0f, 6.0f);
+    // Subtle precision corner fasteners on the Braun deck plate
+    g.setColour (juce::Colour (0xff2c3833));
+    for (float fx : { deckPlate.getX() + 7.0f, deckPlate.getRight() - 7.0f })
+        for (float fy : { deckPlate.getY() + 7.0f, deckPlate.getBottom() - 7.0f })
+            g.drawEllipse (fx - 1.8f, fy - 1.8f, 3.6f, 3.6f, 0.9f);
+
+    // 2. Bold Braun TG-60 / Copicat machined platters inside the loop (supply turntable left, strobe flywheel right)
+    const float leftPlatterR  = juce::jlimit (28.0f, 54.0f, endR * 0.60f);
+    const float rightPlatterR = juce::jlimit (32.0f, 62.0f, endR * 0.68f);
+    drawBraunPlatter (g, leftCx + endR * 0.42f,  cy + 1.0f, leftPlatterR,  -playheadPhase, false);
+    drawBraunPlatter (g, rightCx - endR * 0.36f, cy + 1.0f, rightPlatterR, -playheadPhase, true);
+
+    // Watkins Copicat pivoted spring-loaded tensioner arm & upper idler roller
+    {
+        const juce::Point<float> pivotPt (cx - 58.0f, tapeTopY + 20.0f);
+        const juce::Point<float> rollerPt (cx, tapeTopY - 1.0f);
+
+        // Tension spring anchor line
+        g.setColour (juce::Colour (0xff2b3731));
+        g.drawLine (pivotPt.x - 18.0f, pivotPt.y + 4.0f, (pivotPt.x + rollerPt.x) * 0.5f, (pivotPt.y + rollerPt.y) * 0.5f, 1.0f);
+
+        // Machined aluminum tensioner arm
+        g.setColour (juce::Colour (0xff36453e));
+        g.drawLine (pivotPt.x, pivotPt.y, rollerPt.x, rollerPt.y, 3.2f);
+        g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.35f));
+        g.drawLine (pivotPt.x, pivotPt.y, rollerPt.x, rollerPt.y, 1.0f);
+
+        g.setColour (juce::Colour (0xff151d19));
+        g.fillEllipse (pivotPt.x - 4.5f, pivotPt.y - 4.5f, 9.0f, 9.0f);
+        g.setColour (juce::Colour (0xff3c4c44));
+        g.drawEllipse (pivotPt.x - 4.5f, pivotPt.y - 4.5f, 9.0f, 9.0f, 1.0f);
+
+        g.setColour (juce::Colour (0xff16201b));
+        g.fillEllipse (rollerPt.x - 7.0f, rollerPt.y - 7.0f, 14.0f, 14.0f);
+        g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.55f));
+        g.drawEllipse (rollerPt.x - 7.0f, rollerPt.y - 7.0f, 14.0f, 14.0f, 1.15f);
+        g.fillEllipse (rollerPt.x - 1.8f, rollerPt.y - 1.8f, 3.6f, 3.6f);
     }
 
-    // Precision tape guide rollers inside the loop corners
-    for (float ga : { -2.65f, -0.50f, 0.65f })
+    // Precision corner guide posts (left entry + right capstan shaft) + external Copicat rubber pinch roller
+    for (juce::Point<float> gp : { juce::Point<float> (leftCx - endR + 11.0f, cy),
+                                   juce::Point<float> (leftCx - 4.0f, tapeBotY - 11.0f),
+                                   juce::Point<float> (rightCx + endR - 11.0f, cy + 8.0f) })
     {
-        const auto gp = loopPoint (cx, cy, rx - 12.0f, ry - 12.0f, ga);
         g.setColour (juce::Colour (0xff121a16));
-        g.fillEllipse (gp.x - 5.5f, gp.y - 5.5f, 11.0f, 11.0f);
+        g.fillEllipse (gp.x - 5.0f, gp.y - 5.0f, 10.0f, 10.0f);
         g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.45f));
-        g.drawEllipse (gp.x - 5.5f, gp.y - 5.5f, 11.0f, 11.0f, 1.1f);
-        g.fillEllipse (gp.x - 1.6f, gp.y - 1.6f, 3.2f, 3.2f);
+        g.drawEllipse (gp.x - 5.0f, gp.y - 5.0f, 10.0f, 10.0f, 1.05f);
+        g.fillEllipse (gp.x - 1.5f, gp.y - 1.5f, 3.0f, 3.0f);
+    }
+    {
+        // External matte-rubber pinch roller pressing against the lower-right capstan exit
+        const float pinchAng = 0.52f;
+        const juce::Point<float> pinchPt (rightCx + std::cos (pinchAng) * (endR + 10.5f),
+                                          cy + std::sin (pinchAng) * (endR + 10.5f));
+        g.setColour (juce::Colour (0xff151a18));
+        g.fillEllipse (pinchPt.x - 7.5f, pinchPt.y - 7.5f, 15.0f, 15.0f);
+        g.setColour (juce::Colour (0xff3c4a43));
+        g.drawEllipse (pinchPt.x - 7.5f, pinchPt.y - 7.5f, 15.0f, 15.0f, 1.2f);
+        g.setColour (juce::Colour (kRdTextSecond));
+        g.fillEllipse (pinchPt.x - 2.0f, pinchPt.y - 2.0f, 4.0f, 4.0f);
     }
 
-    // Center loop length readout
+    // Center loop-span readout inside the clean middle bay between the two Braun platters
     g.setFont (juce::FontOptions ("Google Sans", 9.0f, juce::Font::bold));
     g.setColour (juce::Colour (kRdTextMuted));
-    g.drawText (formatMsShort (maxDelayMs),
-                juce::Rectangle<float> (cx - 42.0f, cy - 7.0f, 84.0f, 14.0f),
+    g.drawText (formatMsShort (loop.axisMaxMs),
+                juce::Rectangle<float> (cx - 46.0f, cy - 4.0f, 92.0f, 14.0f),
                 juce::Justification::centred, false);
 
-    // 2. Continuous magnetic tape ribbon + animated moving tape-oxide dashes
+    // 3. Recessed Dieter Rams calibrated sliding head-block rail along the bottom tape run
+    const float railLeft  = loop.ersX - 10.0f;
+    const float railRight = loop.headRailEndX + 10.0f;
+    const juce::Rectangle<float> headRail (railLeft, tapeBotY + 1.5f, railRight - railLeft, 19.0f);
+    g.setColour (juce::Colour (0xff0a0e0c));
+    g.fillRoundedRectangle (headRail, 2.0f);
+    g.setColour (juce::Colour (0xff26332c));
+    g.drawRoundedRectangle (headRail.reduced (0.5f), 2.0f, 1.0f);
+
+    // Precision Braun graduation ticks along the playback head track (0 .. 100% of axisMaxMs)
+    const float trackW = juce::jmax (24.0f, loop.headRailEndX - loop.headRailStartX);
+    constexpr int kGradTicks = 40;
+    for (int t = 0; t <= kGradTicks; ++t)
+    {
+        const float tx = loop.headRailStartX + (static_cast<float> (t) / static_cast<float> (kGradTicks)) * trackW;
+        if (tx > rightCx + 4.0f)
+            break;
+        const bool major = (t % 10 == 0);
+        const bool mid   = (t % 5 == 0);
+        const float tickH = major ? 5.2f : (mid ? 3.5f : 2.0f);
+        g.setColour (juce::Colour (kRdAccentGreen).withAlpha (major ? 0.42f : (mid ? 0.26f : 0.15f)));
+        g.drawVerticalLine (juce::roundToInt (tx), headRail.getBottom() - tickH - 1.0f, headRail.getBottom() - 1.0f);
+    }
+
+    // 4. Endless magnetic tape ribbon + counter-clockwise oxide motion marks
     juce::Path tapePath;
-    constexpr int kTapeSteps = 160;
+    constexpr int kTapeSteps = 180;
     for (int k = 0; k <= kTapeSteps; ++k)
     {
-        const auto pt = loopPoint (cx, cy, rx, ry, twoPi * static_cast<float> (k) / static_cast<float> (kTapeSteps));
+        const auto pt = copicatLoopPoint (leftCx, rightCx, cy, endR, static_cast<float> (k) / static_cast<float> (kTapeSteps));
         if (k == 0)
             tapePath.startNewSubPath (pt);
         else
             tapePath.lineTo (pt);
     }
     tapePath.closeSubPath();
-    g.setColour (juce::Colour (0xff0b120f));
+    g.setColour (juce::Colour (0xff09100d));
     g.strokePath (tapePath, juce::PathStrokeType (5.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-    g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.72f));
+    g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.78f));
     g.strokePath (tapePath, juce::PathStrokeType (2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
     constexpr int kTapeMarks = 36;
     for (int m = 0; m < kTapeMarks; ++m)
     {
-        const float a0 = (static_cast<float> (m) / static_cast<float> (kTapeMarks) + playheadPhase) * twoPi;
-        const float a1 = a0 + 0.045f;
-        g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.38f));
-        const auto m0 = loopPoint (cx, cy, rx - 3.0f, ry - 3.0f, a0);
-        const auto m1 = loopPoint (cx, cy, rx - 3.0f, ry - 3.0f, a1);
-        g.drawLine (m0.x, m0.y, m1.x, m1.y, 1.3f);
+        const float u0 = static_cast<float> (m) / static_cast<float> (kTapeMarks) + playheadPhase;
+        const auto m0 = copicatLoopPoint (leftCx, rightCx, cy, endR - 2.6f, u0);
+        const auto m1 = copicatLoopPoint (leftCx, rightCx, cy, endR - 2.6f, u0 + 0.008f);
+        g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.36f));
+        g.drawLine (m0.x, m0.y, m1.x, m1.y, 1.25f);
     }
 
-    // 3. Record Head (REC) + LS-2 "INPUT ->" terminal at top-left of tape loop
-    const auto recTapePt = loopPoint (cx, cy, rx, ry, loop.recAngle);
-    const auto recNorm = loopNormal (cx, cy, rx, ry, loop.recAngle);
-    const auto recOuterPt = recTapePt + recNorm * 14.0f;
-
-    const float inTipX = juce::jmax (74.0f, recOuterPt.x - 28.0f);
-    const float inY = juce::jmax (28.0f, recOuterPt.y - 6.0f);
-    drawLs2InputTerminal (g, inTipX, inY);
-    g.setColour (juce::Colour (kRdTextPrimary).withAlpha (0.8f));
-    g.drawLine (inTipX + 2.0f, inY, recOuterPt.x, recOuterPt.y, 1.8f);
-    drawMagneticTapeHead (g, recTapePt, recNorm, 0.0f, true, true, false);
-
-    g.setFont (juce::FontOptions ("Google Sans", 8.0f, juce::Font::bold));
-    g.setColour (juce::Colour (kRdTextPrimary));
-    g.drawText ("REC",
-                juce::Rectangle<float> (recOuterPt.x - 14.0f, recOuterPt.y - 18.0f, 28.0f, 11.0f),
-                juce::Justification::centred, false);
-
-    // 4. Right-side summing node (+) + LS-2 "-> OUTPUT" terminal positioned snugly beside the tape loop
-    float maxTagRight = cx + rx + 40.0f;
-    for (int i = 0; i < activeCount; ++i)
-        maxTagRight = juce::jmax (maxTagRight, layout[static_cast<size_t> (i)].box.getRight());
-
-    const float outCollectX = juce::jmin (W - 104.0f, maxTagRight + 34.0f);
-    const float outArrowTailX = outCollectX + 14.0f;
-    const juce::Point<float> outCollectPt (outCollectX, cy);
-
-    // Output wires: each card leaves to the right, runs down its own vertical lane, and joins the
-    // output node on one shared line. Cards farther from the node's height use lanes closer to the
-    // node, so wires never cross. Corners are rounded.
+    // Feedback return pill & return chevron on the upper return span
     {
-        std::vector<int> wired;
+        const juce::Point<float> fbPt (cx + rx * 0.34f, tapeTopY - 4.0f);
+        drawArrowHead (g, { cx - rx * 0.34f, tapeTopY - 4.0f }, juce::MathConstants<float>::pi, 5.4f, 3.1f,
+                       juce::Colour (kRdAccentGreen).withAlpha (feedbackPct > 0.5f ? 0.78f : 0.32f));
+        const juce::String fbPrefix = proc.isFeedbackAllTaps() ? "FB ALL " : "FB LAST ";
+        drawTimePillOnConnector (g, fbPt, fbPrefix + juce::String (juce::roundToInt (feedbackPct)) + "%", feedbackPct > 0.5f);
+    }
+
+    // 5. Fixed bottom-left Erase (ERS) + Record (REC) heads & left-side "INPUT ->" feed
+    {
+        const juce::Rectangle<float> ersBlock (loop.ersX - 4.5f, tapeBotY + 1.0f, 9.0f, 11.5f);
+        g.setColour (juce::Colour (0xff151b18));
+        g.fillRoundedRectangle (ersBlock, 1.2f);
+        g.setColour (juce::Colour (0xff44524b));
+        g.drawRoundedRectangle (ersBlock, 1.2f, 1.0f);
+        g.setColour (juce::Colour (kRdSoloAmber).withAlpha (0.75f));
+        g.drawLine (loop.ersX, tapeBotY, loop.ersX, tapeBotY + 3.0f, 1.5f);
+
+        const juce::Point<float> recTapePt (loop.recX, tapeBotY);
+        const juce::Point<float> recNorm (0.0f, 1.0f);
+        drawMagneticTapeHead (g, recTapePt, recNorm, 0.0f, true, true, false);
+
+        // Route INPUT -> cleanly underneath the head-block rail and up into the rear of REC (never crossing ERS)
+        const float inTipX = juce::jmax (74.0f, deckPlate.getX() - 22.0f);
+        const float inY = headRail.getBottom() + 7.5f;
+        drawLs2InputTerminal (g, inTipX, inY);
+
+        juce::Path inWire;
+        inWire.startNewSubPath (inTipX + 2.0f, inY);
+        inWire.lineTo (loop.recX, inY);
+        inWire.lineTo (loop.recX, tapeBotY + 16.5f);
+        g.setColour (juce::Colour (kRdTextPrimary).withAlpha (0.82f));
+        g.strokePath (inWire.createPathWithRoundedCorners (5.0f),
+                      juce::PathStrokeType (1.7f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+        g.setFont (juce::FontOptions ("Google Sans", 7.8f, juce::Font::bold));
+        g.setColour (juce::Colour (kRdTextPrimary));
+        g.drawText ("REC", juce::Rectangle<float> (loop.recX - 13.0f, tapeBotY - 13.5f, 26.0f, 10.0f),
+                    juce::Justification::centred, false);
+    }
+
+    // 6. Right-side summing node (+) + "-> OUTPUT" with rounded, non-crossing inter-row traces (zero wires behind cards)
+    float maxTagRight = cx + rx;
+    float minCardY = tapeBotY + 40.0f;
+    float maxCardY = tapeBotY + 68.0f;
+    for (int i = 0; i < activeCount; ++i)
+    {
+        const auto& bx = layout[static_cast<size_t> (i)].box;
+        maxTagRight = juce::jmax (maxTagRight, bx.getRight());
+        if (i == 0)
+        {
+            minCardY = bx.getY();
+            maxCardY = bx.getBottom();
+        }
+        else
+        {
+            minCardY = juce::jmin (minCardY, bx.getY());
+            maxCardY = juce::jmax (maxCardY, bx.getBottom());
+        }
+    }
+
+    const float outCollectX = juce::jmin (W - 96.0f, juce::jmax (deckPlate.getRight() + 18.0f, maxTagRight + 38.0f));
+    const float outCollectY = 0.5f * (minCardY + maxCardY);
+    const float outArrowTailX = outCollectX + 14.0f;
+    const juce::Point<float> outCollectPt (outCollectX, outCollectY);
+
+    {
+        struct OutTrace
+        {
+            int tap = 0;
+            int row = 0;
+            float exitX = 0.0f;
+            float chanY = 0.0f;
+        };
+        std::array<int, 4> rowCount {};
+        std::array<float, 4> rowBottom {};
         for (int i = 0; i < activeCount; ++i)
         {
-            const bool isChainEnd = (i == activeCount - 1) || ! layout[static_cast<size_t> (i + 1)].isSerial;
-            if (isChainEnd && layout[static_cast<size_t> (i)].audible)
-                wired.push_back (i);
+            const int r = juce::jlimit (0, 3, layout[static_cast<size_t> (i)].cardRow);
+            rowBottom[static_cast<size_t> (r)] = juce::jmax (rowBottom[static_cast<size_t> (r)],
+                                                             layout[static_cast<size_t> (i)].box.getBottom());
         }
 
-        std::stable_sort (wired.begin(), wired.end(), [&] (int a, int b)
+        // Order cards right-to-left within each row so drop-down stems into that row's under-channel never cross
+        std::vector<int> audibleEnds;
+        for (int rank = activeCount - 1; rank >= 0; --rank)
         {
-            return std::abs (layout[static_cast<size_t> (a)].box.getCentreY() - cy)
-                 < std::abs (layout[static_cast<size_t> (b)].box.getCentreY() - cy);
+            const int tapIdx = loop.order[static_cast<size_t> (rank)];
+            const bool isChainEnd = (tapIdx == activeCount - 1) || ! layout[static_cast<size_t> (tapIdx + 1)].isSerial;
+            if (isChainEnd && layout[static_cast<size_t> (tapIdx)].audible)
+                audibleEnds.push_back (tapIdx);
+        }
+
+        std::vector<OutTrace> traces;
+        traces.reserve (audibleEnds.size());
+        for (int tapIdx : audibleEnds)
+        {
+            const auto& bx = layout[static_cast<size_t> (tapIdx)].box;
+            const int r = juce::jlimit (0, 3, layout[static_cast<size_t> (tapIdx)].cardRow);
+            const int idxInRow = rowCount[static_cast<size_t> (r)]++;
+            const float chanY = rowBottom[static_cast<size_t> (r)] + 3.5f + static_cast<float> (idxInRow) * 1.9f;
+            traces.push_back ({ tapIdx, r, bx.getRight() - 10.0f, chanY });
+        }
+
+        std::stable_sort (traces.begin(), traces.end(), [&] (const OutTrace& a, const OutTrace& b)
+        {
+            return std::abs (a.chanY - outCollectY) < std::abs (b.chanY - outCollectY);
         });
 
         const float laneMin = maxTagRight + 10.0f;
-        const float laneMax = outCollectX - 16.0f;
-        const float laneStep = wired.size() > 1
-                                   ? juce::jlimit (2.0f, 6.0f, (laneMax - laneMin) / static_cast<float> (wired.size() - 1))
+        const float laneMax = juce::jmax (laneMin, outCollectX - 14.0f);
+        const float laneStep = traces.size() > 1
+                                   ? juce::jlimit (1.8f, 5.0f, (laneMax - laneMin) / static_cast<float> (traces.size() - 1))
                                    : 0.0f;
 
-        for (size_t k = 0; k < wired.size(); ++k)
+        for (size_t k = 0; k < traces.size(); ++k)
         {
-            const auto& box = layout[static_cast<size_t> (wired[k])].box;
-            const float yc = box.getCentreY();
+            const auto& tr = traces[k];
+            const auto& bx = layout[static_cast<size_t> (tr.tap)].box;
             const float laneX = juce::jmin (laneMin + static_cast<float> (k) * laneStep, laneMax);
 
             juce::Path wire;
-            wire.startNewSubPath (box.getRight(), yc);
-            if (std::abs (yc - cy) > 1.0f)
-            {
-                wire.lineTo (laneX, yc);
-                wire.lineTo (laneX, cy);
-            }
-            wire.lineTo (outCollectPt.x - 8.0f, cy);
+            wire.startNewSubPath (tr.exitX, bx.getBottom());
+            wire.lineTo (tr.exitX, tr.chanY);
+            wire.lineTo (laneX, tr.chanY);
+            wire.lineTo (laneX, outCollectY);
+            wire.lineTo (outCollectPt.x - 8.0f, outCollectY);
 
-            g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.4f));
-            g.strokePath (wire.createPathWithRoundedCorners (8.0f),
-                          juce::PathStrokeType (1.3f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.42f));
+            g.strokePath (wire.createPathWithRoundedCorners (6.5f),
+                          juce::PathStrokeType (1.25f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
     }
 
@@ -1521,78 +1899,114 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
     g.drawEllipse (outCollectPt.x - 8.0f, outCollectPt.y - 8.0f, 16.0f, 16.0f, 1.3f);
     g.setFont (juce::FontOptions ("Google Sans", 10.0f, juce::Font::bold));
     g.drawText ("+", juce::Rectangle<float> (outCollectPt.x - 8.0f, outCollectPt.y - 8.5f, 16.0f, 16.0f), juce::Justification::centred, false);
-    g.drawLine (outCollectPt.x + 8.0f, outCollectPt.y, outArrowTailX - 2.0f, cy, 1.8f);
-    drawLs2OutputTerminal (g, outArrowTailX, cy);
+    g.drawLine (outCollectPt.x + 8.0f, outCollectPt.y, outArrowTailX - 2.0f, outCollectPt.y, 1.8f);
+    drawLs2OutputTerminal (g, outArrowTailX, outCollectPt.y);
 
-    // 5. MS labels on the tape/serial lines BETWEEN consecutive heads + head-to-tag stems + physical playback heads
+    // 7. Rounded head-to-card stems, bottom sliding magnetic playback heads, and clickable MS time pills
     for (int rank = 0; rank < activeCount; ++rank)
     {
         const int tapIdx = loop.order[static_cast<size_t> (rank)];
         const auto& info = layout[static_cast<size_t> (tapIdx)];
-        const float prevAng = (rank == 0) ? loop.recAngle
-                                          : layout[static_cast<size_t> (loop.order[static_cast<size_t> (rank - 1)])].headAngle;
-        const float currAng = info.headAngle;
-        const float midAng = 0.5f * (prevAng + currAng);
 
-        // Directional chevron on the tape entering this head
-        const float enterAng = currAng - 0.07f;
-        const auto enterPt = loopPoint (cx, cy, rx, ry, enterAng);
-        const auto enterNext = loopPoint (cx, cy, rx, ry, enterAng + 0.02f);
-        const float tangentAng = std::atan2 (enterNext.y - enterPt.y, enterNext.x - enterPt.x);
-        drawArrowHead (g, enterPt, tangentAng, 5.2f, 3.0f,
-                       info.audible ? juce::Colour (kRdAccentGreen) : juce::Colour (kRdWireDim));
+        // Stem from rear of magnetic head on the bottom rail down to top of its tap card
+        const auto headRear = info.headTapePt + info.headNormal * 15.0f;
+        const float cardAnchorX = juce::jlimit (info.box.getX() + 10.0f, info.box.getRight() - 10.0f, headRear.x);
+        const float bendY = headRear.y + 8.0f + static_cast<float> (info.cardRow) * 2.5f;
+
+        juce::Path stem;
+        stem.startNewSubPath (headRear);
+        if (std::abs (cardAnchorX - headRear.x) > 1.5f)
+        {
+            stem.lineTo (headRear.x, bendY);
+            stem.lineTo (cardAnchorX, bendY);
+        }
+        stem.lineTo (cardAnchorX, info.box.getY());
+
+        const bool headHot = (hoveredHead == tapIdx || draggingHeadTap == tapIdx || hoveredTap == tapIdx || activeTap == tapIdx);
+        g.setColour ((info.audible ? juce::Colour (kRdAccentGreen) : juce::Colour (kRdWireDim)).withAlpha (headHot ? 0.85f : 0.48f));
+        g.strokePath (stem.createPathWithRoundedCorners (5.0f),
+                      juce::PathStrokeType (headHot ? 1.5f : 1.15f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+
+    auto findFreePillCentre = [&] (juce::Point<float> preferred, const juce::String& labelText) -> juce::Point<float>
+    {
+        g.setFont (juce::FontOptions ("Google Sans", 9.0f, juce::Font::bold));
+        const float pw = juce::jmax (38.0f, std::ceil (juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), labelText)) + 8.0f);
+        auto pt = preferred;
+        for (int tier = 0; tier < 4; ++tier)
+        {
+            const juce::Rectangle<float> cand (pt.x - pw * 0.5f - 2.0f, pt.y - 8.0f, pw + 4.0f, 16.0f);
+            bool clash = false;
+            for (int p = 0; p < numPillHits; ++p)
+            {
+                if (pillHits[static_cast<size_t> (p)].rect.intersects (cand))
+                {
+                    clash = true;
+                    break;
+                }
+            }
+            if (! clash)
+                break;
+            pt.y -= 15.5f;
+        }
+        return pt;
+    };
+
+    for (int rank = 0; rank < activeCount; ++rank)
+    {
+        const int tapIdx = loop.order[static_cast<size_t> (rank)];
+        const auto& info = layout[static_cast<size_t> (tapIdx)];
+        const float prevX = (rank == 0) ? loop.recX
+                                        : layout[static_cast<size_t> (loop.order[static_cast<size_t> (rank - 1)])].headTapePt.x;
+        const float currX = info.headTapePt.x;
+
+        // Tape direction chevron entering heads along the bottom run
+        if (currX - prevX > 26.0f && info.headTapePt.x <= rightCx)
+            drawArrowHead (g, { currX - 8.5f, tapeBotY }, 0.0f, 4.8f, 2.8f,
+                           info.audible ? juce::Colour (kRdAccentGreen) : juce::Colour (kRdWireDim));
+
+        const bool headHighlight = (hoveredHead == tapIdx || draggingHeadTap == tapIdx || hoveredTap == tapIdx || activeTap == tapIdx);
+        drawMagneticTapeHead (g, info.headTapePt, info.headNormal, info.pulse, false, info.audible, headHighlight, tapIdx + 1);
 
         if (info.isSerial && rank > 0)
         {
-            // Smooth curved serial head-to-head cascade jumper inside the tape rim with MS written on the line between heads
+            // Curved serial cascade jumper arching above the bottom tape line inside the clean lower bay
             const auto& prevInfo = layout[static_cast<size_t> (loop.order[static_cast<size_t> (rank - 1)])];
             const juce::Point<float> p0 = prevInfo.headTapePt;
             const juce::Point<float> p2 = info.headTapePt;
-            const auto ctrl = loopPoint (cx, cy, rx * 0.66f, ry * 0.64f, midAng);
+            const juce::Point<float> rawMid (0.5f * (p0.x + p2.x), tapeBotY - 19.0f);
+            const auto labelStr = formatMsShort (info.segmentMs);
+            const auto pillPt = findFreePillCentre (rawMid, labelStr);
+            const juce::Point<float> ctrl (pillPt.x, 2.0f * pillPt.y - 0.5f * (p0.y + p2.y));
 
             juce::Path serialArc;
             serialArc.startNewSubPath (p0);
             serialArc.quadraticTo (ctrl, p2);
 
             const auto sCol = info.audible ? juce::Colour (kRdAccentGreen) : juce::Colour (kRdWireDim);
-            g.setColour (sCol.withAlpha (info.audible ? 0.92f : 0.45f));
-            g.strokePath (serialArc, juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.setColour (sCol.withAlpha (info.audible ? 0.90f : 0.45f));
+            g.strokePath (serialArc, juce::PathStrokeType (1.65f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-            const juce::Point<float> midSerialPt = (p0 + ctrl * 2.0f + p2) * 0.25f;
-            addPill (drawTimePillOnConnector (g, midSerialPt, formatMsShort (info.segmentMs), info.audible), tapIdx, 0.0f, info.segmentMs);
+            addPill (drawTimePillOnConnector (g, pillPt, labelStr, info.audible), tapIdx, 0.0f, info.segmentMs);
         }
         else
         {
-            // Parallel head: MS written directly on the tape line segment between the previous head and this head
-            const auto midTapePt = loopPoint (cx, cy, rx, ry, midAng);
+            // Parallel head MS pill placed cleanly above the bottom tape segment (auto-tiered if crowded)
+            const float segMidX = 0.5f * (prevX + currX);
             const juce::String msLabel = (rank == 0)
                                              ? formatMsShort (info.segmentMs)
                                              : ("+" + formatMsShort (info.segmentMs));
-            addPill (drawTimePillOnConnector (g, midTapePt, msLabel, info.audible), tapIdx, info.segmentBaseMs, info.segmentMs);
+            const auto pillPt = findFreePillCentre ({ segMidX, tapeBotY - 13.0f }, msLabel);
+            if (tapeBotY - pillPt.y > 16.0f)
+            {
+                g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.28f));
+                g.drawLine (segMidX, pillPt.y + 7.0f, segMidX, tapeBotY - 2.0f, 0.9f);
+            }
+            addPill (drawTimePillOnConnector (g, pillPt, msLabel, info.audible), tapIdx, info.segmentBaseMs, info.segmentMs);
         }
-
-        // Short lead wire from the rear of the magnetic head to its label/level tag
-        const auto headRear = info.headTapePt + info.headNormal * 13.5f;
-        const auto tagAnchor = info.box.getConstrainedPoint (headRear);
-        g.setColour ((info.audible ? juce::Colour (kRdAccentGreen) : juce::Colour (kRdWireDim)).withAlpha (0.65f));
-        g.drawLine (headRear.x, headRear.y, tagAnchor.x, tagAnchor.y, 1.3f);
-
-        // Physical magnetic playback head (pulses when playing)
-        drawMagneticTapeHead (g, info.headTapePt, info.headNormal, info.pulse, false,
-                              info.audible, (hoveredTap == tapIdx || activeTap == tapIdx));
     }
 
-    // Feedback return label on the left return tape arc (from last head back into REC)
-    if (activeCount > 0)
-    {
-        const float lastAng = layout[static_cast<size_t> (loop.order[static_cast<size_t> (activeCount - 1)])].headAngle;
-        const float returnMidAng = 0.5f * (lastAng + (loop.recAngle + twoPi));
-        const auto fbTapePt = loopPoint (cx, cy, rx, ry, returnMidAng);
-        const juce::String fbPrefix = proc.isFeedbackAllTaps() ? "FB ALL " : "FB LAST ";
-        drawTimePillOnConnector (g, fbTapePt, fbPrefix + juce::String (juce::roundToInt (feedbackPct)) + "%", feedbackPct > 0.5f);
-    }
-
-    // 6. Head label/level tags (pulse in sync with their magnetic heads)
+    // 8. Tap strip cards in clean Dieter Rams rows below the bottom head block
     for (int i = 0; i < activeCount; ++i)
     {
         const auto& info = layout[static_cast<size_t> (i)];
@@ -1603,7 +2017,7 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
         drawTapBlockCard (g, info.box, i, title, info.gainLinear,
                           info.cpuPercent, info.ramBytes, info.pulse, true,
                           info.isSerial, info.audible, info.muted, info.soloed, info.hasPlugin,
-                          (hoveredTap == i || activeTap == i));
+                          (hoveredTap == i || activeTap == i || hoveredHead == i || draggingHeadTap == i));
     }
 }
 
@@ -1616,21 +2030,28 @@ void RoutingDiagram::resized()
 void RoutingDiagram::mouseMove (const juce::MouseEvent& e)
 {
     const int pill = hitTestTimePill (e.position);
-    const int hit = pill >= 0 ? -1 : hitTestTapNode (e.position);
-    if (hit != hoveredTap || pill != hoveredPill)
+    const int head = pill >= 0 ? -1 : hitTestTapeHead (e.position);
+    const int hit  = (pill >= 0 || head >= 0) ? -1 : hitTestTapNode (e.position);
+    setMouseCursor ((pill >= 0 || head >= 0) ? juce::MouseCursor::PointingHandCursor
+                                             : juce::MouseCursor::NormalCursor);
+
+    if (hit != hoveredTap || pill != hoveredPill || head != hoveredHead)
     {
         hoveredTap = hit;
         hoveredPill = pill;
+        hoveredHead = head;
         repaint();
     }
 }
 
 void RoutingDiagram::mouseExit (const juce::MouseEvent&)
 {
-    if (hoveredTap != -1 || hoveredPill != -1)
+    setMouseCursor (juce::MouseCursor::NormalCursor);
+    if (hoveredTap != -1 || hoveredPill != -1 || hoveredHead != -1)
     {
         hoveredTap = -1;
         hoveredPill = -1;
+        hoveredHead = -1;
         repaint();
     }
 }
@@ -1646,12 +2067,34 @@ void RoutingDiagram::mouseDown (const juce::MouseEvent& e)
     {
         activeTap = -1;
         hoveredTap = -1;
+        draggingHeadTap = -1;
         dragThresholdMet = false;
+        return;
+    }
+
+    const int hitHead = hitTestTapeHead (e.position);
+    if (hitHead >= 0)
+    {
+        dragLockedLoopMaxMs = 0.0f;
+        std::array<TapLayoutInfo, kNumTaps> layout {};
+        int active = 0, chains = 0;
+        float maxMs = 500.0f;
+        computeLayout (layout, active, chains, maxMs);
+        dragLockedLoopMaxMs = juce::jmax (20.0f, maxMs);
+
+        draggingHeadTap = hitHead;
+        hoveredHead = hitHead;
+        activeTap = -1;
+        hoveredTap = -1;
+        dragThresholdMet = false;
+        mouseDownPos = e.position;
+        repaint();
         return;
     }
 
     activeTap = hitTestTapNode (e.position);
     hoveredTap = activeTap;
+    draggingHeadTap = -1;
     dragThresholdMet = false;
     mouseDownPos = e.position;
 
@@ -1665,6 +2108,29 @@ void RoutingDiagram::mouseDown (const juce::MouseEvent& e)
 
 void RoutingDiagram::mouseDrag (const juce::MouseEvent& e)
 {
+    if (draggingHeadTap >= 0 && draggingHeadTap < proc.getActiveTapCount())
+    {
+        if (! dragThresholdMet)
+        {
+            if (e.position.getDistanceSquaredFrom (mouseDownPos) < 9.0f)
+                return;
+
+            dragThresholdMet = true;
+            auto& apvts = proc.getAPVTS();
+            activeSubdivGestureParam    = apvts.getParameter (rdTapParamId (draggingHeadTap, "subdiv"));
+            activeFreeRatioGestureParam = apvts.getParameter (rdTapParamId (draggingHeadTap, "freeRatio"));
+            activeFreeFlagGestureParam  = apvts.getParameter (rdTapParamId (draggingHeadTap, "freeTime"));
+            if (activeSubdivGestureParam != nullptr)    activeSubdivGestureParam->beginChangeGesture();
+            if (activeFreeRatioGestureParam != nullptr) activeFreeRatioGestureParam->beginChangeGesture();
+            if (activeFreeFlagGestureParam != nullptr)  activeFreeFlagGestureParam->beginChangeGesture();
+            setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+        }
+
+        updateHeadDragTime (e.position, e.mods.isShiftDown());
+        repaint();
+        return;
+    }
+
     if (activeTap < 0 || activeTap >= proc.getActiveTapCount())
         return;
 
@@ -1700,6 +2166,42 @@ void RoutingDiagram::mouseUp (const juce::MouseEvent& e)
             else
                 beginTimeEdit (pill);
         }
+        return;
+    }
+
+    if (draggingHeadTap >= 0)
+    {
+        const bool wasDragged = dragThresholdMet;
+        const int releasedHead = draggingHeadTap;
+        endActiveGesture();
+        draggingHeadTap = -1;
+        dragThresholdMet = false;
+        dragLockedLoopMaxMs = 0.0f;
+        setMouseCursor (hitTestTapeHead (e.position) >= 0 ? juce::MouseCursor::PointingHandCursor
+                                                          : juce::MouseCursor::NormalCursor);
+
+        if (! wasDragged && e.getNumberOfClicks() == 1 && releasedHead >= 0 && releasedHead < proc.getActiveTapCount())
+        {
+            if (hitTestTapeHead (e.position) == releasedHead)
+            {
+                if (e.mods.isShiftDown())
+                {
+                    quantizeTapDelay (releasedHead);
+                }
+                else
+                {
+                    for (int p = 0; p < numPillHits; ++p)
+                    {
+                        if (pillHits[static_cast<size_t> (p)].tap == releasedHead)
+                        {
+                            beginTimeEdit (p);
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        repaint();
         return;
     }
 
@@ -1741,8 +2243,10 @@ void RoutingDiagram::mouseDoubleClick (const juce::MouseEvent& e)
     if (hitTestTimePill (e.position) >= 0)
         return;
 
+    cancelTimeEdit();
     cancelNameEdit();
-    const int hit = hitTestTapNode (e.position);
+    const int headHit = hitTestTapeHead (e.position);
+    const int hit = headHit >= 0 ? headHit : hitTestTapNode (e.position);
     if (hit >= 0 && onOpenTapGui != nullptr)
         onOpenTapGui (hit);
 }

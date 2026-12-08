@@ -1743,7 +1743,7 @@ public:
 
 void testMacroParameterPickerAndUserPresets()
 {
-    EXPECT_TRUE (juce::String (JucePlugin_VersionString) == "1.5.8");
+    EXPECT_TRUE (juce::String (JucePlugin_VersionString) == "1.5.9");
 
     MegaDelayProcessor proc;
     proc.prepareToPlay (48000.0, 128);
@@ -2891,6 +2891,65 @@ void testRemainingAuditFixes17To25()
         EXPECT_TRUE (listener.ends == 2);
     }
 }
+
+void testCopicatBottomHeadsAndHeadTimeDrag()
+{
+    MegaDelayProcessor proc;
+    proc.prepareToPlay (48000.0, 128);
+    proc.setActiveTapCount (6);
+    setFloatParam (proc, "timeMs", 500.0f);
+
+    RoutingDiagram rd (proc);
+    rd.setBounds (0, 0, 1200, 500);
+    rd.setCircularMode (true);
+    (void) rd.createComponentSnapshot (rd.getLocalBounds());
+
+    // 1. All playback heads sit along the bottom run of the tape loop (ordered left-to-right with increasing delay),
+    //    and none sit on the upper half of the tape loop.
+    float prevHeadX = -1.0f;
+    for (int i = 0; i < 6; ++i)
+    {
+        const auto hp = rd.getTapHeadPosition (i);
+        EXPECT_TRUE (hp.y >= 180.0f);
+        EXPECT_TRUE (hp.x > prevHeadX);
+        prevHeadX = hp.x;
+    }
+
+    auto& desktop = juce::Desktop::getInstance();
+    auto src = desktop.getMainMouseSource();
+    const auto leftBtn = juce::ModifierKeys::leftButtonModifier;
+    const auto shiftLeftBtn = juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::shiftModifier);
+    const auto now = juce::Time::getCurrentTime();
+
+    // 2. Dragging playback head 1 rightward along the tape loop changes its delay time (free ms), NOT its gain!
+    const float gainBefore = getRawParam (proc, "tap1gain");
+    const float msBefore = proc.getTapEffectiveDelayMs (1);
+    const auto head1Start = rd.getTapHeadPosition (1);
+    const auto dragRightPt = head1Start + juce::Point<float> (140.0f, 0.0f);
+
+    rd.mouseDown (juce::MouseEvent (src, head1Start, leftBtn, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &rd, &rd, now, head1Start, now, 1, false));
+    rd.mouseDrag (juce::MouseEvent (src, dragRightPt, leftBtn, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &rd, &rd, now, head1Start, now, 1, false));
+    rd.mouseUp   (juce::MouseEvent (src, dragRightPt, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &rd, &rd, now, head1Start, now, 1, false));
+
+    EXPECT_TRUE (proc.isTapUsingFreeTime (1));
+    EXPECT_TRUE (proc.getTapEffectiveDelayMs (1) > msBefore + 60.0f);
+    EXPECT_NEAR (getRawParam (proc, "tap1gain"), gainBefore, 1.0e-4);
+
+    // 3. Shift-dragging playback head 1 quantizes it back to a musical subdivision (clears free-time override)
+    const auto head1FreePos = rd.getTapHeadPosition (1);
+    const auto dragSnapLeft = head1FreePos + juce::Point<float> (-110.0f, 0.0f);
+    rd.mouseDown (juce::MouseEvent (src, head1FreePos, shiftLeftBtn, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &rd, &rd, now, head1FreePos, now, 1, false));
+    rd.mouseDrag (juce::MouseEvent (src, dragSnapLeft, shiftLeftBtn, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &rd, &rd, now, head1FreePos, now, 1, false));
+    rd.mouseUp   (juce::MouseEvent (src, dragSnapLeft, juce::ModifierKeys (juce::ModifierKeys::shiftModifier), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &rd, &rd, now, head1FreePos, now, 1, false));
+
+    EXPECT_TRUE (! proc.isTapUsingFreeTime (1));
+    const float snappedMs = proc.getTapEffectiveDelayMs (1);
+    bool matchesSubdiv = false;
+    for (int s = 0; s < kNumSubdivs; ++s)
+        if (std::abs (snappedMs - 500.0f * kSubdivTable[static_cast<size_t> (s)].multiplier) < 1.0f)
+            matchesSubdiv = true;
+    EXPECT_TRUE (matchesSubdiv);
+}
 } // namespace
 
 int main (int argc, char** argv)
@@ -2905,6 +2964,7 @@ int main (int argc, char** argv)
     testIdleViewsSkipRepaint();
     testAuditFixes();
     testRemainingAuditFixes17To25();
+    testCopicatBottomHeadsAndHeadTimeDrag();
     testEditorDynamicShrinkLinearSlidersAndLabels();
     testNaNAndInfDoNotPoisonTapFilters();
     testTimelineDragThresholdAndGestures();
