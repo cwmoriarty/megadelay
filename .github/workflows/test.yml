@@ -12,19 +12,45 @@ permissions:
 
 jobs:
   macos_tests:
-    name: Build and test (macOS arm64)
+    name: Build, test & auval (macOS arm64)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
+      - name: Cache JUCE 9.0.6
+        id: cache-juce
+        uses: actions/cache@v4
+        with:
+          path: ~/JUCE
+          key: juce-9.0.6-${{ runner.os }}
+
       - name: Clone JUCE 9.0.6
+        if: steps.cache-juce.outputs.cache-hit != 'true'
         run: |
           git clone --depth 1 --branch 9.0.6 https://github.com/juce-framework/JUCE.git "$HOME/JUCE"
 
+      - name: Install ccache
+        run: brew install ccache
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/ccache
+          key: ccache-tests-${{ runner.os }}-${{ hashFiles('CMakeLists.txt') }}-${{ github.sha }}
+          restore-keys: |
+            ccache-tests-${{ runner.os }}-${{ hashFiles('CMakeLists.txt') }}-
+            ccache-tests-${{ runner.os }}-
+
       - name: Configure and build
         run: |
-          cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64
-          cmake --build build --config Release --target MegaDelayTests --parallel
+          ccache --set-config=max_size=1.5G
+          cmake -B build -S . \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build build --config Release --target MegaDelayTests MegaDelay_AU --parallel
+          ccache --show-stats
 
       - name: Run headless tests
         run: |
@@ -35,3 +61,20 @@ jobs:
           else
             echo "MegaDelayTests binary not found" && exit 1
           fi
+
+      - name: Validate AudioUnit with auval
+        run: |
+          AU_SRC=""
+          if [ -d "build/MegaDelay_artefacts/Release/AU/MegaDelay MD-1.component" ]; then
+            AU_SRC="build/MegaDelay_artefacts/Release/AU/MegaDelay MD-1.component"
+          elif [ -d "build/MegaDelay_artefacts/AU/MegaDelay MD-1.component" ]; then
+            AU_SRC="build/MegaDelay_artefacts/AU/MegaDelay MD-1.component"
+          else
+            echo "MegaDelay MD-1.component not found" && exit 1
+          fi
+          mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
+          rm -rf "$HOME/Library/Audio/Plug-Ins/Components/MegaDelay MD-1.component"
+          cp -R "$AU_SRC" "$HOME/Library/Audio/Plug-Ins/Components/"
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 1
+          auval -v aufx Mdly Cwma

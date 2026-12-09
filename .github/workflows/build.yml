@@ -43,16 +43,40 @@ jobs:
             echo "Input version ${{ inputs.version }} does not match CMakeLists.txt version $CMAKE_VERSION" && exit 1
           fi
 
+      - name: Cache JUCE 9.0.6
+        id: cache-juce-mac
+        uses: actions/cache@v4
+        with:
+          path: ~/JUCE
+          key: juce-9.0.6-${{ runner.os }}
+
       - name: Clone JUCE 9.0.6
+        if: steps.cache-juce-mac.outputs.cache-hit != 'true'
         run: |
           git clone --depth 1 --branch 9.0.6 https://github.com/juce-framework/JUCE.git "$HOME/JUCE"
 
+      - name: Install ccache
+        run: brew install ccache
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/ccache
+          key: ccache-release-${{ runner.os }}-${{ hashFiles('repo/CMakeLists.txt') }}-${{ github.sha }}
+          restore-keys: |
+            ccache-release-${{ runner.os }}-${{ hashFiles('repo/CMakeLists.txt') }}-
+            ccache-release-${{ runner.os }}-
+
       - name: Configure & Build Release (arm64)
         run: |
+          ccache --set-config=max_size=1.5G
           cmake -B build -S repo \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_OSX_ARCHITECTURES=arm64
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           cmake --build build --config Release --parallel
+          ccache --show-stats
 
       - name: Run headless tests (if present)
         run: |
@@ -115,7 +139,15 @@ jobs:
             exit 1
           }
 
+      - name: Cache JUCE 9.0.6
+        id: cache-juce-win
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/JUCE
+          key: juce-9.0.6-${{ runner.os }}
+
       - name: Clone JUCE 9.0.6
+        if: steps.cache-juce-win.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           $juceDir = "${{ runner.temp }}/JUCE"
