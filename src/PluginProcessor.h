@@ -28,7 +28,7 @@ public:
     bool hasEditor() const override { return true; }
 
     const juce::String getName() const override { return JucePlugin_Name; }
-    bool acceptsMidi() const override { return false; }
+    bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override;
@@ -221,6 +221,32 @@ public:
     bool performRedo();
     void recordUndoCheckpointNow();
     void pollUndoTracker();
+
+    // MIDI Learn & Expression Pedal CC Mapping (RT-safe audio capture + message-thread apply, XML persisted)
+    struct MidiCcMapping
+    {
+        int ccNumber = 1;       // 0..127 (e.g. 1=ModWheel, 11=Expression, 64=Sustain)
+        int channel = 0;        // 0 = Omni, 1..16 = specific MIDI channel
+        juce::String targetId;  // APVTS param ID OR "__warp", "__rubber", "__brake"
+        float minVal = 0.0f;    // normalized [0..1]
+        float maxVal = 1.0f;    // normalized [0..1]
+        bool invert = false;
+    };
+
+    std::vector<MidiCcMapping> getMidiMappings() const;
+    void addOrUpdateMidiMapping (const MidiCcMapping& mapping);
+    void removeMidiMappingAt (int index);
+    void removeMidiMappingsForTarget (const juce::String& targetId);
+    void clearMidiMappings();
+    bool hasMidiMappings() const;
+    void startMidiLearn (const juce::String& targetId);
+    void cancelMidiLearn();
+    bool isMidiLearning() const;
+    juce::String getMidiLearnTargetId() const;
+    int getLastReceivedMidiCc() const noexcept { return lastMidiCcNumber.load (std::memory_order_relaxed); }
+    float getLastReceivedMidiCcValue() const noexcept { return lastMidiCcValue.load (std::memory_order_relaxed); }
+    void pollMidiMappings();
+    static juce::String getMidiTargetDisplayName (const juce::String& targetId);
 
     // User Presets (.mdpreset) on disk
     juce::File getUserPresetsDirectory() const;
@@ -722,6 +748,24 @@ private:
     QuickStateSnapshot pendingUndoCandidate;
     int undoQuietTicks = 0;
     bool suppressUndoCapture = false;
+
+    void syncMomentaryMidiCcAtomics();
+
+    std::array<std::atomic<float>, 128> midiCcValues {};
+    std::array<std::atomic<uint32_t>, 128> midiCcSeq {};
+    std::array<std::atomic<int>, 128> midiCcLastCh {};
+    std::array<uint32_t, 128> lastProcessedMidiCcSeq {};
+    std::atomic<int> lastMidiCcNumber { -1 };
+    std::atomic<float> lastMidiCcValue { 0.0f };
+    std::atomic<int> lastMidiCcChannel { 0 };
+    std::atomic<uint32_t> lastMidiCcCounter { 0 };
+    std::atomic<int> midiWarpCc { -1 };
+    std::atomic<int> midiRubberCc { -1 };
+    std::atomic<int> midiBrakeCc { -1 };
+    mutable juce::CriticalSection midiMapLock;
+    std::vector<MidiCcMapping> midiMappings;
+    juce::String midiLearnTargetId;
+    uint32_t midiLearnStartCounter = 0;
 
     mutable juce::CriticalSection userPresetLock;
     juce::File userPresetsDirOverride;

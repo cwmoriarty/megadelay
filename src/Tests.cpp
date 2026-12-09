@@ -5699,6 +5699,103 @@ void testAbCompareAndUndoRedo()
     verifyTopBarNoOverlap (ed, 120);
 }
 
+void testMidiLearnAndExpressionMapping()
+{
+    MegaDelayProcessor p;
+    EXPECT_TRUE (p.acceptsMidi());
+    p.prepareToPlay (48000.0, 128);
+    EXPECT_TRUE (! p.hasMidiMappings());
+
+    // 1. MIDI Learn captures CC 11 (Expression) onto Feedback
+    p.startMidiLearn ("feedback");
+    EXPECT_TRUE (p.isMidiLearning());
+    EXPECT_TRUE (p.getMidiLearnTargetId() == "feedback");
+    {
+        juce::AudioBuffer<float> buf (2, 128);
+        buf.clear();
+        juce::MidiBuffer midi;
+        midi.addEvent (juce::MidiMessage::controllerEvent (1, 11, 64), 0);
+        gRtHeapAllocCount = 0;
+        gTrackRtHeapAllocs = true;
+        p.processBlock (buf, midi);
+        gTrackRtHeapAllocs = false;
+        EXPECT_TRUE (gRtHeapAllocCount == 0);
+    }
+    p.pollMidiMappings();
+    EXPECT_TRUE (! p.isMidiLearning());
+    EXPECT_TRUE (p.hasMidiMappings());
+    const auto maps = p.getMidiMappings();
+    EXPECT_TRUE (maps.size() == 1 && maps[0].ccNumber == 11 && maps[0].targetId == "feedback");
+
+    // 2. Expression CC 11 drives Feedback across custom range [0.20, 0.80] and inverted
+    auto m = maps[0];
+    m.minVal = 0.20f;
+    m.maxVal = 0.80f;
+    m.invert = true;
+    p.addOrUpdateMidiMapping (m);
+    {
+        juce::AudioBuffer<float> buf (2, 128);
+        buf.clear();
+        juce::MidiBuffer midi;
+        midi.addEvent (juce::MidiMessage::controllerEvent (1, 11, 127), 0); // inverted -> minVal (0.20)
+        p.processBlock (buf, midi);
+    }
+    p.pollMidiMappings();
+    const float fbLow = p.getAPVTS().getParameter ("feedback")->getValue();
+    EXPECT_TRUE (std::abs (fbLow - 0.20f) < 0.02f);
+
+    {
+        juce::AudioBuffer<float> buf (2, 128);
+        buf.clear();
+        juce::MidiBuffer midi;
+        midi.addEvent (juce::MidiMessage::controllerEvent (1, 11, 0), 0); // inverted -> maxVal (0.80)
+        p.processBlock (buf, midi);
+    }
+    p.pollMidiMappings();
+    const float fbHigh = p.getAPVTS().getParameter ("feedback")->getValue();
+    EXPECT_TRUE (std::abs (fbHigh - 0.80f) < 0.02f);
+
+    // 3. Momentary WARP bound to CC 64 triggers directly on audio thread with zero allocations
+    MegaDelayProcessor::MidiCcMapping warpMap;
+    warpMap.ccNumber = 64;
+    warpMap.targetId = "__warp";
+    p.addOrUpdateMidiMapping (warpMap);
+    {
+        juce::AudioBuffer<float> buf (2, 128);
+        buf.clear();
+        juce::MidiBuffer midi;
+        midi.addEvent (juce::MidiMessage::controllerEvent (1, 64, 127), 0);
+        gRtHeapAllocCount = 0;
+        gTrackRtHeapAllocs = true;
+        p.processBlock (buf, midi);
+        gTrackRtHeapAllocs = false;
+        EXPECT_TRUE (gRtHeapAllocCount == 0);
+    }
+    EXPECT_TRUE (p.isMomentaryWarp());
+
+    // 4. State XML round-trip preserves MIDI mappings
+    juce::MemoryBlock state;
+    p.getStateInformation (state);
+    MegaDelayProcessor p2;
+    p2.setStateInformation (state.getData(), static_cast<int> (state.getSize()));
+    const auto restored = p2.getMidiMappings();
+    EXPECT_TRUE (restored.size() == 2);
+    EXPECT_TRUE (restored[0].ccNumber == 11 && restored[0].targetId == "feedback" && restored[0].invert);
+    EXPECT_TRUE (restored[1].ccNumber == 64 && restored[1].targetId == "__warp");
+
+    // 5. Audit MidiMapCallout UI labels/tooltips & top bar
+    MegaDelayEditor ed (p);
+    verifyTopBarNoOverlap (ed, 96);
+    if (auto callout = ed.createMidiMapCalloutForTest())
+    {
+        callout->resized();
+        juce::StringArray lbls, btns;
+        collectLabelsAndCheckControlsRecursive (*callout, true, lbls, btns);
+        EXPECT_TRUE (lbls.contains ("TARGET"));
+        EXPECT_TRUE (btns.contains ("Learn CC"));
+    }
+}
+
 int main (int argc, char** argv)
 {
 #if defined(_WIN32)
@@ -6005,6 +6102,7 @@ int main (int argc, char** argv)
     runTest ("testRealTimeSafetyAndRigLoudnessBounds", testRealTimeSafetyAndRigLoudnessBounds);
     runTest ("testExternalSidechainBus", testExternalSidechainBus);
     runTest ("testAbCompareAndUndoRedo", testAbCompareAndUndoRedo);
+    runTest ("testMidiLearnAndExpressionMapping", testMidiLearnAndExpressionMapping);
     gCurrentTest = "shutdown";
 
     if (argc >= 3 && juce::String (argv[1]) == "--snapshots")

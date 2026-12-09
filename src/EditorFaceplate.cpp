@@ -174,6 +174,13 @@ MegaDelayEditor::RigFaceplateView::RigFaceplateView (MegaDelayEditor& ownerEdito
     };
     addAndMakeVisible (warpFootBtn);
 
+    editor.registerMidiLearnTarget (timeKnob, "timeMs");
+    editor.registerMidiLearnTarget (fbKnob, "feedback");
+    editor.registerMidiLearnTarget (mixKnob, "mix");
+    for (int m = 0; m < MegaDelayProcessor::kNumRigMacros; ++m)
+        editor.registerMidiLearnTarget (macroKnobs[static_cast<size_t> (m)], "rigMacro" + juce::String (m));
+    editor.registerMidiLearnTarget (warpFootBtn, "__warp");
+
     syncFromProcessor();
 }
 

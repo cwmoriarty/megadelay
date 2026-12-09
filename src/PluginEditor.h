@@ -30,6 +30,10 @@ public:
     void showPresetMenu();
     void refreshUiForTest() { timerCallback(); }
     std::unique_ptr<juce::Component> createZoneCLabCalloutForTest (int initialTab = 0);
+    std::unique_ptr<juce::Component> createMidiMapCalloutForTest();
+    void showMidiMapCallout();
+    void showParamMidiLearnMenu (const juce::String& targetId, juce::Component& anchor);
+    void registerMidiLearnTarget (juce::Component& comp, const juce::String& targetId);
     juce::DialogWindow* getScannerDialogWindow() const noexcept { return scannerWindow.getComponent(); }
 
     std::function<void (int tapIndex)> onShowLoadMenuForTest;
@@ -466,6 +470,21 @@ private:
     void launchFileChooserForTap (int tapIndex);
 
     MegaDelayProcessor& proc;
+    struct MidiLearnMouseListener : public juce::MouseListener
+    {
+        MegaDelayEditor& owner;
+        explicit MidiLearnMouseListener (MegaDelayEditor& ed) : owner (ed) {}
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (e.mods.isPopupMenu() && e.eventComponent != nullptr)
+            {
+                const auto tid = e.eventComponent->getProperties()["midiTargetId"].toString();
+                if (tid.isNotEmpty())
+                    owner.showParamMidiLearnMenu (tid, *e.eventComponent);
+            }
+        }
+    };
+    MidiLearnMouseListener midiLearnMouseListener { *this };
     MegaDelayLookAndFeel lookAndFeel;
     juce::TooltipWindow tooltipWindow { this, 350 };
 
@@ -497,6 +516,7 @@ private:
     juce::TextButton redoBtn { ">" };
     juce::TextButton abCompareBtn { "A" };
     juce::TextButton abCopyBtn { "A>B" };
+    juce::TextButton midiMapBtn { "MIDI" };
 
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> timeAtt;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> feedbackAtt;

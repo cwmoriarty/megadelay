@@ -276,6 +276,18 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
     };
     addAndMakeVisible (abCopyBtn);
 
+    configureActionButton (midiMapBtn);
+    midiMapBtn.getProperties().set ("chickletHasLed", true);
+    midiMapBtn.getProperties().set ("chickletLedColour", static_cast<int> (kAccentGreen));
+    midiMapBtn.getProperties().set ("chickletLedOn", proc.hasMidiMappings());
+    midiMapBtn.setTooltip ("MIDI CC mapping");
+    midiMapBtn.onClick = [this] { showMidiMapCallout(); };
+    addAndMakeVisible (midiMapBtn);
+
+    registerMidiLearnTarget (timeSlider, "timeMs");
+    registerMidiLearnTarget (feedbackSlider, "feedback");
+    registerMidiLearnTarget (mixSlider, "mix");
+
     setWantsKeyboardFocus (true);
 
     addChildComponent (voiceDrawer);
@@ -655,7 +667,7 @@ void MegaDelayEditor::resized()
         topBar.removeFromTop (6);
         auto row2 = topBar;
 
-        auto row1Right = row1.removeFromRight (126);
+        auto row1Right = row1.removeFromRight (128);
         auto r1Top = row1Right.removeFromTop (22);
         row1Right.removeFromTop (4);
         auto r1Bot = row1Right;
@@ -664,14 +676,16 @@ void MegaDelayEditor::resized()
         r1Top.removeFromRight (3);
         limiterLed.setBounds (r1Top.removeFromRight (35));
         r1Top.removeFromRight (4);
-        abCompareBtn.setBounds (r1Top.removeFromRight (38));
+        abCompareBtn.setBounds (r1Top.removeFromRight (40));
 
-        abCopyBtn.setBounds (r1Bot.removeFromRight (36));
-        r1Bot.removeFromRight (3);
-        redoBtn.setBounds (r1Bot.removeFromRight (26));
-        r1Bot.removeFromRight (3);
-        undoBtn.setBounds (r1Bot.removeFromRight (26));
-        row1.removeFromRight (8);
+        midiMapBtn.setBounds (r1Bot.removeFromRight (40));
+        r1Bot.removeFromRight (2);
+        abCopyBtn.setBounds (r1Bot.removeFromRight (34));
+        r1Bot.removeFromRight (2);
+        redoBtn.setBounds (r1Bot.removeFromRight (24));
+        r1Bot.removeFromRight (2);
+        undoBtn.setBounds (r1Bot.removeFromRight (24));
+        row1.removeFromRight (6);
 
         row1.removeFromLeft (4);
         auto brandCol = row1.removeFromLeft (132);
@@ -732,10 +746,12 @@ void MegaDelayEditor::resized()
         rtTop.removeFromRight (4);
         presetBtn.setBounds (rtTop.removeFromRight (50));
 
+        midiMapBtn.setBounds (rtBot.removeFromRight (48));
+        rtBot.removeFromRight (3);
         abCopyBtn.setBounds (rtBot.removeFromRight (40));
-        rtBot.removeFromRight (4);
-        abCompareBtn.setBounds (rtBot.removeFromRight (44));
-        rtBot.removeFromRight (4);
+        rtBot.removeFromRight (3);
+        abCompareBtn.setBounds (rtBot.removeFromRight (40));
+        rtBot.removeFromRight (3);
         redoBtn.setBounds (rtBot.removeFromRight (28));
         rtBot.removeFromRight (3);
         undoBtn.setBounds (rtBot.removeFromRight (28));
@@ -946,6 +962,17 @@ void MegaDelayEditor::timerCallback()
     undoBtn.setEnabled (proc.canUndo());
     redoBtn.setEnabled (proc.canRedo());
 
+    const bool midiLearning = proc.isMidiLearning();
+    const bool midiLit = midiLearning || proc.hasMidiMappings();
+    const int midiLedCol = static_cast<int> (midiLearning ? kSoloAmber : kAccentGreen);
+    if (static_cast<bool> (midiMapBtn.getProperties()["chickletLedOn"]) != midiLit
+        || static_cast<int> (midiMapBtn.getProperties()["chickletLedColour"]) != midiLedCol)
+    {
+        midiMapBtn.getProperties().set ("chickletLedOn", midiLit);
+        midiMapBtn.getProperties().set ("chickletLedColour", midiLedCol);
+        midiMapBtn.repaint();
+    }
+
     if (voiceDrawerOpen)
         voiceDrawer.refreshMacroMapState();
 
@@ -1101,6 +1128,12 @@ bool MegaDelayEditor::keyPressed (const juce::KeyPress& key)
         return true;
     }
     return false;
+}
+
+void MegaDelayEditor::registerMidiLearnTarget (juce::Component& comp, const juce::String& targetId)
+{
+    comp.getProperties().set ("midiTargetId", targetId);
+    comp.addMouseListener (&midiLearnMouseListener, true);
 }
 
 void MegaDelayEditor::showPresetMenu()

@@ -18,6 +18,7 @@ private:
         proc.pollMetaScanAutomation();
         proc.pollRigMacroAutomation();
         proc.pollSequencerAndRobots (1.0 / 30.0);
+        proc.pollMidiMappings();
         proc.commitPendingStrumCapture();
         proc.pollUndoTracker();
         if (proc.isMemoryScanEnabled() && ! proc.isMemoryScanAllocated())
@@ -705,6 +706,26 @@ void MegaDelayProcessor::processInternal (juce::AudioBuffer<float>& buffer, juce
         {
             liveMidiNote.store (juce::jlimit (24, 96, msg.getNoteNumber()), std::memory_order_relaxed);
             useLiveMidiNote.store (true, std::memory_order_relaxed);
+        }
+        else if (msg.isController())
+        {
+            const int cc = juce::jlimit (0, 127, msg.getControllerNumber());
+            const float norm = juce::jlimit (0.0f, 1.0f, static_cast<float> (msg.getControllerValue()) / 127.0f);
+            const int ch = juce::jlimit (1, 16, msg.getChannel());
+            midiCcValues[static_cast<size_t> (cc)].store (norm, std::memory_order_relaxed);
+            midiCcLastCh[static_cast<size_t> (cc)].store (ch, std::memory_order_relaxed);
+            midiCcSeq[static_cast<size_t> (cc)].fetch_add (1u, std::memory_order_release);
+            lastMidiCcNumber.store (cc, std::memory_order_relaxed);
+            lastMidiCcValue.store (norm, std::memory_order_relaxed);
+            lastMidiCcChannel.store (ch, std::memory_order_relaxed);
+            lastMidiCcCounter.fetch_add (1u, std::memory_order_release);
+
+            if (cc == midiWarpCc.load (std::memory_order_relaxed))
+                momentaryWarp.store (norm >= 0.5f, std::memory_order_relaxed);
+            if (cc == midiRubberCc.load (std::memory_order_relaxed))
+                momentaryRubber.store (norm >= 0.5f, std::memory_order_relaxed);
+            if (cc == midiBrakeCc.load (std::memory_order_relaxed))
+                momentaryBrake.store (norm >= 0.5f, std::memory_order_relaxed);
         }
     }
 
@@ -3341,6 +3362,226 @@ size_t MegaDelayProcessor::getTapMemoryBytes (int index) const noexcept
 juce::AudioProcessorEditor* MegaDelayProcessor::createEditor()
 {
     return new MegaDelayEditor (*this);
+}
+
+//==============================================================================
+// MIDI Learn & Expression Pedal CC Mapping
+//==============================================================================
+juce::String MegaDelayProcessor::getMidiTargetDisplayName (const juce::String& targetId)
+{
+    if (targetId == "__warp")   return "WARP (Hold)";
+    if (targetId == "__rubber") return "Rubber (Hold)";
+    if (targetId == "__brake")  return "Brake (Hold)";
+    if (targetId == "timeMs")   return "Time (ms)";
+    if (targetId == "feedback") return "Feedback";
+    if (targetId == "mix")      return "Mix";
+    if (targetId == "rigMacro0") return "Rig Macro 1";
+    if (targetId == "rigMacro1") return "Rig Macro 2";
+    if (targetId == "rigMacro2") return "Rig Macro 3";
+    if (targetId == "rigMacro3") return "Rig Macro 4";
+    if (targetId == "vstMacro")  return "VST Macro";
+    if (targetId == "abMorph")   return "A/B Morph";
+    if (targetId == "duck")      return "Duck";
+    if (targetId == "preampDrive") return "Preamp Drive";
+    if (targetId == "echoDensity") return "Echo Density";
+    if (targetId == "clockModDepth") return "Clock Mod Depth";
+    if (targetId == "freqShiftHz") return "Freq Shift Hz";
+    if (targetId == "masterFuzz") return "Master Fuzz";
+    if (targetId == "combDecay") return "Comb Decay";
+    return targetId;
+}
+
+void MegaDelayProcessor::syncMomentaryMidiCcAtomics()
+{
+    int wCc = -1, rCc = -1, bCc = -1;
+    const juce::ScopedLock sl (midiMapLock);
+    for (const auto& m : midiMappings)
+    {
+        if (m.targetId == "__warp")   wCc = m.ccNumber;
+        if (m.targetId == "__rubber") rCc = m.ccNumber;
+        if (m.targetId == "__brake")  bCc = m.ccNumber;
+    }
+    midiWarpCc.store (wCc, std::memory_order_relaxed);
+    midiRubberCc.store (rCc, std::memory_order_relaxed);
+    midiBrakeCc.store (bCc, std::memory_order_relaxed);
+}
+
+std::vector<MegaDelayProcessor::MidiCcMapping> MegaDelayProcessor::getMidiMappings() const
+{
+    const juce::ScopedLock sl (midiMapLock);
+    return midiMappings;
+}
+
+void MegaDelayProcessor::addOrUpdateMidiMapping (const MidiCcMapping& mapping)
+{
+    if (mapping.targetId.trim().isEmpty())
+        return;
+
+    MidiCcMapping clean = mapping;
+    clean.ccNumber = juce::jlimit (0, 127, clean.ccNumber);
+    clean.channel  = juce::jlimit (0, 16, clean.channel);
+    clean.targetId = clean.targetId.trim();
+    clean.minVal   = juce::jlimit (0.0f, 1.0f, clean.minVal);
+    clean.maxVal   = juce::jlimit (0.0f, 1.0f, clean.maxVal);
+
+    {
+        const juce::ScopedLock sl (midiMapLock);
+        for (auto& existing : midiMappings)
+        {
+            if (existing.targetId == clean.targetId && existing.ccNumber == clean.ccNumber)
+            {
+                existing = clean;
+                syncMomentaryMidiCcAtomics();
+                return;
+            }
+        }
+        // Replace existing mapping for the same target if learning a new CC
+        for (auto& existing : midiMappings)
+        {
+            if (existing.targetId == clean.targetId)
+            {
+                existing = clean;
+                syncMomentaryMidiCcAtomics();
+                return;
+            }
+        }
+        if (midiMappings.size() < 64)
+            midiMappings.push_back (std::move (clean));
+    }
+    syncMomentaryMidiCcAtomics();
+}
+
+void MegaDelayProcessor::removeMidiMappingAt (int index)
+{
+    {
+        const juce::ScopedLock sl (midiMapLock);
+        if (index >= 0 && index < static_cast<int> (midiMappings.size()))
+            midiMappings.erase (midiMappings.begin() + index);
+    }
+    syncMomentaryMidiCcAtomics();
+}
+
+void MegaDelayProcessor::removeMidiMappingsForTarget (const juce::String& targetId)
+{
+    {
+        const juce::ScopedLock sl (midiMapLock);
+        midiMappings.erase (std::remove_if (midiMappings.begin(), midiMappings.end(),
+                                            [&] (const MidiCcMapping& m) { return m.targetId == targetId; }),
+                            midiMappings.end());
+    }
+    syncMomentaryMidiCcAtomics();
+}
+
+void MegaDelayProcessor::clearMidiMappings()
+{
+    {
+        const juce::ScopedLock sl (midiMapLock);
+        midiMappings.clear();
+        midiLearnTargetId.clear();
+    }
+    syncMomentaryMidiCcAtomics();
+}
+
+bool MegaDelayProcessor::hasMidiMappings() const
+{
+    const juce::ScopedLock sl (midiMapLock);
+    return ! midiMappings.empty();
+}
+
+void MegaDelayProcessor::startMidiLearn (const juce::String& targetId)
+{
+    const juce::ScopedLock sl (midiMapLock);
+    midiLearnTargetId = targetId.trim();
+    midiLearnStartCounter = lastMidiCcCounter.load (std::memory_order_acquire);
+}
+
+void MegaDelayProcessor::cancelMidiLearn()
+{
+    const juce::ScopedLock sl (midiMapLock);
+    midiLearnTargetId.clear();
+}
+
+bool MegaDelayProcessor::isMidiLearning() const
+{
+    const juce::ScopedLock sl (midiMapLock);
+    return midiLearnTargetId.isNotEmpty();
+}
+
+juce::String MegaDelayProcessor::getMidiLearnTargetId() const
+{
+    const juce::ScopedLock sl (midiMapLock);
+    return midiLearnTargetId;
+}
+
+void MegaDelayProcessor::pollMidiMappings()
+{
+    // 1. Check pending MIDI Learn capture
+    juce::String learnedTarget;
+    int learnedCc = -1;
+    {
+        const juce::ScopedLock sl (midiMapLock);
+        if (midiLearnTargetId.isNotEmpty())
+        {
+            const uint32_t curCnt = lastMidiCcCounter.load (std::memory_order_acquire);
+            if (curCnt != midiLearnStartCounter)
+            {
+                learnedCc = lastMidiCcNumber.load (std::memory_order_relaxed);
+                learnedTarget = midiLearnTargetId;
+                midiLearnTargetId.clear();
+            }
+        }
+    }
+    if (learnedTarget.isNotEmpty() && learnedCc >= 0 && learnedCc <= 127)
+    {
+        MidiCcMapping m;
+        m.ccNumber = learnedCc;
+        m.channel  = 0; // Omni by default so expression pedals work on any channel
+        m.targetId = learnedTarget;
+        m.minVal   = 0.0f;
+        m.maxVal   = 1.0f;
+        m.invert   = false;
+        addOrUpdateMidiMapping (m);
+    }
+
+    // 2. Apply any changed CC values to mapped APVTS targets
+    std::vector<MidiCcMapping> snapshot;
+    {
+        const juce::ScopedLock sl (midiMapLock);
+        if (midiMappings.empty())
+            return;
+        snapshot = midiMappings;
+    }
+
+    for (size_t cc = 0; cc < 128; ++cc)
+    {
+        const uint32_t seq = midiCcSeq[cc].load (std::memory_order_acquire);
+        if (seq == lastProcessedMidiCcSeq[cc])
+            continue;
+        lastProcessedMidiCcSeq[cc] = seq;
+
+        const float rawNorm = juce::jlimit (0.0f, 1.0f, midiCcValues[cc].load (std::memory_order_relaxed));
+        const int rxCh = midiCcLastCh[cc].load (std::memory_order_relaxed);
+
+        for (const auto& m : snapshot)
+        {
+            if (m.ccNumber != static_cast<int> (cc))
+                continue;
+            if (m.channel > 0 && m.channel != rxCh)
+                continue;
+
+            const float shaped = m.invert ? (1.0f - rawNorm) : rawNorm;
+            const float outNorm = juce::jlimit (0.0f, 1.0f, m.minVal + shaped * (m.maxVal - m.minVal));
+
+            if (m.targetId == "__warp")
+                setMomentaryWarp (outNorm >= 0.5f);
+            else if (m.targetId == "__rubber")
+                setMomentaryRubber (outNorm >= 0.5f);
+            else if (m.targetId == "__brake")
+                setMomentaryBrake (outNorm >= 0.5f);
+            else if (auto* param = apvts.getParameter (m.targetId))
+                param->setValueNotifyingHost (outNorm);
+        }
+    }
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()

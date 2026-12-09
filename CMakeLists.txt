@@ -32,7 +32,7 @@ juce_add_plugin(MegaDelay
     COMPANY_WEBSITE "https://megadelay.com"
     BUNDLE_ID "com.cwmoriarty.MegaDelay"
     IS_SYNTH FALSE
-    NEEDS_MIDI_INPUT FALSE
+    NEEDS_MIDI_INPUT TRUE
     NEEDS_MIDI_OUTPUT FALSE
     IS_MIDI_EFFECT FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS TRUE
@@ -62,6 +62,7 @@ target_sources(MegaDelay PRIVATE
     src/EditorLookAndFeel.cpp
     src/EditorTapStrip.cpp
     src/EditorCallouts.cpp
+    src/EditorMidiMapCallout.cpp
     src/EditorFaceplate.cpp
     src/EditorPluginManager.cpp
     src/PluginEditor.cpp

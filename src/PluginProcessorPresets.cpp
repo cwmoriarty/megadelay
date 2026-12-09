@@ -831,6 +831,24 @@ std::unique_ptr<juce::XmlElement> MegaDelayProcessor::createStateXml (const juce
     }
 
     {
+        const juce::ScopedLock sl (midiMapLock);
+        if (! midiMappings.empty())
+        {
+            auto* midiElem = root->createNewChildElement ("MidiMappings");
+            for (const auto& m : midiMappings)
+            {
+                auto* me = midiElem->createNewChildElement ("Map");
+                me->setAttribute ("cc", m.ccNumber);
+                me->setAttribute ("ch", m.channel);
+                me->setAttribute ("target", m.targetId);
+                me->setAttribute ("min", static_cast<double> (m.minVal));
+                me->setAttribute ("max", static_cast<double> (m.maxVal));
+                me->setAttribute ("invert", m.invert ? 1 : 0);
+            }
+        }
+    }
+
+    {
         const juce::ScopedLock sl (tapoLock);
         bool anyBank = false;
         for (const auto& bk : tapoBanks)
@@ -1099,6 +1117,27 @@ bool MegaDelayProcessor::loadStateFromXml (const juce::XmlElement& root)
             }
         }
     }
+
+    {
+        const juce::ScopedLock sl (midiMapLock);
+        midiMappings.clear();
+        if (const auto* midiElem = root.getChildByName ("MidiMappings"))
+        {
+            for (auto* me : midiElem->getChildWithTagNameIterator ("Map"))
+            {
+                MidiCcMapping m;
+                m.ccNumber = juce::jlimit (0, 127, me->getIntAttribute ("cc", 1));
+                m.channel  = juce::jlimit (0, 16, me->getIntAttribute ("ch", 0));
+                m.targetId = me->getStringAttribute ("target").trim();
+                m.minVal   = juce::jlimit (0.0f, 1.0f, static_cast<float> (me->getDoubleAttribute ("min", 0.0)));
+                m.maxVal   = juce::jlimit (0.0f, 1.0f, static_cast<float> (me->getDoubleAttribute ("max", 1.0)));
+                m.invert   = me->getIntAttribute ("invert", 0) != 0;
+                if (m.targetId.isNotEmpty() && midiMappings.size() < 64)
+                    midiMappings.push_back (std::move (m));
+            }
+        }
+    }
+    syncMomentaryMidiCcAtomics();
 
     {
         const juce::ScopedLock sl (tapoLock);
