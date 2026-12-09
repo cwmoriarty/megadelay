@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <limits>
+#include <new>
 #if defined(_WIN32)
  #ifndef NOMINMAX
   #define NOMINMAX 1
@@ -14,6 +15,28 @@
  #include <windows.h>
  #include <cstdio>
 #endif
+
+static thread_local bool gTrackRtHeapAllocs = false;
+static thread_local int  gRtHeapAllocCount  = 0;
+
+void* operator new (std::size_t sz)
+{
+    if (gTrackRtHeapAllocs)
+        ++gRtHeapAllocCount;
+    if (void* p = std::malloc (sz > 0 ? sz : 1))
+        return p;
+    throw std::bad_alloc();
+}
+
+void operator delete (void* p) noexcept
+{
+    std::free (p);
+}
+
+void operator delete (void* p, std::size_t) noexcept
+{
+    std::free (p);
+}
 
 namespace
 {
@@ -5371,12 +5394,409 @@ void testZoneCCombCircuitAndPortals()
     }
 }
 
+void testRealTimeSafetyAndRigLoudnessBounds()
+{
+    // 1. Prove zero heap allocations inside processBlock() under worst-case 16-tap Zone A+B+C load
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (48000.0, 128);
+        p.setActiveTapCount (16);
+        setFloatParam (p, "feedback", 0.55f);
+        setBoolParam  (p, "fbAllTaps", true);
+        setChoiceParam (p, "preampModel", 2);
+        setFloatParam (p, "preampDrive", 0.50f);
+        setChoiceParam (p, "dacModel", 3);
+        setFloatParam (p, "clockModDepth", 0.45f);
+        setFloatParam (p, "tapeDropouts", 0.30f);
+        setFloatParam (p, "tapeDust", 0.20f);
+        setFloatParam (p, "echoVerbDensity", 0.55f);
+        setFloatParam (p, "shimmerOctUp", 0.30f);
+        setFloatParam (p, "specDiffAmt", 0.45f);
+        setChoiceParam (p, "pitchAlgo", 1);
+        setChoiceParam (p, "cooperCubeMode", 4);
+        setFloatParam (p, "cooperCubeMix", 0.40f);
+        setFloatParam (p, "adtSteedMix", 0.35f);
+        setChoiceParam (p, "satinIps", 3);
+        setFloatParam (p, "satinDolbyAmt", 0.35f);
+        setFloatParam (p, "microLoopMix", 0.35f);
+        setFloatParam (p, "slicerDepth", 0.35f);
+        setFloatParam (p, "echorecSwellAmt", 0.35f);
+        setFloatParam (p, "masterFuzz", 0.35f);
+        setChoiceParam (p, "combMode", 2);
+        setFloatParam (p, "combMix", 0.35f);
+        setChoiceParam (p, "rawBbdStages", 3);
+        setFloatParam (p, "springMix", 0.35f);
+        setChoiceParam (p, "circuitBentMode", 2);
+        setFloatParam (p, "circuitBentAmt", 0.30f);
+        setChoiceParam (p, "tapResMode", 3);
+        setFloatParam (p, "tapResMix", 0.35f);
+        setFloatParam (p, "portal0Amt", 0.30f);
+        setFloatParam (p, "portal1Amt", 0.25f);
+        setFloatParam (p, "portal2Amt", 0.20f);
+        setFloatParam (p, "fbGateThreshDb", -48.0f);
+        setFloatParam (p, "fbReturnDelayMs", 45.0f);
+        for (int i = 0; i < 16; ++i)
+        {
+            setChoiceParam (p, "tap" + juce::String (i) + "fltMode", 1);
+            setFloatParam (p, "tap" + juce::String (i) + "res", 0.35f);
+            setFloatParam (p, "tap" + juce::String (i) + "disp", 0.45f);
+            setFloatParam (p, "tap" + juce::String (i) + "attack", 0.30f);
+            setChoiceParam (p, "tap" + juce::String (i) + "pitch", (i % 2 == 0) ? 7 : 3);
+            setBoolParam (p, "tap" + juce::String (i) + "reverse", (i % 3 == 0));
+        }
+
+        juce::AudioBuffer<float> buf (2, 128);
+        juce::MidiBuffer midi;
+        midi.ensureSize (1024);
+
+        // Warmup 16 blocks outside guard
+        for (int b = 0; b < 16; ++b)
+        {
+            for (int s = 0; s < 128; ++s)
+            {
+                const float v = 0.25f * std::sin (0.09f * static_cast<float> (b * 128 + s));
+                buf.setSample (0, s, v);
+                buf.setSample (1, s, v);
+            }
+            p.processBlock (buf, midi);
+        }
+
+        gRtHeapAllocCount = 0;
+        gTrackRtHeapAllocs = true;
+        for (int b = 0; b < 160; ++b)
+        {
+            for (int s = 0; s < 128; ++s)
+            {
+                const float v = 0.25f * std::sin (0.09f * static_cast<float> (b * 128 + s));
+                buf.setSample (0, s, v);
+                buf.setSample (1, s, v);
+            }
+            p.processBlock (buf, midi);
+        }
+        gTrackRtHeapAllocs = false;
+        EXPECT_TRUE (gRtHeapAllocCount == 0);
+    }
+
+    // 2. Verify all 70 Pedal Rigs stay within matched loudness bounds with zero runaway limiter slams
+    {
+        MegaDelayProcessor probe;
+        const int nRigs = probe.getNumPedalRigs();
+        for (int r = 0; r < nRigs; ++r)
+        {
+            MegaDelayProcessor p;
+            p.loadPedalRig (r);
+            p.prepareToPlay (48000.0, 128);
+            juce::MidiBuffer midi;
+            double sumSq = 0.0;
+            float maxGr = 0.0f;
+            bool finiteOk = true;
+            const int blocks = 240; // ~0.64 s fast regression window
+            for (int b = 0; b < blocks; ++b)
+            {
+                juce::AudioBuffer<float> buf (2, 128);
+                for (int s = 0; s < 128; ++s)
+                {
+                    const int idx = b * 128 + s;
+                    float v = 0.0f;
+                    const int ph = idx % 14400;
+                    if (b < 160 && ph < 2880)
+                    {
+                        const float env = std::sin (juce::MathConstants<float>::pi * static_cast<float> (ph) / 2880.0f);
+                        const float t = static_cast<float> (idx) / 48000.0f;
+                        v = 0.36f * env * (0.5f * std::sin (2.0f * juce::MathConstants<float>::pi * 220.0f * t)
+                                         + 0.3f * std::sin (2.0f * juce::MathConstants<float>::pi * 554.37f * t));
+                    }
+                    buf.setSample (0, s, v);
+                    buf.setSample (1, s, v);
+                }
+                p.processBlock (buf, midi);
+                maxGr = juce::jmax (maxGr, p.consumeGainReductionDb());
+                for (int ch = 0; ch < 2; ++ch)
+                {
+                    const auto* rd = buf.getReadPointer (ch);
+                    for (int s = 0; s < 128; ++s)
+                    {
+                        if (! std::isfinite (rd[s])) finiteOk = false;
+                        sumSq += static_cast<double> (rd[s]) * static_cast<double> (rd[s]);
+                    }
+                }
+            }
+            const double rmsDb = 20.0 * std::log10 (std::max (1.0e-7, std::sqrt (sumSq / static_cast<double> (blocks * 128 * 2))));
+            EXPECT_TRUE (finiteOk);
+            EXPECT_TRUE (maxGr < 1.5f);
+            EXPECT_TRUE (rmsDb > -28.0 && rmsDb < -14.0);
+        }
+    }
+}
+
 int main (int argc, char** argv)
 {
 #if defined(_WIN32)
     SetUnhandledExceptionFilter (winCrashFilter);
 #endif
     juce::ScopedJuceInitialiser_GUI juceInit;
+
+    if (argc >= 2 && juce::String (argv[1]) == "--audit-rigs")
+    {
+        auto runSignal = [] (MegaDelayProcessor& p, bool wetOnly, double& outRmsDb, double& outPeakDb, double& outTailEndDb, float& outMaxGrDb, bool& outFinite)
+        {
+            p.prepareToPlay (48000.0, 128);
+            if (wetOnly)
+            {
+                setFloatParam (p, "mix", 1.0f);
+                setBoolParam (p, "killDry", true);
+            }
+            juce::MidiBuffer midi;
+            const int activeBlocks = 900; // ~2.4 s
+            const int tailBlocks   = 450; // ~1.2 s
+            double sumSq = 0.0;
+            double tailSq = 0.0;
+            int tailCount = 0;
+            float peak = 0.0f;
+            float maxGr = 0.0f;
+            outFinite = true;
+            for (int b = 0; b < activeBlocks + tailBlocks; ++b)
+            {
+                juce::AudioBuffer<float> buf (2, 128);
+                for (int s = 0; s < 128; ++s)
+                {
+                    const int idx = b * 128 + s;
+                    float v = 0.0f;
+                    if (b < activeBlocks)
+                    {
+                        const int phaseInCycle = idx % 14400; // 300 ms burst interval
+                        if (phaseInCycle < 2880)              // 60 ms burst
+                        {
+                            const float env = std::sin (juce::MathConstants<float>::pi * static_cast<float> (phaseInCycle) / 2880.0f);
+                            const float t = static_cast<float> (idx) / 48000.0f;
+                            const float chord = 0.35f * std::sin (2.0f * juce::MathConstants<float>::pi * 220.0f * t)
+                                              + 0.28f * std::sin (2.0f * juce::MathConstants<float>::pi * 329.63f * t)
+                                              + 0.22f * std::sin (2.0f * juce::MathConstants<float>::pi * 554.37f * t)
+                                              + 0.15f * std::sin (2.0f * juce::MathConstants<float>::pi * 880.0f * t);
+                            v = 0.36f * env * chord;
+                        }
+                    }
+                    buf.setSample (0, s, v);
+                    buf.setSample (1, s, v);
+                }
+                p.processBlock (buf, midi);
+                maxGr = juce::jmax (maxGr, p.consumeGainReductionDb());
+                for (int ch = 0; ch < 2; ++ch)
+                {
+                    const auto* rd = buf.getReadPointer (ch);
+                    for (int s = 0; s < 128; ++s)
+                    {
+                        const float x = rd[s];
+                        if (! std::isfinite (x)) outFinite = false;
+                        const float ax = std::abs (x);
+                        if (ax > peak) peak = ax;
+                        sumSq += static_cast<double> (x) * static_cast<double> (x);
+                        if (b >= activeBlocks + tailBlocks - 94)
+                        {
+                            tailSq += static_cast<double> (x) * static_cast<double> (x);
+                            ++tailCount;
+                        }
+                    }
+                }
+            }
+            const double totalSamples = static_cast<double> ((activeBlocks + tailBlocks) * 128 * 2);
+            outRmsDb = 20.0 * std::log10 (std::max (1.0e-7, std::sqrt (sumSq / totalSamples)));
+            outPeakDb = 20.0 * std::log10 (std::max (1.0e-7, static_cast<double> (peak)));
+            outTailEndDb = 20.0 * std::log10 (std::max (1.0e-7, std::sqrt (tailSq / std::max (1, tailCount))));
+            outMaxGrDb = maxGr;
+        };
+
+        MegaDelayProcessor probe;
+        const int nRigs = probe.getNumPedalRigs();
+        std::cout << "Idx | Name | MixRMS | WetRMS | Peak | TailEnd | LimGR | MacroOK\n";
+        for (int r = 0; r < nRigs; ++r)
+        {
+            double mixRms = 0.0, mixPeak = 0.0, mixTail = 0.0;
+            float mixGr = 0.0f;
+            bool finMix = true;
+            {
+                MegaDelayProcessor p;
+                p.loadPedalRig (r);
+                runSignal (p, false, mixRms, mixPeak, mixTail, mixGr, finMix);
+            }
+            double wetRms = 0.0, wetPeak = 0.0, wetTail = 0.0;
+            float wetGr = 0.0f;
+            bool finWet = true;
+            {
+                MegaDelayProcessor p;
+                p.loadPedalRig (r);
+                runSignal (p, true, wetRms, wetPeak, wetTail, wetGr, finWet);
+            }
+            bool macroOk = true;
+            {
+                MegaDelayProcessor p;
+                p.prepareToPlay (48000.0, 128);
+                p.loadPedalRig (r);
+                const auto def = p.getPedalRigDefinition (r);
+                juce::MidiBuffer midi;
+                for (int m = 0; m < MegaDelayProcessor::kNumRigMacros; ++m)
+                {
+                    const auto mid = "rigMacro" + juce::String (m);
+                    setFloatParam (p, mid, 0.0f);
+                    p.pollRigMacroAutomation();
+                    std::vector<float> vals0;
+                    for (const auto& t : def.macros[static_cast<size_t> (m)].targets)
+                    {
+                        const auto pid = t.paramId.startsWith ("tap*") ? ("tap0" + t.paramId.substring (4)) : t.paramId;
+                        if (auto* rp = p.getAPVTS().getRawParameterValue (pid))
+                            vals0.push_back (rp->load());
+                    }
+                    setFloatParam (p, mid, 1.0f);
+                    p.pollRigMacroAutomation();
+                    bool moved = false;
+                    size_t vi = 0;
+                    for (const auto& t : def.macros[static_cast<size_t> (m)].targets)
+                    {
+                        const auto pid = t.paramId.startsWith ("tap*") ? ("tap0" + t.paramId.substring (4)) : t.paramId;
+                        if (auto* rp = p.getAPVTS().getRawParameterValue (pid))
+                        {
+                            if (vi < vals0.size() && std::abs (rp->load() - vals0[vi]) > 1.0e-4f)
+                                moved = true;
+                            ++vi;
+                        }
+                        else
+                            moved = true; // wildcard like tap*hiCutDarken / tap*panAlt / tap*revGrad
+                    }
+                    if (! moved && ! vals0.empty())
+                        macroOk = false;
+                    juce::AudioBuffer<float> buf (2, 128);
+                    buf.clear();
+                    for (int s = 0; s < 128; ++s) { buf.setSample (0, s, 0.25f); buf.setSample (1, s, 0.25f); }
+                    p.processBlock (buf, midi);
+                    for (int s = 0; s < 128; ++s)
+                        if (! std::isfinite (buf.getSample (0, s)) || ! std::isfinite (buf.getSample (1, s)))
+                            macroOk = false;
+                }
+            }
+            std::printf ("%2d | %-26s | %6.1f | %6.1f | %5.1f | %7.1f | %5.1f | %s%s\n",
+                         r, probe.getPedalRigName (r).toRawUTF8(),
+                         mixRms, wetRms, mixPeak, mixTail, mixGr,
+                         (finMix && finWet && macroOk) ? "OK" : "FAIL",
+                         (! finMix || ! finWet) ? " NAN" : (! macroOk ? " MACRO" : ""));
+        }
+        return 0;
+    }
+
+    if (argc >= 2 && juce::String (argv[1]) == "--bench-cpu")
+    {
+        auto benchScenario = [] (const char* label, std::function<void (MegaDelayProcessor&)> setup)
+        {
+            MegaDelayProcessor p;
+            p.prepareToPlay (48000.0, 128);
+            setup (p);
+            juce::MidiBuffer midi;
+            juce::AudioBuffer<float> buf (2, 128);
+            // Warmup 100 blocks
+            for (int b = 0; b < 100; ++b)
+            {
+                for (int s = 0; s < 128; ++s)
+                {
+                    const float v = 0.25f * std::sin (0.09f * static_cast<float> (b * 128 + s));
+                    buf.setSample (0, s, v);
+                    buf.setSample (1, s, v);
+                }
+                p.processBlock (buf, midi);
+            }
+            const int blocks = 3750; // 10.0 seconds @ 48kHz / 128
+            double maxBlockUs = 0.0;
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int b = 0; b < blocks; ++b)
+            {
+                for (int s = 0; s < 128; ++s)
+                {
+                    const float v = 0.25f * std::sin (0.09f * static_cast<float> (b * 128 + s));
+                    buf.setSample (0, s, v);
+                    buf.setSample (1, s, v);
+                }
+                const auto b0 = std::chrono::steady_clock::now();
+                p.processBlock (buf, midi);
+                const double us = std::chrono::duration<double, std::micro> (std::chrono::steady_clock::now() - b0).count();
+                if (us > maxBlockUs) maxBlockUs = us;
+            }
+            const double totalMs = std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - t0).count();
+            const double cpuPct = (totalMs / 10000.0) * 100.0;
+            std::printf ("%-36s | total=%7.1f ms / 10000 ms | CPU=%5.2f%% | maxBlock=%6.1f us (budget 2667 us)\n",
+                         label, totalMs, cpuPct, maxBlockUs);
+        };
+
+        benchScenario ("Baseline 4-tap clean", [] (MegaDelayProcessor& p) {
+            p.setActiveTapCount (4);
+            setFloatParam (p, "feedback", 0.45f);
+        });
+        benchScenario ("16-tap full Zone A+B", [] (MegaDelayProcessor& p) {
+            p.setActiveTapCount (16);
+            setFloatParam (p, "feedback", 0.55f);
+            setBoolParam (p, "fbAllTaps", true);
+            setChoiceParam (p, "preampModel", 1);
+            setFloatParam (p, "preampDrive", 0.5f);
+            setChoiceParam (p, "dacModel", 2);
+            setFloatParam (p, "clockModDepth", 0.45f);
+            setFloatParam (p, "echoVerbDensity", 0.6f);
+            setFloatParam (p, "shimmerOctUp", 0.35f);
+            setFloatParam (p, "specDiffAmt", 0.5f);
+            for (int i = 0; i < 16; ++i)
+            {
+                setChoiceParam (p, "tap" + juce::String (i) + "fltMode", 1);
+                setFloatParam (p, "tap" + juce::String (i) + "res", 0.4f);
+                setFloatParam (p, "tap" + juce::String (i) + "disp", 0.5f);
+                setFloatParam (p, "tap" + juce::String (i) + "attack", 0.35f);
+                setChoiceParam (p, "tap" + juce::String (i) + "pitch", (i % 2 == 0) ? 7 : 3);
+                setBoolParam (p, "tap" + juce::String (i) + "reverse", (i % 3 == 0));
+            }
+        });
+        benchScenario ("16-tap worst-case Zone A+B+C ALL ON", [] (MegaDelayProcessor& p) {
+            p.setActiveTapCount (16);
+            setFloatParam (p, "feedback", 0.55f);
+            setBoolParam (p, "fbAllTaps", true);
+            setChoiceParam (p, "preampModel", 2);
+            setFloatParam (p, "preampDrive", 0.55f);
+            setChoiceParam (p, "dacModel", 3);
+            setFloatParam (p, "clockModDepth", 0.5f);
+            setFloatParam (p, "tapeDropouts", 0.35f);
+            setFloatParam (p, "tapeDust", 0.25f);
+            setFloatParam (p, "echoVerbDensity", 0.6f);
+            setFloatParam (p, "shimmerOctUp", 0.35f);
+            setFloatParam (p, "specDiffAmt", 0.5f);
+            setChoiceParam (p, "pitchAlgo", 1); // Eltro
+            setChoiceParam (p, "cooperCubeMode", 4);
+            setFloatParam (p, "cooperCubeMix", 0.45f);
+            setFloatParam (p, "adtSteedMix", 0.4f);
+            setChoiceParam (p, "satinIps", 3);
+            setFloatParam (p, "satinDolbyAmt", 0.4f);
+            setFloatParam (p, "microLoopMix", 0.35f);
+            setFloatParam (p, "slicerDepth", 0.4f);
+            setFloatParam (p, "echorecSwellAmt", 0.4f);
+            setFloatParam (p, "masterFuzz", 0.35f);
+            setChoiceParam (p, "combMode", 2); // Modal
+            setFloatParam (p, "combMix", 0.4f);
+            setChoiceParam (p, "rawBbdStages", 3);
+            setFloatParam (p, "springMix", 0.4f);
+            setChoiceParam (p, "circuitBentMode", 2);
+            setFloatParam (p, "circuitBentAmt", 0.35f);
+            setChoiceParam (p, "tapResMode", 3); // Comb
+            setFloatParam (p, "tapResMix", 0.4f);
+            setFloatParam (p, "portal0Amt", 0.35f);
+            setFloatParam (p, "portal1Amt", 0.3f);
+            setFloatParam (p, "portal2Amt", 0.25f);
+            setFloatParam (p, "fbGateThreshDb", -48.0f);
+            setFloatParam (p, "fbReturnDelayMs", 45.0f);
+            for (int i = 0; i < 16; ++i)
+            {
+                setChoiceParam (p, "tap" + juce::String (i) + "fltMode", 1);
+                setFloatParam (p, "tap" + juce::String (i) + "res", 0.4f);
+                setFloatParam (p, "tap" + juce::String (i) + "disp", 0.5f);
+                setFloatParam (p, "tap" + juce::String (i) + "attack", 0.35f);
+                setChoiceParam (p, "tap" + juce::String (i) + "pitch", (i % 2 == 0) ? 7 : 3);
+                setBoolParam (p, "tap" + juce::String (i) + "reverse", (i % 3 == 0));
+            }
+        });
+        return 0;
+    }
 
     auto runTest = [] (const char* name, void (*fn)())
     {
@@ -5412,6 +5832,7 @@ int main (int argc, char** argv)
     runTest ("testZoneCPhysicsAndMemoryLab", testZoneCPhysicsAndMemoryLab);
     runTest ("testZoneCMicroLoopSequencerAndRobots", testZoneCMicroLoopSequencerAndRobots);
     runTest ("testZoneCCombCircuitAndPortals", testZoneCCombCircuitAndPortals);
+    runTest ("testRealTimeSafetyAndRigLoudnessBounds", testRealTimeSafetyAndRigLoudnessBounds);
     gCurrentTest = "shutdown";
 
     if (argc >= 3 && juce::String (argv[1]) == "--snapshots")

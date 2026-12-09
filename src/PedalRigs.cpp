@@ -186,18 +186,18 @@ std::vector<RigDefinition> buildAllRigs()
     rigs.push_back (makeRig (
         "Meet Maude Dark BBD",
         "Fairfield Meet Maude-inspired dark random BBD",
-        "Analog & BBD", 0, 2, 430.0f, 0.56f, 0.46f,
+        "Analog & BBD", 0, 2, 430.0f, 0.48f, 0.42f,
         {
             { "fbAllTaps", 0.0f }, { "fbComp", 1.0f },
             { "preampModel", 3.0f }, { "dacModel", 2.0f }, { "eraMode", 1.0f }, { "companderOn", 1.0f },
             { "clockModWave", 2.0f }, { "clockModGlide", 90.0f }, { "clockModStereoPhase", 40.0f },
             { "tap0subdiv", 8.0f }, { "tap1subdiv", 8.0f },
-            { "tap0pan", -0.18f }, { "tap1pan", 0.18f }, { "tap*loCut", 130.0f }
+            { "tap0pan", -0.18f }, { "tap1pan", 0.18f }, { "tap*loCut", 130.0f }, { "tap*gain", 0.65f }
         },
         { "Drift", "%", 0.52f, { { "clockModDepth", 0.0f, 0.85f, 1.1f, false }, { "clockModRate", 0.20f, 4.80f, 1.6f, false } } },
         { "Random", "%", 0.45f, { { "clockModRand", 0.0f, 0.85f, 1.0f, false }, { "clockModGlide", 18.0f, 260.0f, 1.2f, false } } },
         { "Tone", "%", 0.28f, { { "tap*hiCut", 650.0f, 4800.0f, 1.8f, false }, { "tiltEqDb", -8.0f, 1.0f, 1.0f, false } } },
-        { "Grit", "%", 0.44f, { { "preampDrive", 0.0f, 0.85f, 1.0f, false }, { "driveNoise", 0.0f, 0.35f, 1.2f, false } } }
+        { "Grit", "%", 0.32f, { { "preampDrive", 0.0f, 0.85f, 1.0f, false }, { "driveNoise", 0.0f, 0.35f, 1.2f, false } } }
     ));
 
     // 8: Electronic Audio Experiments Sending V2
@@ -239,17 +239,17 @@ std::vector<RigDefinition> buildAllRigs()
     rigs.push_back (makeRig (
         "Zen Tube Filter",
         "Erica Zen Delay-inspired tube & 24dB filter",
-        "Analog & BBD", 0, 3, 350.0f, 0.58f, 0.48f,
+        "Analog & BBD", 0, 3, 350.0f, 0.44f, 0.44f,
         {
             { "fbAllTaps", 1.0f }, { "fbComp", 1.0f },
             { "preampModel", 3.0f }, { "dacModel", 1.0f }, { "stereoMode", 1.0f },
             { "tap0subdiv", 5.0f }, { "tap1subdiv", 7.0f }, { "tap2subdiv", 8.0f },
-            { "tap*fltMode", 1.0f }, { "tap*panAlt", 0.65f }, { "tap*loCut", 80.0f }
+            { "tap*fltMode", 1.0f }, { "tap*panAlt", 0.65f }, { "tap*loCut", 80.0f }, { "tap*gain", 0.64f }
         },
-        { "Tube", "%", 0.55f, { { "preampDrive", 0.0f, 0.96f, 1.0f, false } } },
+        { "Tube", "%", 0.36f, { { "preampDrive", 0.0f, 0.96f, 1.0f, false } } },
         { "Cutoff", "%", 0.50f, { { "tap*hiCut", 320.0f, 14000.0f, 2.2f, false } } },
-        { "Res", "%", 0.46f, { { "tap*res", 0.0f, 0.84f, 1.1f, false } } },
-        { "Dub", "%", 0.40f, { { "crossFeedback", 0.0f, 0.85f, 1.0f, false }, { "stereoWidth", 0.8f, 1.75f, 1.0f, false } } }
+        { "Res", "%", 0.26f, { { "tap*res", 0.0f, 0.78f, 1.1f, false } } },
+        { "Dub", "%", 0.25f, { { "crossFeedback", 0.0f, 0.85f, 1.0f, false }, { "stereoWidth", 0.8f, 1.75f, 1.0f, false } } }
     ));
 
     // 11: Dynacord VRS23 / TAM21
@@ -280,7 +280,7 @@ std::vector<RigDefinition> buildAllRigs()
             { "preampModel", 2.0f }, { "dacModel", 2.0f },
             { "spectralModMode", 3.0f }, // TZFlng
             { "tap0subdiv", 5.0f }, { "tap1subdiv", 8.0f },
-            { "tap0pan", -0.60f }, { "tap1pan", 0.60f }, { "tap*loCut", 85.0f }
+            { "tap0pan", -0.60f }, { "tap1pan", 0.60f }, { "tap*loCut", 85.0f }, { "tap*gain", 1.25f }
         },
         { "Depth", "%", 0.68f, { { "spectralModDepth", 0.0f, 1.0f, 1.0f, false } } },
         { "Rate", "%", 0.36f, { { "spectralModRate", 0.05f, 3.80f, 1.8f, false } } },
@@ -298,7 +298,7 @@ std::vector<RigDefinition> buildAllRigs()
             { "stereoMode", 5.0f }, // Dim-W
             { "clockModWave", 1.0f }, { "clockModRate", 0.48f }, { "clockModStereoPhase", 180.0f },
             { "tap0subdiv", 8.0f }, { "tap1subdiv", 8.0f },
-            { "tap0pan", -0.85f }, { "tap1pan", 0.85f }, { "tap*loCut", 70.0f }
+            { "tap0pan", -0.85f }, { "tap1pan", 0.85f }, { "tap*loCut", 70.0f }, { "tap*gain", 1.20f }
         },
         { "Mode", "%", 0.58f, { { "stereoWidth", 0.40f, 1.95f, 1.0f, false }, { "clockModDepth", 0.05f, 0.42f, 1.0f, false } } },
         { "Spread", "%", 0.42f, { { "stereoSpreadMs", 0.0f, 24.0f, 1.0f, false } } },
@@ -422,7 +422,7 @@ std::vector<RigDefinition> buildAllRigs()
             { "preampModel", 4.0f }, { "dacModel", 1.0f }, { "eraMode", 1.0f },
             { "clockModWave", 4.0f }, { "clockModStereoPhase", 110.0f },
             { "tap0subdiv", 5.0f }, { "tap1subdiv", 8.0f }, { "tap2subdiv", 10.0f },
-            { "tap*panAlt", 0.48f }, { "tap*loCut", 120.0f }
+            { "tap*panAlt", 0.48f }, { "tap*loCut", 120.0f }, { "tap*gain", 1.22f }
         },
         { "Burn", "%", 0.56f, { { "burnTape", 0.0f, 0.96f, 1.0f, false }, { "tapeAge", 0.10f, 0.88f, 1.0f, false } } },
         { "RevTrem", "%", 0.48f, { { "revTremAmt", 0.0f, 0.95f, 1.0f, false } } },
@@ -496,7 +496,7 @@ std::vector<RigDefinition> buildAllRigs()
             { "preampModel", 0.0f }, { "dacModel", 6.0f }, // 18-Bit
             { "stereoMode", 4.0f }, { "stereoWidth", 1.40f }, // Haas
             { "tap0subdiv", 7.0f }, { "tap1subdiv", 8.0f },
-            { "tap0pan", -0.72f }, { "tap1pan", 0.72f }, { "tap1phase", 1.0f }, { "tap*loCut", 85.0f }
+            { "tap0pan", -0.72f }, { "tap1pan", 0.72f }, { "tap1phase", 1.0f }, { "tap*loCut", 85.0f }, { "tap*gain", 1.15f }
         },
         { "Duck", "%", 0.58f, { { "duck", 0.0f, 0.95f, 1.0f, false } } },
         { "PanMod", "%", 0.36f, { { "autopanDepth", 0.0f, 0.85f, 1.0f, false }, { "autopanRateHz", 0.20f, 3.50f, 1.5f, false } } },
@@ -637,7 +637,7 @@ std::vector<RigDefinition> buildAllRigs()
             { "leftClockDiv", 2.0f }, { "rightClockDiv", 4.0f }, // 3/4 vs 4/3 polyrhythm
             { "tap0subdiv", 8.0f }, { "tap1subdiv", 8.0f },
             { "tap0clkRate", 2.0f }, { "tap1clkRate", 5.0f }, // /2 vs 2x
-            { "tap0pan", -0.80f }, { "tap1pan", 0.80f }, { "tap*loCut", 70.0f }
+            { "tap0pan", -0.80f }, { "tap1pan", 0.80f }, { "tap*loCut", 70.0f }, { "tap*gain", 1.22f }
         },
         { "Cross", "%", 0.35f, { { "crossFeedback", 0.0f, 0.90f, 1.0f, false } } },
         { "Reverse", "%", 0.50f, { { "tap*revGrad", 0.0f, 1.0f, 1.0f, false } } },
@@ -673,7 +673,7 @@ std::vector<RigDefinition> buildAllRigs()
             { "spacingMode", 1.0f }, { "fbAllTaps", 1.0f }, { "fbComp", 1.0f },
             { "preampModel", 0.0f }, { "dacModel", 6.0f }, { "stereoMode", 5.0f }, // Dim-W
             { "spectralModMode", 1.0f }, // Barber
-            { "tap*panAlt", 0.84f }, { "tap*loCut", 95.0f }
+            { "tap*panAlt", 0.84f }, { "tap*loCut", 95.0f }, { "tap*gain", 1.22f }
         },
         { "Dim", "%", 0.56f, { { "echoDensity", 0.0f, 0.88f, 1.0f, false }, { "stereoWidth", 0.8f, 1.85f, 1.0f, false } } },
         { "Barber", "%", 0.58f, { { "spectralModDepth", 0.0f, 1.0f, 1.0f, false }, { "spectralModFb", -0.60f, 0.78f, 1.0f, false } } },
@@ -690,7 +690,7 @@ std::vector<RigDefinition> buildAllRigs()
             { "fbAllTaps", 1.0f }, { "fbComp", 1.0f },
             { "xoverMode", 1.0f }, { "xoverFreq", 420.0f }, // Split 24dB crossover
             { "preampModel", 0.0f }, { "dacModel", 6.0f }, { "stereoWidth", 1.44f },
-            { "tap*panAlt", 0.80f }, { "tap*loCut", 75.0f }
+            { "tap*panAlt", 0.80f }, { "tap*loCut", 75.0f }, { "tap*gain", 1.15f }
         },
         { "Xover", "%", 0.44f, { { "xoverFreq", 110.0f, 2800.0f, 2.0f, false } } },
         { "SubOct", "%", 0.36f, { { "octSubMix", 0.0f, 0.85f, 1.0f, false } } },
@@ -814,7 +814,7 @@ std::vector<RigDefinition> buildAllRigs()
             { "preampModel", 0.0f }, { "dacModel", 6.0f },
             { "freqShiftMode", 1.0f }, { "freqShiftMix", 0.85f }, // Spiral inside feedback
             { "tap0subdiv", 7.0f }, { "tap1subdiv", 8.0f },
-            { "tap0pan", -0.68f }, { "tap1pan", 0.68f }, { "tap*loCut", 90.0f }
+            { "tap0pan", -0.68f }, { "tap1pan", 0.68f }, { "tap*loCut", 90.0f }, { "tap*gain", 1.22f }
         },
         { "Shift", "bipolar", 0.58f, { { "freqShiftHz", -220.0f, 220.0f, 1.0f, false } } },
         { "ShiftMix", "%", 0.80f, { { "freqShiftMix", 0.0f, 1.0f, 1.0f, false } } },
@@ -832,7 +832,7 @@ std::vector<RigDefinition> buildAllRigs()
             { "preampModel", 0.0f }, { "dacModel", 0.0f },
             { "freqShiftMode", 0.0f }, { "freqShiftMix", 1.0f }, { "wetPhaseMode", 2.0f },
             { "tap0subdiv", 5.0f }, { "tap1subdiv", 8.0f },
-            { "tap0pan", -0.60f }, { "tap1pan", 0.60f }, { "tap*loCut", 65.0f }
+            { "tap0pan", -0.60f }, { "tap1pan", 0.60f }, { "tap*loCut", 65.0f }, { "tap*gain", 1.25f }
         },
         { "Coarse", "bipolar", 0.62f, { { "freqShiftHz", -1200.0f, 1200.0f, 1.0f, false } } },
         { "Mix", "%", 0.90f, { { "freqShiftMix", 0.0f, 1.0f, 1.0f, false } } },
@@ -922,7 +922,7 @@ std::vector<RigDefinition> buildAllRigs()
             { "playheadPitchMode", 1.0f }, { "satinIps", 3.0f },
             { "tap0subdiv", 5.0f }, { "tap1subdiv", 8.0f },
             { "tap0pitch", 1.0f }, { "tap1pitch", 5.0f }, // -7 / +7 rotary shifts
-            { "tap0pan", -0.52f }, { "tap1pan", 0.52f }, { "tap*loCut", 110.0f }
+            { "tap0pan", -0.52f }, { "tap1pan", 0.52f }, { "tap*loCut", 110.0f }, { "tap*gain", 1.48f }
         },
         { "Detune", "%", 0.46f, { { "tap*detuneAlt", 0.0f, 48.0f, 1.0f, false } } },
         { "Motor", "%", 0.40f, { { "motorInertia", 0.0f, 0.85f, 1.1f, false }, { "tapeAge", 0.0f, 0.65f, 1.0f, false } } },
@@ -1030,7 +1030,7 @@ std::vector<RigDefinition> buildAllRigs()
             { "preampModel", 0.0f }, { "dacModel", 6.0f },
             { "bufJumpMode", 1.0f }, { "bufJumpRate", 3.5f }, { "bufJumpProb", 0.65f },
             { "tap0subdiv", 2.0f }, { "tap1subdiv", 5.0f }, { "tap2subdiv", 7.0f }, { "tap3subdiv", 8.0f },
-            { "tap*panAlt", 0.72f }, { "tap*loCut", 90.0f }
+            { "tap*panAlt", 0.72f }, { "tap*loCut", 90.0f }, { "tap*gain", 1.18f }
         },
         { "JumpPrb", "%", 0.62f, { { "bufJumpProb", 0.0f, 1.0f, 1.0f, false } } },
         { "JumpHz", "%", 0.44f, { { "bufJumpRate", 0.50f, 14.0f, 1.8f, false } } },
@@ -1067,7 +1067,7 @@ std::vector<RigDefinition> buildAllRigs()
             { "preampModel", 4.0f }, { "dacModel", 1.0f },
             { "stretchWeaveAmt", 0.72f }, { "microLoopMs", 75.0f }, { "microLoopMix", 0.36f },
             { "tap0subdiv", 2.0f }, { "tap1subdiv", 5.0f }, { "tap2subdiv", 7.0f }, { "tap3subdiv", 8.0f },
-            { "tap*panAlt", 0.80f }, { "tap*loCut", 105.0f }
+            { "tap*panAlt", 0.80f }, { "tap*loCut", 105.0f }, { "tap*gain", 1.38f }
         },
         { "Weave", "%", 0.72f, { { "stretchWeaveAmt", 0.0f, 1.0f, 1.0f, false } } },
         { "Stutter", "%", 0.42f, { { "microLoopMix", 0.0f, 0.90f, 1.0f, false }, { "microLoopMs", 18.0f, 145.0f, 1.2f, false } } },
@@ -1083,9 +1083,9 @@ std::vector<RigDefinition> buildAllRigs()
         {
             { "spacingMode", 1.0f }, { "fbAllTaps", 1.0f }, { "fbComp", 1.0f },
             { "preampModel", 4.0f }, { "dacModel", 6.0f },
-            { "microLoopMs", 82.0f }, { "microLoopMix", 0.58f }, { "dropperProb", 0.24f },
+            { "microLoopMs", 82.0f }, { "microLoopMix", 0.58f }, { "dropperProb", 0.14f },
             { "stretchWeaveAmt", 0.42f }, { "echoDensity", 0.62f }, { "octUp1Mix", 0.36f },
-            { "tap*attack", 0.44f }, { "tap*disp", 0.46f }, { "tap*panAlt", 0.84f }, { "tap*loCut", 110.0f }
+            { "tap*attack", 0.28f }, { "tap*disp", 0.46f }, { "tap*panAlt", 0.84f }, { "tap*loCut", 110.0f }, { "tap*gain", 1.60f }
         },
         { "Activity", "%", 0.56f, { { "microLoopMix", 0.0f, 0.92f, 1.0f, false }, { "stretchWeaveAmt", 0.0f, 0.88f, 1.0f, false } } },
         { "Shape", "%", 0.42f, { { "dropperProb", 0.0f, 0.78f, 1.0f, false }, { "microLoopMs", 20.0f, 148.0f, 1.2f, false } } },
@@ -1106,7 +1106,7 @@ std::vector<RigDefinition> buildAllRigs()
             { "tap0scaleDeg", 0.0f }, { "tap1scaleDeg", 2.0f }, { "tap2scaleDeg", 4.0f },
             { "tap3scaleDeg", 5.0f }, { "tap4scaleDeg", 7.0f }, { "tap5scaleDeg", -5.0f },
             { "tap1reverse", 1.0f }, { "tap3reverse", 1.0f }, { "tap5reverse", 1.0f },
-            { "tap*panAlt", 0.82f }, { "tap*loCut", 95.0f }
+            { "tap*panAlt", 0.82f }, { "tap*loCut", 95.0f }, { "tap*gain", 1.65f }
         },
         { "ScanHz", "%", 0.46f, { { "tapScannerRateHz", 0.50f, 14.0f, 1.8f, false } } },
         { "Dir", "%", 0.50f, { { "tap*revGrad", 0.0f, 1.0f, 1.0f, false } } },
@@ -1137,16 +1137,16 @@ std::vector<RigDefinition> buildAllRigs()
     rigs.push_back (makeRig (
         "Echo Dream 2 Fuzz",
         "DBA Echo Dream 2-inspired PT2399 + master fuzz",
-        "Modulation & Chaos", 0, 2, 360.0f, 0.54f, 0.52f,
+        "Modulation & Chaos", 0, 2, 360.0f, 0.50f, 0.48f,
         {
             { "fbAllTaps", 0.0f }, { "fbComp", 1.0f },
-            { "preampModel", 3.0f }, { "preampDrive", 0.42f }, { "dacModel", 8.0f },
+            { "preampModel", 3.0f }, { "preampDrive", 0.36f }, { "dacModel", 8.0f },
             { "clockModWave", 1.0f }, { "clockModRate", 1.4f }, { "clockModDepth", 0.36f }, { "clockModShape", 0.45f },
-            { "masterFuzz", 0.58f },
+            { "masterFuzz", 0.40f },
             { "tap0subdiv", 8.0f }, { "tap1subdiv", 10.0f },
-            { "tap0pan", -0.28f }, { "tap1pan", 0.28f }, { "tap*loCut", 120.0f }
+            { "tap0pan", -0.28f }, { "tap1pan", 0.28f }, { "tap*loCut", 120.0f }, { "tap*gain", 0.70f }
         },
-        { "Fuzz", "%", 0.58f, { { "masterFuzz", 0.0f, 1.0f, 1.0f, false } } },
+        { "Fuzz", "%", 0.40f, { { "masterFuzz", 0.0f, 1.0f, 1.0f, false } } },
         { "ModDep", "%", 0.44f, { { "clockModDepth", 0.0f, 0.92f, 1.0f, false } } },
         { "ModSpd", "%", 0.38f, { { "clockModRate", 0.15f, 9.50f, 1.8f, false }, { "clockModShape", 0.0f, 1.0f, 1.0f, false } } },
         { "Tone", "%", 0.44f, { { "tap*hiCut", 850.0f, 8800.0f, 1.8f, false } } }
@@ -1229,12 +1229,12 @@ std::vector<RigDefinition> buildAllRigs()
     rigs.push_back (makeRig (
         "Karplus 1V/Oct Comb",
         "Mimeophon/Rainmaker-inspired 1V/Oct modal string",
-        "Experimental & Lab", 0, 2, 180.0f, 0.30f, 0.54f,
+        "Experimental & Lab", 0, 2, 180.0f, 0.30f, 0.56f,
         {
             { "delayOff", 1.0f }, { "fbAllTaps", 0.0f },
             { "combEnable", 1.0f }, { "combMidiNote", 57.0f }, { "combDecay", 0.90f },
             { "combColor", 0.64f }, { "combGlimmer", 0.34f }, { "combModalAmt", 0.42f },
-            { "tap0pan", -0.55f }, { "tap1pan", 0.55f }, { "tap*loCut", 70.0f }
+            { "tap0pan", -0.55f }, { "tap1pan", 0.55f }, { "tap*loCut", 70.0f }, { "tap*gain", 1.40f }
         },
         { "Pitch", "%", 0.46f, { { "combMidiNote", 36.0f, 84.0f, 1.0f, false } } },
         { "Decay", "%", 0.84f, { { "combDecay", 0.25f, 0.98f, 0.7f, false } } },
@@ -1309,7 +1309,7 @@ std::vector<RigDefinition> buildAllRigs()
             { "reelSplices", 4.0f }, { "geneSize", 0.38f }, { "geneSlide", 0.28f }, { "sparScatter", 0.44f },
             { "overdubWear", 0.42f }, { "dualPtChaos", 0.32f }, { "chromaAmt", 0.36f },
             { "tap0subdiv", 2.0f }, { "tap1subdiv", 5.0f }, { "tap2subdiv", 7.0f }, { "tap3subdiv", 8.0f },
-            { "tap*panAlt", 0.78f }, { "tap*loCut", 100.0f }
+            { "tap*panAlt", 0.78f }, { "tap*loCut", 100.0f }, { "tap*gain", 1.35f }
         },
         { "Gene", "%", 0.38f, { { "geneSize", 0.08f, 0.95f, 1.0f, false }, { "geneSlide", 0.0f, 0.95f, 1.0f, false } } },
         { "Spar", "%", 0.44f, { { "sparScatter", 0.0f, 1.0f, 1.0f, false }, { "motorInertia", 0.0f, 0.75f, 1.1f, false } } },

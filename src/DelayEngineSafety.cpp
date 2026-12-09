@@ -801,11 +801,12 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
         {
             const float fz = juce::jlimit (0.0f, 1.0f, masterFuzz);
             const float drive = 1.0f + fz * fz * 18.0f;
-            auto clipFuzz = [drive] (float x) noexcept -> float
+            const float fuzzComp = 1.0f / (1.0f + 0.34f * std::sqrt (drive - 1.0f));
+            auto clipFuzz = [drive, fuzzComp] (float x) noexcept -> float
             {
                 const float d = x * drive + 0.16f * x * std::abs (x) * drive;
                 const float clipped = std::tanh (d) - 0.14f * std::tanh (d * 2.4f);
-                return juce::jlimit (-1.15f, 1.15f, clipped * 0.88f);
+                return juce::jlimit (-1.15f, 1.15f, clipped * 0.90f * fuzzComp);
             };
             mixedL = mixedL * (1.0f - fz) + clipFuzz (mixedL) * fz;
             mixedR = mixedR * (1.0f - fz) + clipFuzz (mixedR) * fz;
