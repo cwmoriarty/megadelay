@@ -65,6 +65,11 @@ MegaDelayEditor::RigFaceplateView::RigFaceplateView (MegaDelayEditor& ownerEdito
     };
     addAndMakeVisible (nextRigBtn);
 
+    configureActionButton (browseRigsBtn);
+    browseRigsBtn.setTooltip ("Search presets and rigs");
+    browseRigsBtn.onClick = [this] { editor.showPresetBrowserCallout(); };
+    addAndMakeVisible (browseRigsBtn);
+
     configureSmallLabel (subtitleLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
     subtitleLabel.setMinimumHorizontalScale (1.0f);
     addAndMakeVisible (subtitleLabel);
@@ -502,6 +507,8 @@ void MegaDelayEditor::RigFaceplateView::resized()
     rigSelectorBox.setBounds (header.removeFromLeft (210));
     header.removeFromLeft (4);
     nextRigBtn.setBounds (header.removeFromLeft (28));
+    header.removeFromLeft (4);
+    browseRigsBtn.setBounds (header.removeFromLeft (60));
 
     diveInBtn.setBounds (header.removeFromRight (84));
     header.removeFromRight (8);

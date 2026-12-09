@@ -31,7 +31,9 @@ public:
     void refreshUiForTest() { timerCallback(); }
     std::unique_ptr<juce::Component> createZoneCLabCalloutForTest (int initialTab = 0);
     std::unique_ptr<juce::Component> createMidiMapCalloutForTest();
+    std::unique_ptr<juce::Component> createPresetBrowserCalloutForTest();
     void showMidiMapCallout();
+    void showPresetBrowserCallout();
     void showParamMidiLearnMenu (const juce::String& targetId, juce::Component& anchor);
     void registerMidiLearnTarget (juce::Component& comp, const juce::String& targetId);
     juce::DialogWindow* getScannerDialogWindow() const noexcept { return scannerWindow.getComponent(); }
@@ -278,6 +280,7 @@ private:
         juce::TextButton prevRigBtn { "<" };
         juce::ComboBox rigSelectorBox;
         juce::TextButton nextRigBtn { ">" };
+        juce::TextButton browseRigsBtn { "Browse" };
         juce::Label subtitleLabel;
 
         juce::TextButton routeParBtn  { "Par" };

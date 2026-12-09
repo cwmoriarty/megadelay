@@ -5796,6 +5796,58 @@ void testMidiLearnAndExpressionMapping()
     }
 }
 
+void testPresetBrowserAndFavorites()
+{
+    MegaDelayProcessor p;
+    p.prepareToPlay (48000.0, 128);
+
+    // 1. Toggle favorite persistence (remember & restore original state so local settings stay clean)
+    const juce::String key = "rig:Dual MN3005 BBD";
+    const bool wasFav = p.isPresetFavorite (key);
+    p.togglePresetFavorite (key);
+    EXPECT_TRUE (p.isPresetFavorite (key) == ! wasFav);
+    p.togglePresetFavorite (key);
+    EXPECT_TRUE (p.isPresetFavorite (key) == wasFav);
+
+    // 2. Open PresetBrowserCallout, audit controls/labels/tooltips, and verify search & filter
+    MegaDelayEditor ed (p);
+    auto browser = ed.createPresetBrowserCalloutForTest();
+    EXPECT_TRUE (browser != nullptr);
+    browser->resized();
+    juce::StringArray lbls, btns;
+    collectLabelsAndCheckControlsRecursive (*browser, true, lbls, btns);
+    EXPECT_TRUE (lbls.contains ("PRESET & RIG BROWSER"));
+    EXPECT_TRUE (btns.contains ("Fav"));
+    EXPECT_TRUE (btns.contains ("Lock"));
+    EXPECT_TRUE (btns.contains ("Star"));
+
+    // Verify search box filters down 70+ entries cleanly
+    juce::TextEditor* searchEd = nullptr;
+    juce::ListBox* lb = nullptr;
+    for (int i = 0; i < browser->getNumChildComponents(); ++i)
+    {
+        if (auto* te = dynamic_cast<juce::TextEditor*> (browser->getChildComponent (i)))
+            searchEd = te;
+        if (auto* box = dynamic_cast<juce::ListBox*> (browser->getChildComponent (i)))
+            lb = box;
+    }
+    EXPECT_TRUE (searchEd != nullptr && lb != nullptr && lb->getListBoxModel() != nullptr);
+    if (searchEd != nullptr && lb != nullptr && lb->getListBoxModel() != nullptr)
+    {
+        auto* mdl = lb->getListBoxModel();
+        EXPECT_TRUE (mdl->getNumRows() >= 80); // 70 Pedal Rigs + 10 Factory presets (+ any user presets)
+        searchEd->setText ("meraki", false);
+        if (searchEd->onTextChange) searchEd->onTextChange();
+        EXPECT_TRUE (mdl->getNumRows() == 1);
+        searchEd->setText ("oil can", false);
+        if (searchEd->onTextChange) searchEd->onTextChange();
+        EXPECT_TRUE (mdl->getNumRows() >= 1 && mdl->getNumRows() <= 4);
+        searchEd->setText ("", false);
+        if (searchEd->onTextChange) searchEd->onTextChange();
+        EXPECT_TRUE (mdl->getNumRows() >= 80);
+    }
+}
+
 int main (int argc, char** argv)
 {
 #if defined(_WIN32)
@@ -6103,6 +6155,7 @@ int main (int argc, char** argv)
     runTest ("testExternalSidechainBus", testExternalSidechainBus);
     runTest ("testAbCompareAndUndoRedo", testAbCompareAndUndoRedo);
     runTest ("testMidiLearnAndExpressionMapping", testMidiLearnAndExpressionMapping);
+    runTest ("testPresetBrowserAndFavorites", testPresetBrowserAndFavorites);
     gCurrentTest = "shutdown";
 
     if (argc >= 3 && juce::String (argv[1]) == "--snapshots")
@@ -6347,6 +6400,36 @@ int main (int argc, char** argv)
             labFile.deleteFile();
             if (auto s = labFile.createOutputStream())
                 png.writeImageToStream (imgLab, *s);
+        }
+
+        // Preset & Rig Browser snapshot
+        if (auto browserSnap = edVoice.createPresetBrowserCalloutForTest())
+        {
+            browserSnap->resized();
+            auto imgBrowser = browserSnap->createComponentSnapshot (browserSnap->getLocalBounds(), true, 2.0f);
+            const auto browserFile = outDir.getChildFile ("preset_browser.png");
+            browserFile.deleteFile();
+            if (auto s = browserFile.createOutputStream())
+                png.writeImageToStream (imgBrowser, *s);
+        }
+
+        // MIDI Map Callout snapshot
+        {
+            MegaDelayProcessor::MidiCcMapping ex;
+            ex.ccNumber = 11; ex.targetId = "rigMacro0"; ex.minVal = 0.0f; ex.maxVal = 1.0f;
+            pVoice.addOrUpdateMidiMapping (ex);
+            MegaDelayProcessor::MidiCcMapping wp;
+            wp.ccNumber = 64; wp.targetId = "__warp";
+            pVoice.addOrUpdateMidiMapping (wp);
+            if (auto midiSnap = edVoice.createMidiMapCalloutForTest())
+            {
+                midiSnap->resized();
+                auto imgMidi = midiSnap->createComponentSnapshot (midiSnap->getLocalBounds(), true, 2.0f);
+                const auto midiFile = outDir.getChildFile ("midi_map.png");
+                midiFile.deleteFile();
+                if (auto s = midiFile.createOutputStream())
+                    png.writeImageToStream (imgMidi, *s);
+            }
         }
     }
 

@@ -260,6 +260,11 @@ public:
     juce::File getActiveUserPresetFile() const;
     juce::String getActivePresetDisplayName() const;
 
+    // Persistent favorites for Preset & Rig Browser
+    bool isPresetFavorite (const juce::String& presetKey) const;
+    void togglePresetFavorite (const juce::String& presetKey);
+    juce::StringArray getFavoritePresetKeys() const;
+
     bool getStackVerticalPref() const noexcept { return stackVerticalPref.load (std::memory_order_acquire); }
     void setStackVerticalPref (bool vertical) noexcept { stackVerticalPref.store (vertical, std::memory_order_release); }
 
@@ -774,6 +779,9 @@ private:
 
     mutable juce::CriticalSection disabledPluginsLock;
     juce::StringArray disabledPluginIds;
+
+    mutable juce::CriticalSection favoritePresetsLock;
+    juce::StringArray favoritePresetKeys;
 
     JUCE_DECLARE_WEAK_REFERENCEABLE (MegaDelayProcessor)
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MegaDelayProcessor)

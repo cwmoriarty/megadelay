@@ -63,6 +63,7 @@ target_sources(MegaDelay PRIVATE
     src/EditorTapStrip.cpp
     src/EditorCallouts.cpp
     src/EditorMidiMapCallout.cpp
+    src/EditorPresetBrowser.cpp
     src/EditorFaceplate.cpp
     src/EditorPluginManager.cpp
     src/PluginEditor.cpp

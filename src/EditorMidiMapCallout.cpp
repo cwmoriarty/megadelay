@@ -141,6 +141,7 @@ public:
         minSlider.setRange (0.0, 1.0, 0.01);
         minSlider.setTooltip ("Mapping min value");
         configurePercentSliderFormatting (minSlider);
+        minSlider.updateText();
         minSlider.onValueChange = [this] { updateSelectedRange(); };
         addAndMakeVisible (minSlider);
 
@@ -152,6 +153,7 @@ public:
         maxSlider.setValue (1.0, juce::dontSendNotification);
         maxSlider.setTooltip ("Mapping max value");
         configurePercentSliderFormatting (maxSlider);
+        maxSlider.updateText();
         maxSlider.onValueChange = [this] { updateSelectedRange(); };
         addAndMakeVisible (maxSlider);
 

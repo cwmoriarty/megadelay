@@ -1127,6 +1127,11 @@ bool MegaDelayEditor::keyPressed (const juce::KeyPress& key)
             refreshAfterPresetLoaded();
         return true;
     }
+    if (mods.isCommandDown() && ! mods.isShiftDown() && (key.getKeyCode() == 'K' || key.getKeyCode() == 'k'))
+    {
+        showPresetBrowserCallout();
+        return true;
+    }
     return false;
 }
 
@@ -1148,6 +1153,9 @@ void MegaDelayEditor::showPresetMenu()
     juce::PopupMenu menu;
     const int activeRig = proc.getActiveRigIndex();
     const bool userActive = proc.isUserPresetActive();
+
+    menu.addItem (3502, "Browse All Rigs & Presets...  (Cmd+K)");
+    menu.addSeparator();
 
     juce::PopupMenu rigMenu;
     const auto cats = PedalRigs::getCategoryOrder();
@@ -1215,6 +1223,12 @@ void MegaDelayEditor::showPresetMenu()
             safeEd->closeAllHostWindows();
             safeEd->proc.loadPedalRig (chosenId - 3000);
             safeEd->refreshAfterPresetLoaded();
+            return;
+        }
+
+        if (chosenId == 3502)
+        {
+            safeEd->showPresetBrowserCallout();
             return;
         }
 

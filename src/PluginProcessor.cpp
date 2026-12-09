@@ -392,6 +392,14 @@ MegaDelayProcessor::MegaDelayProcessor()
             disabledPluginIds.trim();
             disabledPluginIds.removeEmptyStrings();
         }
+
+        const auto savedFavs = scannerProps->getValue ("favoritePresetKeys");
+        if (savedFavs.isNotEmpty())
+        {
+            favoritePresetKeys.addTokens (savedFavs, "|", "");
+            favoritePresetKeys.trim();
+            favoritePresetKeys.removeEmptyStrings();
+        }
     }
 
     appDataDir = propOpts.getDefaultFile().getParentDirectory();
@@ -3362,6 +3370,42 @@ size_t MegaDelayProcessor::getTapMemoryBytes (int index) const noexcept
 juce::AudioProcessorEditor* MegaDelayProcessor::createEditor()
 {
     return new MegaDelayEditor (*this);
+}
+
+bool MegaDelayProcessor::isPresetFavorite (const juce::String& presetKey) const
+{
+    const juce::ScopedLock sl (favoritePresetsLock);
+    return favoritePresetKeys.contains (presetKey);
+}
+
+void MegaDelayProcessor::togglePresetFavorite (const juce::String& presetKey)
+{
+    const auto clean = presetKey.trim();
+    if (clean.isEmpty())
+        return;
+
+    juce::String serialized;
+    {
+        const juce::ScopedLock sl (favoritePresetsLock);
+        const int idx = favoritePresetKeys.indexOf (clean);
+        if (idx >= 0)
+            favoritePresetKeys.remove (idx);
+        else
+            favoritePresetKeys.add (clean);
+        serialized = favoritePresetKeys.joinIntoString ("|");
+    }
+
+    if (scannerProps != nullptr)
+    {
+        scannerProps->setValue ("favoritePresetKeys", serialized);
+        scannerProps->saveIfNeeded();
+    }
+}
+
+juce::StringArray MegaDelayProcessor::getFavoritePresetKeys() const
+{
+    const juce::ScopedLock sl (favoritePresetsLock);
+    return favoritePresetKeys;
 }
 
 //==============================================================================

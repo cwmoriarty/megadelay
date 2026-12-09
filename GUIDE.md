@@ -11,7 +11,10 @@ Quick reference for controls, routing, and shortcuts in **MegaDelay MD-1** (`VST
 - **`-` / `Taps` / `+`**: Set active playheads from `2` to `16`.
 - **Voice**: Opens the global voicing and performance drawer. Its indicator stays lit whenever any `Voice` or callout setting is active.
 - **Row / Column Button** (next to `Voice`): Switches between horizontal rack strips and vertical console columns. In the routing view, it toggles between **Schematic** and **Tape Loop**.
-- **Preset**: Load any of the 70 built-in categorized **Pedal Rigs**, toggle the compact **Rig View (Stompbox)** faceplate, toggle **Lock Time / Mix / Taps**, load the 10 factory presets, or save, load, import, export, and delete `.mdpreset` files on disk (including custom `<RigProfile>` macro blocks).
+- **Preset**: Open the searchable **Preset & Rig Browser** (`Cmd+K` / `Ctrl+K`) to search, filter by category, star favorites, and audition all 70 built-in **Pedal Rigs**, 10 factory presets, and `.mdpreset` user presets; toggle **Rig View (Stompbox)**; toggle **Lock Time / Mix / Taps**; or save, load, import, export, and delete presets.
+- **Undo / Redo (`<` / `>`)**: Step backward (`Cmd+Z` / `Ctrl+Z`) and forward (`Cmd+Shift+Z` / `Ctrl+Y`) through parameter edits, tap edits, and preset/rig loads without unloading hosted plugins.
+- **A/B Compare (`A` / `B` & `A>B` / `B>A`)**: Instant full-state comparison between two parameter/rig slots while keeping hosted tap plugins loaded.
+- **MIDI**: Open the **MIDI CC & Expression Map** to learn MIDI CCs, bind expression pedal (`CC 11`), or assign momentary switches (`WARP`, `Rubber`, `Brake`). Right-click `Time`, `Feedback`, `Mix`, or any Stompbox knob/WARP switch for quick MIDI Learn.
 - **Plugins**: Scan `VST3` / `AudioUnit` folders and toggle which plugins appear in tap `Load` menus.
 - **LIM & Panic**: `LIM` lights when the `-0.3 dBFS` brickwall limiter catches hot feedback. `Panic` clears all delay buffers immediately.
 
@@ -73,8 +76,8 @@ Seventy built-in circuit profiles (grouped under `Analog & BBD`, `Tape & Drum`, 
 - **`DAC` & `CLK`**:
   - **`DAC`**: Repeat path voicing (`Clean`, `Tape`, `BBD`, `12-Bit`, `10-Bit`, `ADM`, `18-Bit` crossover grit, `8-Bit` crush, `PT2399` CMOS echo, `OilCan` resonant bandpass).
   - **`CLK`**: Delay clock multiplier (`1X`, `2X`, `4X`, `8X` — higher multipliers lower repeat sample rate for a darker, grittier tone; they do not extend max delay time).
-- **`DUCK`, `FB Comp`, `Freeze`, `Loop`, `Dly Off`**:
-  - `DUCK` lowers wet repeats while input plays; `FB Comp` tames runaway feedback.
+- **`DUCK`, `SC`, `FB Comp`, `Freeze`, `Loop`, `Dly Off`**:
+  - `DUCK` lowers wet repeats while input plays; **`SC`** switches the key source for `DUCK`, feedback `Gate`, and `Robot` envelopes from main input (`Int`) to the stereo **Sidechain** input bus (`Ext`). `FB Comp` tames runaway feedback.
   - `Freeze` locks the buffer; **`Loop`** sets freeze behavior (`Lock`, `Overdub`, `Replace`, or note-triggered `S&H` with `THRESH`), `1/2 Spd`, `Reverse`, and **`Post-FX`** placement (pre- vs. post-tap routing).
   - `Dly Off` sets zero base delay so MegaDelay runs as a multi-slot parallel/serial FX rack.
 - **`HOLD` (`Rubber`, `Brake`, `Warp`)**: Momentary performance switches — hold for octave-up time glide (`Rubber`), tape motor stop (`Brake`), or runaway feedback swell (`Warp`).
