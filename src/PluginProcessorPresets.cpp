@@ -191,6 +191,7 @@ void MegaDelayProcessor::changeProgramName (int, const juce::String&)
 
 void MegaDelayProcessor::setCurrentProgram (int index)
 {
+    recordUndoCheckpointNow();
     const int idx = juce::jlimit (0, kNumFactoryPresets - 1, index);
     currentProgramIndex.store (idx, std::memory_order_release);
     clearActiveRig();
@@ -420,6 +421,7 @@ void MegaDelayProcessor::setCurrentProgram (int index)
     }
 
     updateHostDisplay (ChangeDetails().withProgramChanged (true));
+    recordUndoCheckpointNow();
 }
 
 juce::String MegaDelayProcessor::getPedalRigName (int rigIndex) const
@@ -606,6 +608,8 @@ void MegaDelayProcessor::pollRigMacroAutomation()
 
 void MegaDelayProcessor::loadPedalRig (int rigIndex)
 {
+    recordUndoCheckpointNow();
+    const juce::ScopedValueSetter<bool> undoGuard (suppressUndoCapture, true);
     const int count = getNumPedalRigs();
     const int idx = juce::jlimit (0, juce::jmax (0, count - 1), rigIndex);
     const auto def = PedalRigs::getBuiltInRig (idx);
@@ -681,6 +685,8 @@ void MegaDelayProcessor::loadPedalRig (int rigIndex)
     suppressRigMacroPoll = false;
 
     updateHostDisplay (ChangeDetails().withProgramChanged (true));
+    suppressUndoCapture = false;
+    recordUndoCheckpointNow();
 }
 
 
@@ -1303,6 +1309,7 @@ bool MegaDelayProcessor::loadUserPresetFromFile (const juce::File& file)
     if (xml == nullptr)
         return false;
 
+    recordUndoCheckpointNow();
     if (! loadStateFromXml (*xml))
         return false;
 
@@ -1314,6 +1321,7 @@ bool MegaDelayProcessor::loadUserPresetFromFile (const juce::File& file)
     }
 
     updateHostDisplay (ChangeDetails().withProgramChanged (true));
+    recordUndoCheckpointNow();
     return true;
 }
 
@@ -1366,4 +1374,277 @@ juce::String MegaDelayProcessor::getActivePresetDisplayName() const
     const int idx = juce::jlimit (0, kNumFactoryPresets - 1, currentProgramIndex.load (std::memory_order_acquire));
     return kFactoryPresetNames[idx];
 }
+
+//==============================================================================
+// A/B Compare & Coalesced Undo / Redo History
+//==============================================================================
+MegaDelayProcessor::QuickStateSnapshot MegaDelayProcessor::captureQuickStateSnapshot() const
+{
+    QuickStateSnapshot snap;
+    snap.valid = true;
+    snap.params = const_cast<juce::AudioProcessorValueTreeState&> (apvts).copyState().createCopy();
+    snap.programIndex = currentProgramIndex.load (std::memory_order_acquire);
+    snap.rigIndex = activeRigIndex.load (std::memory_order_acquire);
+    {
+        const juce::ScopedLock sl (rigLock);
+        snap.hasCustomRig = hasCustomRigProfile;
+        if (hasCustomRigProfile)
+            snap.rigProfile = activeRigProfile;
+    }
+    {
+        const juce::ScopedLock sl (tapNamesLock);
+        snap.tapNames = customTapNames;
+    }
+    {
+        const juce::ScopedLock sl (userPresetLock);
+        snap.userPresetName = activeUserPresetName;
+        snap.userPresetPath = activeUserPresetFile.getFullPathName();
+    }
+    return snap;
+}
+
+bool MegaDelayProcessor::quickSnapshotsEqual (const QuickStateSnapshot& a, const QuickStateSnapshot& b)
+{
+    if (! a.valid || ! b.valid)
+        return a.valid == b.valid;
+    if (a.programIndex != b.programIndex || a.rigIndex != b.rigIndex || a.hasCustomRig != b.hasCustomRig)
+        return false;
+    if (a.tapNames != b.tapNames)
+        return false;
+    return a.params.isEquivalentTo (b.params);
+}
+
+void MegaDelayProcessor::restoreQuickStateSnapshot (const QuickStateSnapshot& snap)
+{
+    if (! snap.valid)
+        return;
+
+    const juce::ScopedValueSetter<bool> undoGuard (suppressUndoCapture, true);
+    const juce::ScopedValueSetter<bool> rigGuard (suppressRigMacroPoll, true);
+    const juce::ScopedValueSetter<bool> morphGuard (suppressMorphPoll, true);
+    const juce::ScopedValueSetter<bool> metaGuard (suppressMetaPoll, true);
+
+    if (snap.params.isValid())
+        apvts.replaceState (snap.params.createCopy());
+
+    currentProgramIndex.store (snap.programIndex, std::memory_order_release);
+    activeRigIndex.store (snap.rigIndex, std::memory_order_release);
+    {
+        const juce::ScopedLock sl (rigLock);
+        hasCustomRigProfile = snap.hasCustomRig;
+        if (snap.hasCustomRig)
+            activeRigProfile = snap.rigProfile;
+        else if (snap.rigIndex >= 0 && snap.rigIndex < getNumPedalRigs())
+            activeRigProfile = PedalRigs::getBuiltInRig (snap.rigIndex);
+        else
+            activeRigProfile = RigDefinition {};
+    }
+    {
+        const juce::ScopedLock sl (tapNamesLock);
+        customTapNames = snap.tapNames;
+    }
+    {
+        const juce::ScopedLock sl (userPresetLock);
+        activeUserPresetName = snap.userPresetName;
+        activeUserPresetFile = snap.userPresetPath.isNotEmpty() ? juce::File (snap.userPresetPath) : juce::File {};
+    }
+    for (int m = 0; m < kNumRigMacros; ++m)
+        if (auto* raw = rawGlobal.rigMacros[static_cast<size_t> (m)])
+            lastAppliedRigMacros[static_cast<size_t> (m)] = raw->load (std::memory_order_relaxed);
+
+    updateHostDisplay (ChangeDetails().withParameterInfoChanged (false).withProgramChanged (true));
+}
+
+void MegaDelayProcessor::switchCompareSlot (int slotIndex)
+{
+    const int target = juce::jlimit (0, 1, slotIndex);
+    const int current = activeCompareSlot.load (std::memory_order_acquire);
+    if (target == current)
+        return;
+
+    recordUndoCheckpointNow();
+    QuickStateSnapshot targetSnap;
+    {
+        const juce::ScopedLock sl (historyLock);
+        compareSlots[static_cast<size_t> (current)] = captureQuickStateSnapshot();
+        if (! compareSlots[static_cast<size_t> (target)].valid)
+            compareSlots[static_cast<size_t> (target)] = compareSlots[static_cast<size_t> (current)];
+        targetSnap = compareSlots[static_cast<size_t> (target)];
+    }
+
+    activeCompareSlot.store (target, std::memory_order_release);
+    restoreQuickStateSnapshot (targetSnap);
+    recordUndoCheckpointNow();
+}
+
+void MegaDelayProcessor::copyCompareSlotToOther()
+{
+    const int current = activeCompareSlot.load (std::memory_order_acquire);
+    const int other = 1 - current;
+    const juce::ScopedLock sl (historyLock);
+    auto snap = captureQuickStateSnapshot();
+    compareSlots[static_cast<size_t> (current)] = snap;
+    compareSlots[static_cast<size_t> (other)] = std::move (snap);
+}
+
+bool MegaDelayProcessor::hasCompareSlotStored (int slotIndex) const
+{
+    if (slotIndex < 0 || slotIndex > 1)
+        return false;
+    const juce::ScopedLock sl (historyLock);
+    return compareSlots[static_cast<size_t> (slotIndex)].valid;
+}
+
+void MegaDelayProcessor::recordUndoCheckpointNow()
+{
+    if (suppressUndoCapture)
+        return;
+
+    auto snap = captureQuickStateSnapshot();
+    const juce::ScopedLock sl (historyLock);
+    pendingUndoCandidate.valid = false;
+    undoQuietTicks = 0;
+
+    if (undoCursor >= 0 && undoCursor < static_cast<int> (undoStack.size())
+        && quickSnapshotsEqual (undoStack[static_cast<size_t> (undoCursor)], snap))
+    {
+        return;
+    }
+
+    if (undoCursor + 1 < static_cast<int> (undoStack.size()))
+        undoStack.resize (static_cast<size_t> (undoCursor + 1));
+
+    undoStack.push_back (std::move (snap));
+    if (undoStack.size() > kMaxUndoSnapshots)
+        undoStack.erase (undoStack.begin());
+
+    undoCursor = static_cast<int> (undoStack.size()) - 1;
+}
+
+void MegaDelayProcessor::pollUndoTracker()
+{
+    if (suppressUndoCapture || suppressRigMacroPoll || suppressMorphPoll || suppressMetaPoll)
+        return;
+
+    // Avoid flooding undo stack when a clocked sequencer or active robot modulator is moving knobs
+    const int seqM = rawGlobal.seqMode != nullptr ? juce::roundToInt (rawGlobal.seqMode->load (std::memory_order_relaxed)) : 0;
+    if (seqM > 0)
+        return;
+    for (int r = 0; r < kNumRobots; ++r)
+    {
+        const int rt = rawGlobal.robotTarget[static_cast<size_t> (r)] != nullptr
+                           ? juce::roundToInt (rawGlobal.robotTarget[static_cast<size_t> (r)]->load (std::memory_order_relaxed))
+                           : 0;
+        const float rd = rawGlobal.robotDepth[static_cast<size_t> (r)] != nullptr
+                             ? rawGlobal.robotDepth[static_cast<size_t> (r)]->load (std::memory_order_relaxed)
+                             : 0.0f;
+        if (rt > 0 && std::abs (rd) > 0.005f)
+            return;
+    }
+
+    auto current = captureQuickStateSnapshot();
+    const juce::ScopedLock sl (historyLock);
+    if (undoStack.empty())
+    {
+        undoStack.push_back (std::move (current));
+        undoCursor = 0;
+        return;
+    }
+
+    if (undoCursor >= 0 && undoCursor < static_cast<int> (undoStack.size())
+        && quickSnapshotsEqual (undoStack[static_cast<size_t> (undoCursor)], current))
+    {
+        pendingUndoCandidate.valid = false;
+        undoQuietTicks = 0;
+        return;
+    }
+
+    if (! pendingUndoCandidate.valid || ! quickSnapshotsEqual (pendingUndoCandidate, current))
+    {
+        pendingUndoCandidate = std::move (current);
+        undoQuietTicks = 0;
+    }
+    else if (++undoQuietTicks >= 10) // ~330 ms quiet after gesture finishes
+    {
+        if (undoCursor + 1 < static_cast<int> (undoStack.size()))
+            undoStack.resize (static_cast<size_t> (undoCursor + 1));
+        undoStack.push_back (pendingUndoCandidate);
+        if (undoStack.size() > kMaxUndoSnapshots)
+            undoStack.erase (undoStack.begin());
+        undoCursor = static_cast<int> (undoStack.size()) - 1;
+        pendingUndoCandidate.valid = false;
+        undoQuietTicks = 0;
+    }
+}
+
+bool MegaDelayProcessor::canUndo() const
+{
+    const juce::ScopedLock sl (historyLock);
+    if (undoCursor > 0)
+        return true;
+    if (undoCursor == 0 && ! undoStack.empty())
+    {
+        auto live = captureQuickStateSnapshot();
+        return ! quickSnapshotsEqual (undoStack[0], live);
+    }
+    return false;
+}
+
+bool MegaDelayProcessor::canRedo() const
+{
+    const juce::ScopedLock sl (historyLock);
+    return undoCursor >= 0 && (undoCursor + 1) < static_cast<int> (undoStack.size());
+}
+
+bool MegaDelayProcessor::performUndo()
+{
+    QuickStateSnapshot targetSnap;
+    {
+        const juce::ScopedLock sl (historyLock);
+        if (undoStack.empty() || undoCursor < 0)
+            return false;
+
+        // If user edited a parameter and hit Undo before the debounce elapsed, save live state so Redo can return to it
+        auto live = captureQuickStateSnapshot();
+        if (! quickSnapshotsEqual (undoStack[static_cast<size_t> (undoCursor)], live))
+        {
+            if (undoCursor + 1 < static_cast<int> (undoStack.size()))
+                undoStack.resize (static_cast<size_t> (undoCursor + 1));
+            undoStack.push_back (std::move (live));
+            if (undoStack.size() > kMaxUndoSnapshots)
+                undoStack.erase (undoStack.begin());
+            undoCursor = static_cast<int> (undoStack.size()) - 1;
+        }
+
+        if (undoCursor <= 0)
+            return false;
+
+        --undoCursor;
+        targetSnap = undoStack[static_cast<size_t> (undoCursor)];
+        pendingUndoCandidate.valid = false;
+        undoQuietTicks = 0;
+    }
+
+    restoreQuickStateSnapshot (targetSnap);
+    return true;
+}
+
+bool MegaDelayProcessor::performRedo()
+{
+    QuickStateSnapshot targetSnap;
+    {
+        const juce::ScopedLock sl (historyLock);
+        if (undoCursor < 0 || (undoCursor + 1) >= static_cast<int> (undoStack.size()))
+            return false;
+
+        ++undoCursor;
+        targetSnap = undoStack[static_cast<size_t> (undoCursor)];
+        pendingUndoCandidate.valid = false;
+        undoQuietTicks = 0;
+    }
+
+    restoreQuickStateSnapshot (targetSnap);
+    return true;
+}
+
 

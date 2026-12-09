@@ -17,6 +17,7 @@ public:
 
     void paint (juce::Graphics& g) override;
     void resized() override;
+    bool keyPressed (const juce::KeyPress& key) override;
 
     bool isRoutingViewVisible() const noexcept { return routingViewOpen; }
     bool isRoutingCircularMode() const noexcept { return routingCircularMode; }
@@ -492,6 +493,10 @@ private:
     juce::TextButton scanBtn { "Plugins" };
     LimiterLed limiterLed;
     juce::TextButton panicBtn { "Panic" };
+    juce::TextButton undoBtn { "<" };
+    juce::TextButton redoBtn { ">" };
+    juce::TextButton abCompareBtn { "A" };
+    juce::TextButton abCopyBtn { "A>B" };
 
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> timeAtt;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> feedbackAtt;

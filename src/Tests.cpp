@@ -5640,6 +5640,65 @@ void testExternalSidechainBus()
     EXPECT_TRUE (pushedMix > baseMix + 0.15f);
 }
 
+void testAbCompareAndUndoRedo()
+{
+    MegaDelayProcessor p;
+    p.prepareToPlay (48000.0, 128);
+    EXPECT_TRUE (p.getActiveCompareSlot() == 0);
+    EXPECT_TRUE (! p.canUndo());
+    EXPECT_TRUE (! p.canRedo());
+
+    // Edit in Slot A and verify Undo / Redo works cleanly
+    setFloatParam (p, "timeMs", 250.0f);
+    p.recordUndoCheckpointNow();
+    EXPECT_TRUE (p.canUndo());
+    setFloatParam (p, "timeMs", 620.0f);
+    p.recordUndoCheckpointNow();
+
+    EXPECT_TRUE (p.performUndo());
+    EXPECT_TRUE (std::abs (p.getAPVTS().getRawParameterValue ("timeMs")->load() - 250.0f) < 1.0f);
+    EXPECT_TRUE (p.canRedo());
+    EXPECT_TRUE (p.performRedo());
+    EXPECT_TRUE (std::abs (p.getAPVTS().getRawParameterValue ("timeMs")->load() - 620.0f) < 1.0f);
+
+    // Load a Pedal Rig (should be an atomic undoable step)
+    p.loadPedalRig (3); // Dark Oil Can
+    EXPECT_TRUE (p.getActiveRigIndex() == 3);
+    EXPECT_TRUE (p.performUndo());
+    EXPECT_TRUE (p.getActiveRigIndex() == -1);
+    EXPECT_TRUE (std::abs (p.getAPVTS().getRawParameterValue ("timeMs")->load() - 620.0f) < 1.0f);
+    EXPECT_TRUE (p.performRedo());
+    EXPECT_TRUE (p.getActiveRigIndex() == 3);
+
+    // Switch to Slot B (first time copies Slot A), diverge B, flip back to A & B cleanly
+    p.switchCompareSlot (1);
+    EXPECT_TRUE (p.getActiveCompareSlot() == 1);
+    EXPECT_TRUE (p.getActiveRigIndex() == 3);
+    setFloatParam (p, "timeMs", 140.0f);
+    setFloatParam (p, "mix", 0.22f);
+
+    p.switchCompareSlot (0);
+    EXPECT_TRUE (p.getActiveCompareSlot() == 0);
+    EXPECT_TRUE (std::abs (p.getAPVTS().getRawParameterValue ("timeMs")->load() - 140.0f) > 50.0f);
+
+    p.switchCompareSlot (1);
+    EXPECT_TRUE (std::abs (p.getAPVTS().getRawParameterValue ("timeMs")->load() - 140.0f) < 1.0f);
+    EXPECT_TRUE (std::abs (p.getAPVTS().getRawParameterValue ("mix")->load() - 0.22f) < 0.02f);
+
+    // Copy B -> A and verify Slot A now matches Slot B
+    p.copyCompareSlotToOther();
+    p.switchCompareSlot (0);
+    EXPECT_TRUE (std::abs (p.getAPVTS().getRawParameterValue ("timeMs")->load() - 140.0f) < 1.0f);
+    EXPECT_TRUE (std::abs (p.getAPVTS().getRawParameterValue ("mix")->load() - 0.22f) < 0.02f);
+
+    // Verify top-bar UI renders without overlap in both wide and compact widths
+    MegaDelayEditor ed (p);
+    verifyTopBarNoOverlap (ed, 96);
+    ed.setSize (620, 480);
+    ed.resized();
+    verifyTopBarNoOverlap (ed, 120);
+}
+
 int main (int argc, char** argv)
 {
 #if defined(_WIN32)
@@ -5945,6 +6004,7 @@ int main (int argc, char** argv)
     runTest ("testZoneCCombCircuitAndPortals", testZoneCCombCircuitAndPortals);
     runTest ("testRealTimeSafetyAndRigLoudnessBounds", testRealTimeSafetyAndRigLoudnessBounds);
     runTest ("testExternalSidechainBus", testExternalSidechainBus);
+    runTest ("testAbCompareAndUndoRedo", testAbCompareAndUndoRedo);
     gCurrentTest = "shutdown";
 
     if (argc >= 3 && juce::String (argv[1]) == "--snapshots")

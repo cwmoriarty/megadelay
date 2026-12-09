@@ -208,6 +208,20 @@ public:
     void setSelectedTapForTempo (int tapIndex) noexcept { selectedTapForTempo.store (juce::jlimit (0, kMaxTaps - 1, tapIndex), std::memory_order_relaxed); }
     int getSelectedTapForTempo() const noexcept { return selectedTapForTempo.load (std::memory_order_relaxed); }
 
+    // A/B Compare slots (instant parameter/rig/tap-name compare without reloading hosted plugins)
+    int getActiveCompareSlot() const noexcept { return activeCompareSlot.load (std::memory_order_acquire); }
+    void switchCompareSlot (int slotIndex);
+    void copyCompareSlotToOther();
+    bool hasCompareSlotStored (int slotIndex) const;
+
+    // Undo / Redo history (coalesced message-thread state snapshots, max 64 entries)
+    bool canUndo() const;
+    bool canRedo() const;
+    bool performUndo();
+    bool performRedo();
+    void recordUndoCheckpointNow();
+    void pollUndoTracker();
+
     // User Presets (.mdpreset) on disk
     juce::File getUserPresetsDirectory() const;
     void setUserPresetsDirectoryForTest (const juce::File& dir);
@@ -681,6 +695,33 @@ private:
 
     mutable juce::CriticalSection tapNamesLock;
     std::array<juce::String, kMaxTaps> customTapNames;
+
+    struct QuickStateSnapshot
+    {
+        bool valid = false;
+        juce::ValueTree params;
+        int programIndex = 0;
+        int rigIndex = -1;
+        bool hasCustomRig = false;
+        RigDefinition rigProfile;
+        std::array<juce::String, kMaxTaps> tapNames;
+        juce::String userPresetName;
+        juce::String userPresetPath;
+    };
+
+    QuickStateSnapshot captureQuickStateSnapshot() const;
+    void restoreQuickStateSnapshot (const QuickStateSnapshot& snap);
+    static bool quickSnapshotsEqual (const QuickStateSnapshot& a, const QuickStateSnapshot& b);
+
+    mutable juce::CriticalSection historyLock;
+    std::atomic<int> activeCompareSlot { 0 };
+    std::array<QuickStateSnapshot, 2> compareSlots;
+    static constexpr size_t kMaxUndoSnapshots = 64;
+    std::vector<QuickStateSnapshot> undoStack;
+    int undoCursor = -1;
+    QuickStateSnapshot pendingUndoCandidate;
+    int undoQuietTicks = 0;
+    bool suppressUndoCapture = false;
 
     mutable juce::CriticalSection userPresetLock;
     juce::File userPresetsDirOverride;

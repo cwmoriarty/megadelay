@@ -238,6 +238,46 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
     panicBtn.onClick = [this] { proc.panic(); };
     addAndMakeVisible (panicBtn);
 
+    configureActionButton (undoBtn);
+    undoBtn.setTooltip ("Undo last edit");
+    undoBtn.onClick = [this]
+    {
+        if (proc.performUndo())
+            refreshAfterPresetLoaded();
+    };
+    addAndMakeVisible (undoBtn);
+
+    configureActionButton (redoBtn);
+    redoBtn.setTooltip ("Redo edit");
+    redoBtn.onClick = [this]
+    {
+        if (proc.performRedo())
+            refreshAfterPresetLoaded();
+    };
+    addAndMakeVisible (redoBtn);
+
+    configureActionButton (abCompareBtn);
+    abCompareBtn.getProperties().set ("chickletHasLed", true);
+    abCompareBtn.getProperties().set ("chickletLedColour", static_cast<int> (kAccentGreen));
+    abCompareBtn.getProperties().set ("chickletLedOn", proc.getActiveCompareSlot() == 1);
+    abCompareBtn.setTooltip ("Toggle A/B compare");
+    abCompareBtn.onClick = [this]
+    {
+        proc.switchCompareSlot (1 - proc.getActiveCompareSlot());
+        refreshAfterPresetLoaded();
+    };
+    addAndMakeVisible (abCompareBtn);
+
+    configureActionButton (abCopyBtn);
+    abCopyBtn.setTooltip ("Copy A/B slot");
+    abCopyBtn.onClick = [this]
+    {
+        proc.copyCompareSlotToOther();
+    };
+    addAndMakeVisible (abCopyBtn);
+
+    setWantsKeyboardFocus (true);
+
     addChildComponent (voiceDrawer);
 
     timeline.onOpenTapGui = [this] (int idx) { openTapGuiOrLoadMenu (idx); };
@@ -615,23 +655,38 @@ void MegaDelayEditor::resized()
         topBar.removeFromTop (6);
         auto row2 = topBar;
 
-        panicBtn.setBounds (row1.removeFromRight (46).withSizeKeepingCentre (46, 28));
-        row1.removeFromRight (3);
-        limiterLed.setBounds (row1.removeFromRight (35).withSizeKeepingCentre (35, 28));
+        auto row1Right = row1.removeFromRight (126);
+        auto r1Top = row1Right.removeFromTop (22);
+        row1Right.removeFromTop (4);
+        auto r1Bot = row1Right;
+
+        panicBtn.setBounds (r1Top.removeFromRight (46));
+        r1Top.removeFromRight (3);
+        limiterLed.setBounds (r1Top.removeFromRight (35));
+        r1Top.removeFromRight (4);
+        abCompareBtn.setBounds (r1Top.removeFromRight (38));
+
+        abCopyBtn.setBounds (r1Bot.removeFromRight (36));
+        r1Bot.removeFromRight (3);
+        redoBtn.setBounds (r1Bot.removeFromRight (26));
+        r1Bot.removeFromRight (3);
+        undoBtn.setBounds (r1Bot.removeFromRight (26));
         row1.removeFromRight (8);
 
         row1.removeFromLeft (4);
         auto brandCol = row1.removeFromLeft (132);
         brandBadge.setBounds (brandCol);
-        row1.removeFromLeft (20);
+        row1.removeFromLeft (14);
 
-        const int sliderW = juce::jmax (74, (row1.getWidth() - 12) / 3);
-        auto timeCol = row1.removeFromLeft (sliderW);
+        const int sliderAvail = juce::jmax (228, row1.getWidth() - 12);
+        const int timeW1 = (sliderAvail * 40) / 100;
+        const int fbW1   = (sliderAvail * 30) / 100;
+        auto timeCol = row1.removeFromLeft (timeW1);
         timeLabel.setBounds (timeCol.removeFromTop (15));
         timeSlider.setBounds (timeCol.removeFromTop (24));
         row1.removeFromLeft (6);
 
-        auto fbCol = row1.removeFromLeft (sliderW);
+        auto fbCol = row1.removeFromLeft (fbW1);
         feedbackLabel.setBounds (fbCol.removeFromTop (15));
         feedbackSlider.setBounds (fbCol.removeFromTop (24));
         row1.removeFromLeft (6);
@@ -664,13 +719,27 @@ void MegaDelayEditor::resized()
     }
     else
     {
-        panicBtn.setBounds (topBar.removeFromRight (46).withSizeKeepingCentre (46, 30));
-        topBar.removeFromRight (4);
-        limiterLed.setBounds (topBar.removeFromRight (35).withSizeKeepingCentre (35, 30));
-        topBar.removeFromRight (4);
-        scanBtn.setBounds (topBar.removeFromRight (54).withSizeKeepingCentre (54, 30));
-        topBar.removeFromRight (4);
-        presetBtn.setBounds (topBar.removeFromRight (46).withSizeKeepingCentre (46, 30));
+        auto rightBay = topBar.removeFromRight (197);
+        auto rtTop = rightBay.removeFromTop (28);
+        rightBay.removeFromTop (4);
+        auto rtBot = rightBay;
+
+        panicBtn.setBounds (rtTop.removeFromRight (46));
+        rtTop.removeFromRight (4);
+        limiterLed.setBounds (rtTop.removeFromRight (35));
+        rtTop.removeFromRight (4);
+        scanBtn.setBounds (rtTop.removeFromRight (54));
+        rtTop.removeFromRight (4);
+        presetBtn.setBounds (rtTop.removeFromRight (50));
+
+        abCopyBtn.setBounds (rtBot.removeFromRight (40));
+        rtBot.removeFromRight (4);
+        abCompareBtn.setBounds (rtBot.removeFromRight (44));
+        rtBot.removeFromRight (4);
+        redoBtn.setBounds (rtBot.removeFromRight (28));
+        rtBot.removeFromRight (3);
+        undoBtn.setBounds (rtBot.removeFromRight (28));
+
         topBar.removeFromRight (5);
 
         topBar.removeFromLeft (4);
@@ -862,6 +931,21 @@ void MegaDelayEditor::timerCallback()
         presetBtn.repaint();
     }
 
+    const int cmpSlot = proc.getActiveCompareSlot();
+    const juce::String cmpTxt = (cmpSlot == 1) ? "B" : "A";
+    if (abCompareBtn.getButtonText() != cmpTxt)
+        abCompareBtn.setButtonText (cmpTxt);
+    if (static_cast<bool> (abCompareBtn.getProperties()["chickletLedOn"]) != (cmpSlot == 1))
+    {
+        abCompareBtn.getProperties().set ("chickletLedOn", cmpSlot == 1);
+        abCompareBtn.repaint();
+    }
+    const juce::String copyTxt = (cmpSlot == 1) ? "B>A" : "A>B";
+    if (abCopyBtn.getButtonText() != copyTxt)
+        abCopyBtn.setButtonText (copyTxt);
+    undoBtn.setEnabled (proc.canUndo());
+    redoBtn.setEnabled (proc.canRedo());
+
     if (voiceDrawerOpen)
         voiceDrawer.refreshMacroMapState();
 
@@ -998,6 +1082,25 @@ void MegaDelayEditor::refreshAfterPresetLoaded()
     timeline.refresh();
     routingDiagram.refresh();
     repaint();
+}
+
+bool MegaDelayEditor::keyPressed (const juce::KeyPress& key)
+{
+    const auto mods = key.getModifiers();
+    if (mods.isCommandDown() && (key.getKeyCode() == 'Z' || key.getKeyCode() == 'z'))
+    {
+        const bool ok = mods.isShiftDown() ? proc.performRedo() : proc.performUndo();
+        if (ok)
+            refreshAfterPresetLoaded();
+        return true;
+    }
+    if (mods.isCommandDown() && ! mods.isShiftDown() && (key.getKeyCode() == 'Y' || key.getKeyCode() == 'y'))
+    {
+        if (proc.performRedo())
+            refreshAfterPresetLoaded();
+        return true;
+    }
+    return false;
 }
 
 void MegaDelayEditor::showPresetMenu()

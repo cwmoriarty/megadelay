@@ -19,6 +19,7 @@ private:
         proc.pollRigMacroAutomation();
         proc.pollSequencerAndRobots (1.0 / 30.0);
         proc.commitPendingStrumCapture();
+        proc.pollUndoTracker();
         if (proc.isMemoryScanEnabled() && ! proc.isMemoryScanAllocated())
             proc.ensureMemoryScanReady();
     }
@@ -405,6 +406,7 @@ MegaDelayProcessor::MegaDelayProcessor()
     knownPlugins.addChangeListener (this);
 
     prepareToPlay (44100.0, 512);
+    recordUndoCheckpointNow();
     startDefaultPluginScanIfEmpty();
     automationPoller = std::make_unique<AutomationPoller> (*this);
 }
