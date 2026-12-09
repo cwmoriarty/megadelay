@@ -115,8 +115,9 @@ private:
 
 MegaDelayProcessor::MegaDelayProcessor()
     : AudioProcessor (BusesProperties()
-                          .withInput ("Input", juce::AudioChannelSet::stereo(), true)
-                          .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+                          .withInput  ("Input",     juce::AudioChannelSet::stereo(), true)
+                          .withInput  ("Sidechain", juce::AudioChannelSet::stereo(), false)
+                          .withOutput ("Output",    juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, juce::Identifier ("Params"), createParameterLayout())
 {
     rawGlobal.timeMs      = apvts.getRawParameterValue ("timeMs");
@@ -135,6 +136,7 @@ MegaDelayProcessor::MegaDelayProcessor()
     rawGlobal.dacModel    = apvts.getRawParameterValue ("dacModel");
     rawGlobal.clockMult   = apvts.getRawParameterValue ("clockMult");
     rawGlobal.duck        = apvts.getRawParameterValue ("duck");
+    rawGlobal.sidechainExt = apvts.getRawParameterValue ("sidechainExt");
     rawGlobal.fbComp      = apvts.getRawParameterValue ("fbComp");
     rawGlobal.freeze      = apvts.getRawParameterValue ("freeze");
     rawGlobal.delayOff    = apvts.getRawParameterValue ("delayOff");
@@ -523,7 +525,16 @@ bool MegaDelayProcessor::isBusesLayoutSupported (const BusesLayout& layouts) con
     if (in != out)
         return false;
 
-    return in == juce::AudioChannelSet::mono() || in == juce::AudioChannelSet::stereo();
+    if (in != juce::AudioChannelSet::mono() && in != juce::AudioChannelSet::stereo())
+        return false;
+
+    if (layouts.inputBuses.size() > 1)
+    {
+        const auto& sc = layouts.getChannelSet (true, 1);
+        if (! sc.isDisabled() && sc != juce::AudioChannelSet::mono() && sc != juce::AudioChannelSet::stereo())
+            return false;
+    }
+    return true;
 }
 
 double MegaDelayProcessor::getTailLengthSeconds() const
@@ -558,6 +569,7 @@ void MegaDelayProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     dryPdcWritePos = 0;
 
     dryBuf.setSize (2, allocatedBlockSize, false, true, false);
+    sidechainBuf.setSize (2, allocatedBlockSize, false, true, false);
     clockInBuf.setSize (2, allocatedBlockSize, false, true, false);
     adtScratchBuf.setSize (2, allocatedBlockSize, false, true, false);
     swellSumBuf.setSize (2, allocatedBlockSize, false, true, false);
@@ -572,6 +584,8 @@ void MegaDelayProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     outScratchBuf.setSize (2, allocatedBlockSize, false, true, false);
 
     dryBuf.clear();
+    sidechainBuf.clear();
+    chunkHasExternalSidechain = false;
     clockInBuf.clear();
     adtScratchBuf.clear();
     swellSumBuf.clear();
@@ -727,21 +741,40 @@ void MegaDelayProcessor::processInternal (juce::AudioBuffer<float>& buffer, juce
 
     wasBypassedLastBlock = isBypassed;
 
+    const bool useExtSc = rawGlobal.sidechainExt != nullptr
+                          && rawGlobal.sidechainExt->load (std::memory_order_relaxed) > 0.5f;
+    const int mainInChCount = juce::jmin (numHostCh, juce::jmax (1, getChannelCountOfBus (true, 0)));
+    const int mainOutChCount = juce::jmin (numHostCh, juce::jmax (1, getChannelCountOfBus (false, 0)));
+    const int scBusChannels = (getBusCount (true) > 1 && getBus (true, 1) != nullptr && getBus (true, 1)->isEnabled())
+                                  ? getChannelCountOfBus (true, 1)
+                                  : 0;
+    const int scStartCh = (scBusChannels > 0) ? getChannelIndexInProcessBlockBuffer (true, 1, 0) : -1;
+    const bool hasValidScBus = useExtSc && scBusChannels > 0 && scStartCh >= 0 && (scStartCh + scBusChannels) <= numHostCh;
+
     int offset = 0;
     while (offset < totalSamples)
     {
         const int chunk = juce::jmin (allocatedBlockSize, kMaxInternalChunk, totalSamples - offset);
 
         const float* inL = buffer.getReadPointer (0, offset);
-        const float* inR = numHostCh >= 2 ? buffer.getReadPointer (1, offset) : inL;
+        const float* inR = mainInChCount >= 2 ? buffer.getReadPointer (1, offset) : inL;
 
         dryBuf.copyFrom (0, 0, inL, chunk);
         dryBuf.copyFrom (1, 0, inR, chunk);
 
+        chunkHasExternalSidechain = hasValidScBus;
+        if (hasValidScBus)
+        {
+            const float* scL = buffer.getReadPointer (scStartCh, offset);
+            const float* scR = (scBusChannels >= 2) ? buffer.getReadPointer (scStartCh + 1, offset) : scL;
+            sidechainBuf.copyFrom (0, 0, scL, chunk);
+            sidechainBuf.copyFrom (1, 0, scR, chunk);
+        }
+
         processChunk (chunk, getPlayHead(), isBypassed);
 
         buffer.copyFrom (0, offset, outScratchBuf, 0, 0, chunk);
-        if (numHostCh >= 2)
+        if (mainOutChCount >= 2)
         {
             buffer.copyFrom (1, offset, outScratchBuf, 1, 0, chunk);
         }
@@ -752,7 +785,9 @@ void MegaDelayProcessor::processInternal (juce::AudioBuffer<float>& buffer, juce
             buffer.applyGain (0, offset, chunk, 0.5f);
         }
 
-        for (int ch = 2; ch < numHostCh; ++ch)
+        // Only clear extra output channels beyond mainOutChCount that are NOT input-only sidechain buffers
+        const int totalOutCh = getTotalNumOutputChannels();
+        for (int ch = mainOutChCount; ch < juce::jmin (numHostCh, totalOutCh); ++ch)
             buffer.clear (ch, offset, chunk);
 
         offset += chunk;
@@ -1101,11 +1136,14 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
     float* dryL = dryBuf.getWritePointer (0);
     float* dryR = dryBuf.getWritePointer (1);
 
-    // Track dry input envelope peak for Per-Knob "Robot" Env / RevEnv modulators (#10)
+    // Track key input envelope peak for Per-Knob "Robot" Env / RevEnv modulators (#10)
+    // Uses External Sidechain when enabled and routed, otherwise main dry input.
     {
+        const float* envSrcL = chunkHasExternalSidechain ? sidechainBuf.getReadPointer (0) : dryL;
+        const float* envSrcR = chunkHasExternalSidechain ? sidechainBuf.getReadPointer (1) : dryR;
         float blkPk = 0.0f;
         for (int s = 0; s < n; ++s)
-            blkPk = juce::jmax (blkPk, std::abs (dryL[s]), std::abs (dryR[s]));
+            blkPk = juce::jmax (blkPk, std::abs (envSrcL[s]), std::abs (envSrcR[s]));
         const float prevPk = liveInputEnvPeak.load (std::memory_order_relaxed);
         const float smoothed = (blkPk > prevPk) ? (prevPk * 0.35f + blkPk * 0.65f) : (prevPk * 0.85f + blkPk * 0.15f);
         liveInputEnvPeak.store (juce::jlimit (0.0f, 1.0f, smoothed), std::memory_order_relaxed);
@@ -1678,7 +1716,9 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
         echorecSwell.processAddToFeedback (fbView, swellView, n, echorecSwellAmt);
     circuitBentReel.processFeedbackBlock (fbView, n, bentCfg);
     safety.processFeedbackSpectralFx (fbView, n, spectralCfg);
-    fbGateReturn.processBlock (fbView, n, fbGateThreshDb, fbGateHoldMs, fbGateRelMs, fbReturnDelayMs, fbReturnFeel);
+    juce::AudioBuffer<float> scKeyView (sidechainBuf.getArrayOfWritePointers(), 2, n);
+    const juce::AudioBuffer<float>* extKeyPtr = chunkHasExternalSidechain ? &scKeyView : nullptr;
+    fbGateReturn.processBlock (fbView, n, fbGateThreshDb, fbGateHoldMs, fbGateRelMs, fbReturnDelayMs, fbReturnFeel, extKeyPtr);
     safety.processFeedbackReturn (fbView, n, feedbackAmt, fbComp, stereoMode, fbPolarity, crossFb, recPanAmt);
     clock.pushFeedback (fbView.getReadPointer (0), fbView.getReadPointer (1), n, freezeEnabled && ! looperPostFx);
 
@@ -1712,7 +1752,7 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
 
     safety.processMasterOutput (outView, dryView, wetView, n, mixAmt, killDry, duckAmt,
                                 stereoMode, stereoWidth, wetPhaseMode, autopanRateHz, autopanDepth, companderOn,
-                                masterFuzz);
+                                masterFuzz, extKeyPtr);
 }
 
 bool MegaDelayProcessor::loadPluginOnTap (int tapIndex, const juce::PluginDescription& desc, juce::String* errorOut)

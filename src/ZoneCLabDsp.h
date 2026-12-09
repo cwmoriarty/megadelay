@@ -485,7 +485,8 @@ public:
                        float gateHoldMs,
                        float gateRelMs,
                        float returnDelayMs,
-                       float returnFeel) noexcept;
+                       float returnFeel,
+                       const juce::AudioBuffer<float>* gateKeyBuf = nullptr) noexcept;
 
 private:
     double sr = 48000.0;

@@ -5529,6 +5529,117 @@ void testRealTimeSafetyAndRigLoudnessBounds()
     }
 }
 
+void testExternalSidechainBus()
+{
+    MegaDelayProcessor p;
+    EXPECT_TRUE (p.getBusCount (true) == 2);
+    EXPECT_TRUE (p.getBusCount (false) == 1);
+
+    // Verify bus layout compatibility (stereo/mono main + disabled/mono/stereo sidechain)
+    auto makeLayout = [] (juce::AudioChannelSet mainCh, juce::AudioChannelSet scCh)
+    {
+        juce::AudioProcessor::BusesLayout l;
+        l.inputBuses.add (mainCh);
+        l.inputBuses.add (scCh);
+        l.outputBuses.add (mainCh);
+        return l;
+    };
+    EXPECT_TRUE (p.isBusesLayoutSupported (makeLayout (juce::AudioChannelSet::stereo(), juce::AudioChannelSet::disabled())));
+    EXPECT_TRUE (p.isBusesLayoutSupported (makeLayout (juce::AudioChannelSet::stereo(), juce::AudioChannelSet::mono())));
+    EXPECT_TRUE (p.isBusesLayoutSupported (makeLayout (juce::AudioChannelSet::stereo(), juce::AudioChannelSet::stereo())));
+    EXPECT_TRUE (p.isBusesLayoutSupported (makeLayout (juce::AudioChannelSet::mono(), juce::AudioChannelSet::mono())));
+    EXPECT_TRUE (! p.isBusesLayoutSupported (makeLayout (juce::AudioChannelSet::stereo(), juce::AudioChannelSet::quadraphonic())));
+
+    // Enable stereo sidechain bus and run 4-channel AudioBuffer
+    EXPECT_TRUE (p.setBusesLayout (makeLayout (juce::AudioChannelSet::stereo(), juce::AudioChannelSet::stereo())));
+    p.prepareToPlay (48000.0, 128);
+    p.setActiveTapCount (2);
+    setFloatParam (p, "timeMs", 50.0f);
+    setFloatParam (p, "feedback", 0.0f);
+    setFloatParam (p, "mix", 1.0f);
+    setBoolParam  (p, "killDry", true);
+    setFloatParam (p, "duck", 0.90f);
+    setFloatParam (p, "tap0gain", 1.0f);
+    setFloatParam (p, "tap1gain", 0.0f);
+
+    auto measureWetWithSidechain = [&] (bool extSc, float scAmp) -> double
+    {
+        setBoolParam (p, "sidechainExt", extSc);
+        juce::MidiBuffer midi;
+        double sumSq = 0.0;
+        int cnt = 0;
+        for (int b = 0; b < 80; ++b)
+        {
+            juce::AudioBuffer<float> buf (4, 128);
+            for (int s = 0; s < 128; ++s)
+            {
+                const float t = static_cast<float> (b * 128 + s) / 48000.0f;
+                // Main input: gentle tone for first 25 blocks then silence while wet echo rings (or continuous gentle tone)
+                const float mainSig = 0.08f * std::sin (2.0f * juce::MathConstants<float>::pi * 440.0f * t);
+                const float scSig   = scAmp * std::sin (2.0f * juce::MathConstants<float>::pi * 110.0f * t);
+                buf.setSample (0, s, mainSig);
+                buf.setSample (1, s, mainSig);
+                buf.setSample (2, s, scSig);
+                buf.setSample (3, s, scSig);
+            }
+            if (b == 40) { gRtHeapAllocCount = 0; gTrackRtHeapAllocs = true; }
+            p.processBlock (buf, midi);
+            if (b == 60) { gTrackRtHeapAllocs = false; EXPECT_TRUE (gRtHeapAllocCount == 0); }
+            if (b >= 35)
+            {
+                for (int s = 0; s < 128; ++s)
+                {
+                    const float y = buf.getSample (0, s);
+                    sumSq += static_cast<double> (y) * static_cast<double> (y);
+                    ++cnt;
+                }
+            }
+        }
+        return std::sqrt (sumSq / std::max (1, cnt));
+    };
+
+    const double rmsIntLoudSc  = measureWetWithSidechain (false, 0.90f);
+    const double rmsExtQuietSc = measureWetWithSidechain (true,  0.00f);
+    const double rmsExtLoudSc  = measureWetWithSidechain (true,  0.90f);
+
+    // With Int selected, loud external sidechain does NOT over-duck vs quiet external sidechain;
+    // with Ext selected, loud external sidechain heavily ducks the wet signal (> 6 dB reduction).
+    EXPECT_TRUE (rmsExtQuietSc > 0.03);
+    EXPECT_TRUE (rmsIntLoudSc > rmsExtLoudSc * 2.5);
+    EXPECT_TRUE (rmsExtLoudSc < rmsExtQuietSc * 0.35);
+
+    // Verify Robot Env tracks external sidechain peak (loud SC drives liveInputEnvPeak high even on quiet main input)
+    setChoiceParam (p, "robot0Target", 3); // Mix
+    setChoiceParam (p, "robot0Wave", 1);   // Env
+    setFloatParam  (p, "robot0Depth", 0.8f);
+    setBoolParam   (p, "sidechainExt", true);
+    setFloatParam  (p, "mix", 0.50f);
+    {
+        juce::MidiBuffer midi;
+        for (int b = 0; b < 40; ++b)
+        {
+            juce::AudioBuffer<float> buf (4, 128);
+            buf.clear();
+            p.processBlock (buf, midi);
+        }
+    }
+    p.pollSequencerAndRobots (1.0 / 30.0);
+    const float baseMix = p.getAPVTS().getRawParameterValue ("mix")->load();
+    {
+        juce::MidiBuffer midi;
+        for (int b = 0; b < 12; ++b)
+        {
+            juce::AudioBuffer<float> buf (4, 128);
+            buf.clear();
+            for (int s = 0; s < 128; ++s) { buf.setSample (2, s, 0.85f); buf.setSample (3, s, 0.85f); }
+            p.processBlock (buf, midi);
+        }
+    }
+    p.pollSequencerAndRobots (1.0 / 30.0);
+    const float pushedMix = p.getAPVTS().getRawParameterValue ("mix")->load();
+    EXPECT_TRUE (pushedMix > baseMix + 0.15f);
+}
+
 int main (int argc, char** argv)
 {
 #if defined(_WIN32)
@@ -5833,6 +5944,7 @@ int main (int argc, char** argv)
     runTest ("testZoneCMicroLoopSequencerAndRobots", testZoneCMicroLoopSequencerAndRobots);
     runTest ("testZoneCCombCircuitAndPortals", testZoneCCombCircuitAndPortals);
     runTest ("testRealTimeSafetyAndRigLoudnessBounds", testRealTimeSafetyAndRigLoudnessBounds);
+    runTest ("testExternalSidechainBus", testExternalSidechainBus);
     gCurrentTest = "shutdown";
 
     if (argc >= 3 && juce::String (argv[1]) == "--snapshots")

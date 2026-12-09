@@ -109,6 +109,11 @@ MegaDelayEditor::ZoneBDrawer::ZoneBDrawer (MegaDelayEditor& ownerEditor, MegaDel
     configurePercentSliderFormatting (duckSlider);
     duckSlider.updateText();
 
+    configureToggleTextButton (sidechainBtn);
+    sidechainBtn.setTooltip ("External sidechain key");
+    addAndMakeVisible (sidechainBtn);
+    sidechainAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, "sidechainExt", sidechainBtn);
+
     configureToggleTextButton (fbCompBtn);
     fbCompBtn.setTooltip ("Feedback loop compressor");
     addAndMakeVisible (fbCompBtn);
@@ -466,12 +471,14 @@ void MegaDelayEditor::ZoneBDrawer::resized()
         clockLabel.setBounds (row1.removeFromLeft (26));
         clockBox.setBounds (place1 (row1));
 
-        constexpr int kFixedRow2 = 36 + 6 + 58 + 4 + 50 + 4 + 42 + 4 + 50 + 10 + 34 + 52 + 4 + 46 + 4 + 44 + 10 + 46 + 5 + 40 + 4 + 40;
+        constexpr int kFixedRow2 = 36 + 4 + 36 + 6 + 58 + 4 + 50 + 4 + 42 + 4 + 50 + 10 + 34 + 52 + 4 + 46 + 4 + 44 + 10 + 46 + 5 + 40 + 4 + 40;
         const int flexRow2 = juce::jmax (160, row2.getWidth() - kFixedRow2);
         const int duckW = flexRow2 / 2;
 
         duckLabel.setBounds (row2.removeFromLeft (36));
         duckSlider.setBounds (row2.removeFromLeft (duckW));
+        row2.removeFromLeft (4);
+        sidechainBtn.setBounds (place1 (row2.removeFromLeft (36), 24));
         row2.removeFromLeft (6);
 
         fbCompBtn.setBounds (place1 (row2.removeFromLeft (58), 24));
@@ -619,11 +626,13 @@ void MegaDelayEditor::ZoneBDrawer::resized()
     row3.removeFromRight (3);
     widthSlider.setBounds (row3);
 
-    constexpr int kFixedC4 = 34 + 5 + 56 + 3 + 48 + 3 + 42 + 3 + 48 + 5 + 52 + 3 + 46 + 3 + 44;
-    const int duckC4 = juce::jmax (80, row4.getWidth() - kFixedC4);
+    constexpr int kFixedC4 = 34 + 3 + 34 + 4 + 56 + 3 + 48 + 3 + 42 + 3 + 48 + 5 + 52 + 3 + 46 + 3 + 44;
+    const int duckC4 = juce::jmax (74, row4.getWidth() - kFixedC4);
     duckLabel.setBounds (row4.removeFromLeft (34));
     duckSlider.setBounds (row4.removeFromLeft (duckC4));
-    row4.removeFromLeft (5);
+    row4.removeFromLeft (3);
+    sidechainBtn.setBounds (placeC (row4.removeFromLeft (34)));
+    row4.removeFromLeft (4);
     fbCompBtn.setBounds (placeC (row4.removeFromLeft (56)));
     row4.removeFromLeft (3);
     freezeBtn.setBounds (placeC (row4.removeFromLeft (48)));

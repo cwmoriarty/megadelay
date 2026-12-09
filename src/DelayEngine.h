@@ -692,7 +692,8 @@ public:
                               float autopanRateHz = 0.6f,
                               float autopanDepth = 0.0f,
                               bool companderOn = false,
-                              float masterFuzz = 0.0f);
+                              float masterFuzz = 0.0f,
+                              const juce::AudioBuffer<float>* duckKeyBuffer = nullptr);
 
     void triggerPanic() noexcept { panicFlag.store (true, std::memory_order_release); }
     bool consumePanic() noexcept { return panicFlag.exchange (false, std::memory_order_acq_rel); }

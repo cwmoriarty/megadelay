@@ -181,6 +181,7 @@ private:
 
         juce::Label duckLabel { {}, "DUCK" };
         juce::Slider duckSlider;
+        juce::TextButton sidechainBtn { "SC" };
         juce::TextButton fbCompBtn { "FB Comp" };
         juce::TextButton freezeBtn { "Freeze" };
         juce::TextButton loopBtn { "Loop" };
@@ -230,6 +231,7 @@ private:
         std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> dacAtt;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> clockAtt;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> duckAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> sidechainAtt;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> fbCompAtt;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> freezeAtt;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> delayOffAtt;

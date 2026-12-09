@@ -651,7 +651,8 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
                                         float autopanRateHz,
                                         float autopanDepth,
                                         bool companderOn,
-                                        float masterFuzz)
+                                        float masterFuzz,
+                                        const juce::AudioBuffer<float>* duckKeyBuffer)
 {
     const float targetMix   = juce::jlimit (0.0f, 1.0f, mixAmount);
     const float targetDry   = killDry ? 0.0f : 1.0f;
@@ -677,6 +678,11 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
     float* outR = outBuffer.getWritePointer (1);
     const float* dryL = dryBuffer.getReadPointer (0);
     const float* dryR = dryBuffer.getReadPointer (1);
+    const bool useDuckKey = (duckKeyBuffer != nullptr
+                             && duckKeyBuffer->getNumChannels() >= 2
+                             && duckKeyBuffer->getNumSamples() >= numSamples);
+    const float* duckKeyL = useDuckKey ? duckKeyBuffer->getReadPointer (0) : dryL;
+    const float* duckKeyR = useDuckKey ? duckKeyBuffer->getReadPointer (1) : dryR;
     const float* wetL = wetBuffer.getReadPointer (0);
     const float* wetR = wetBuffer.getReadPointer (1);
 
@@ -720,7 +726,9 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
         float duckGain = 1.0f;
         if (safeDuck > 0.001f)
         {
-            const float dryPk = juce::jmax (std::abs (dL), std::abs (dR));
+            const float keyL = sanitizeSample (duckKeyL[i]);
+            const float keyR = sanitizeSample (duckKeyR[i]);
+            const float dryPk = juce::jmax (std::abs (keyL), std::abs (keyR));
             duckEnv = (dryPk > duckEnv) ? (duckAtt * duckEnv + (1.0f - duckAtt) * dryPk)
                                         : (duckRel * duckEnv + (1.0f - duckRel) * dryPk);
             duckGain = 1.0f / (1.0f + safeDuck * duckEnv * 9.0f);

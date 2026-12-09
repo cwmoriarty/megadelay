@@ -1715,7 +1715,8 @@ void FeedbackGateAndReturnDelay::processBlock (juce::AudioBuffer<float>& fbBuf,
                                                float gateHoldMs,
                                                float gateRelMs,
                                                float returnDelayMs,
-                                               float returnFeel) noexcept
+                                               float returnFeel,
+                                               const juce::AudioBuffer<float>* gateKeyBuf) noexcept
 {
     if (numSamples <= 0 || retRingSize < 64)
         return;
@@ -1738,6 +1739,11 @@ void FeedbackGateAndReturnDelay::processBlock (juce::AudioBuffer<float>& fbBuf,
 
     auto* fL = fbBuf.getWritePointer (0);
     auto* fR = fbBuf.getWritePointer (1);
+    const bool useExtKey = (gateKeyBuf != nullptr
+                            && gateKeyBuf->getNumChannels() >= 2
+                            && gateKeyBuf->getNumSamples() >= numSamples);
+    const float* kL = useExtKey ? gateKeyBuf->getReadPointer (0) : nullptr;
+    const float* kR = useExtKey ? gateKeyBuf->getReadPointer (1) : nullptr;
     auto* rL = retRing.getWritePointer (0);
     auto* rR = retRing.getWritePointer (1);
 
@@ -1748,7 +1754,10 @@ void FeedbackGateAndReturnDelay::processBlock (juce::AudioBuffer<float>& fbBuf,
 
         if (gateActive)
         {
-            const float pk = juce::jmax (std::abs (sL), std::abs (sR));
+            const float pk = useExtKey
+                                 ? juce::jmax (std::abs (Layer4Safety::sanitizeSample (kL[i])),
+                                               std::abs (Layer4Safety::sanitizeSample (kR[i])))
+                                 : juce::jmax (std::abs (sL), std::abs (sR));
             gateEnv = juce::jmax (pk, gateEnv * envDec);
             if (gateEnv >= threshLin)
             {

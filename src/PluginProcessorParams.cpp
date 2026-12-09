@@ -67,6 +67,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
         juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
 
     layout.add (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "sidechainExt", 1 }, "Sidechain Ext", false));
+
+    layout.add (std::make_unique<juce::AudioParameterBool> (
         juce::ParameterID { "fbComp", 1 }, "Feedback Compressor", false));
 
     layout.add (std::make_unique<juce::AudioParameterBool> (

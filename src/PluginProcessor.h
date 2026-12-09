@@ -262,6 +262,7 @@ private:
         std::atomic<float>* dacModel = nullptr;
         std::atomic<float>* clockMult = nullptr;
         std::atomic<float>* duck = nullptr;
+        std::atomic<float>* sidechainExt = nullptr;
         std::atomic<float>* fbComp = nullptr;
         std::atomic<float>* freeze = nullptr;
         std::atomic<float>* delayOff = nullptr;
@@ -569,6 +570,8 @@ private:
     int lastReportedHostLatency = 0;
 
     juce::AudioBuffer<float> dryBuf;
+    juce::AudioBuffer<float> sidechainBuf;
+    bool chunkHasExternalSidechain = false;
     juce::AudioBuffer<float> clockInBuf;
     juce::AudioBuffer<float> adtScratchBuf;
     juce::AudioBuffer<float> swellSumBuf;
