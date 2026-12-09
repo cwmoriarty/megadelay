@@ -982,7 +982,7 @@ MegaDelayEditor::ZoneBDrawer::ZoneBDrawer (MegaDelayEditor& ownerEditor, MegaDel
 
     configureSmallLabel (spacingLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
     addAndMakeVisible (spacingLabel);
-    configureVfdComboBox (spacingBox, { "Subdiv", "Golden", "Bounce", "Euclid", "QuadSw" }, "Tap spacing curve");
+    configureVfdComboBox (spacingBox, { "Subdiv", "Golden", "Bounce", "Euclid", "QuadSw", "Prime", "SST282" }, "Tap spacing curve");
     addAndMakeVisible (spacingBox);
     spacingAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, "spacingMode", spacingBox);
 
@@ -1223,6 +1223,7 @@ MegaDelayEditor::ZoneBDrawer::ZoneBDrawer (MegaDelayEditor& ownerEditor, MegaDel
     setupCalloutBtn (wearBtn,  "Tape wear and distress",   [this] { showTapeWearCallout(); });
     setupCalloutBtn (harmBtn,  "Harmony shimmer and scan", [this] { showHarmonyModCallout(); });
     setupCalloutBtn (shiftBtn, "Freq shift and flange",    [this] { showSpectralFxCallout(); });
+    setupCalloutBtn (labBtn,   "Zone C lab tools",         [this] { showZoneCLabCallout (0); });
 }
 
 MegaDelayEditor::ZoneBDrawer::~ZoneBDrawer()
@@ -1277,6 +1278,7 @@ void MegaDelayEditor::ZoneBDrawer::refreshMacroMapState()
     syncLed (wearBtn, proc.hasActiveWearSettings());
     syncLed (harmBtn, proc.hasActiveHarmonySettings());
     syncLed (shiftBtn, proc.hasActiveSpectralFxSettings());
+    syncLed (labBtn, proc.hasActiveZoneCLabSettings());
     syncLed (snapABtn, hasA);
     syncLed (snapBBtn, hasB);
 
@@ -1404,7 +1406,7 @@ void MegaDelayEditor::ZoneBDrawer::resized()
         clockLabel.setBounds (row1.removeFromLeft (26));
         clockBox.setBounds (place1 (row1));
 
-        constexpr int kFixedRow2 = 36 + 6 + 58 + 4 + 50 + 4 + 42 + 4 + 50 + 10 + 34 + 52 + 4 + 46 + 4 + 44 + 10 + 46 + 5 + 40;
+        constexpr int kFixedRow2 = 36 + 6 + 58 + 4 + 50 + 4 + 42 + 4 + 50 + 10 + 34 + 52 + 4 + 46 + 4 + 44 + 10 + 46 + 5 + 40 + 4 + 40;
         const int flexRow2 = juce::jmax (160, row2.getWidth() - kFixedRow2);
         const int duckW = flexRow2 / 2;
 
@@ -1430,6 +1432,8 @@ void MegaDelayEditor::ZoneBDrawer::resized()
         vertDividers[3] = static_cast<float> (row2.removeFromLeft (10).getCentreX());
 
         macroLabel.setBounds (row2.removeFromLeft (46));
+        labBtn.setBounds (place1 (row2.removeFromRight (40), 24));
+        row2.removeFromRight (4);
         macroMapBtn.setBounds (place1 (row2.removeFromRight (40), 24));
         row2.removeFromRight (5);
         vstMacroSlider.setBounds (row2);
@@ -1502,21 +1506,23 @@ void MegaDelayEditor::ZoneBDrawer::resized()
     auto placeC = [&] (juce::Rectangle<int> slot, int h = 22) { return slot.withSizeKeepingCentre (slot.getWidth(), juce::jmin (h, slot.getHeight())); };
 
     spacingLabel.setBounds (row1.removeFromLeft (32));
-    spacingBox.setBounds (placeC (row1.removeFromLeft (66)));
+    spacingBox.setBounds (placeC (row1.removeFromLeft (64)));
     row1.removeFromLeft (4);
-    shapeBtn.setBounds (placeC (row1.removeFromLeft (46)));
-    row1.removeFromLeft (6);
+    shapeBtn.setBounds (placeC (row1.removeFromLeft (44)));
+    row1.removeFromLeft (5);
     preampLabel.setBounds (row1.removeFromLeft (26));
-    preampBox.setBounds (placeC (row1.removeFromLeft (58)));
-    row1.removeFromLeft (6);
+    preampBox.setBounds (placeC (row1.removeFromLeft (56)));
+    row1.removeFromLeft (5);
     dacLabel.setBounds (row1.removeFromLeft (28));
-    dacBox.setBounds (placeC (row1.removeFromLeft (60)));
-    row1.removeFromLeft (6);
+    dacBox.setBounds (placeC (row1.removeFromLeft (58)));
+    row1.removeFromLeft (5);
     clockLabel.setBounds (row1.removeFromLeft (26));
-    clockBox.setBounds (placeC (row1.removeFromLeft (46)));
-    row1.removeFromLeft (6);
+    clockBox.setBounds (placeC (row1.removeFromLeft (44)));
+    row1.removeFromLeft (5);
     eraLabel.setBounds (row1.removeFromLeft (26));
-    eraBox.setBounds (placeC (row1.removeFromLeft (juce::jmax (66, row1.getWidth()))));
+    labBtn.setBounds (placeC (row1.removeFromRight (42)));
+    row1.removeFromRight (4);
+    eraBox.setBounds (placeC (row1));
 
     constexpr int kFixedC2 = 38 + 4 + 34 + 4 + 36 + 4 + 38;
     const int sC2 = juce::jmax (84, (row2.getWidth() - kFixedC2) / 4);
@@ -4092,6 +4098,30 @@ public:
         timeModeAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, "timeChangeMode", timeModeBox);
         timeModeBox.onChange = [this] { if (changedCallback != nullptr) changedCallback(); };
 
+        configureSmallLabel (densityStepLabel, juce::Justification::centredLeft, 10.0f, juce::Colour (kTextSecond));
+        addAndMakeVisible (densityStepLabel);
+        configureActionButton (halfTimeBtn);
+        halfTimeBtn.setTooltip ("Halve delay time");
+        halfTimeBtn.onClick = [this]
+        {
+            if (proc == nullptr) return;
+            proc->scaleBaseTimeByFactor (0.5f);
+            refreshStatus();
+            if (changedCallback != nullptr) changedCallback();
+        };
+        addAndMakeVisible (halfTimeBtn);
+
+        configureActionButton (doubleTimeBtn);
+        doubleTimeBtn.setTooltip ("Double delay time");
+        doubleTimeBtn.onClick = [this]
+        {
+            if (proc == nullptr) return;
+            proc->scaleBaseTimeByFactor (2.0f);
+            refreshStatus();
+            if (changedCallback != nullptr) changedCallback();
+        };
+        addAndMakeVisible (doubleTimeBtn);
+
         auto setupMsSlider = [&] (juce::Label& lbl, juce::Slider& s, const char* id, const char* tip,
                                   double lo, double hi,
                                   std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>& att)
@@ -4174,6 +4204,8 @@ public:
         syncBtn.onClick = nullptr;
         tapBtn.onClick = nullptr;
         strumBtn.onClick = nullptr;
+        halfTimeBtn.onClick = nullptr;
+        doubleTimeBtn.onClick = nullptr;
         timeModeBox.onChange = nullptr;
         slewSlider.onValueChange = nullptr;
         rubSlider.onValueChange = nullptr;
@@ -4211,6 +4243,11 @@ public:
         auto row2 = r.removeFromTop (22);
         timeModeLabel.setBounds (row2.removeFromLeft (60));
         timeModeBox.setBounds (row2.removeFromLeft (86));
+        row2.removeFromLeft (10);
+        densityStepLabel.setBounds (row2.removeFromLeft (46));
+        halfTimeBtn.setBounds (row2.removeFromLeft (46));
+        row2.removeFromLeft (4);
+        doubleTimeBtn.setBounds (row2.removeFromLeft (46));
         r.removeFromTop (4);
 
         auto placeSl = [&] (juce::Label& l, juce::Slider& s)
@@ -4268,8 +4305,10 @@ private:
     std::function<void()> changedCallback;
     juce::Label headerLabel, bpmLabel;
     juce::TextButton syncBtn { "Sync" }, tapBtn { "Tap" }, strumBtn { "Strum" }, tapoClearBtn { "Reset" };
+    juce::TextButton halfTimeBtn { "/2" }, doubleTimeBtn { "2x" };
     juce::ComboBox tapModeBox, timeModeBox;
-    juce::Label timeModeLabel { {}, "SLEW MD" }, slewLabel { {}, "WARP MS" }, rubLabel { {}, "RUBR MS" }, mashLabel { {}, "MASH" };
+    juce::Label timeModeLabel { {}, "SLEW MD" }, densityStepLabel { {}, "SCALE" },
+                slewLabel { {}, "WARP MS" }, rubLabel { {}, "RUBR MS" }, mashLabel { {}, "MASH" };
     juce::Slider slewSlider, rubSlider, mashSlider;
     TapographicPad tapoPad;
     std::array<juce::TextButton, MegaDelayProcessor::kNumTapoBanks> bankBtns;
@@ -5048,6 +5087,430 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SpectralFxCallout)
 };
 
+class ZoneCLabCallout : public EditorOwnedCallout
+{
+public:
+    ZoneCLabCallout (MegaDelayProcessor& processor, std::function<void()> onChanged, int initialTab = 0)
+        : proc (&processor), changedCallback (std::move (onChanged))
+    {
+        auto& apvts = processor.getAPVTS();
+
+        headerLabel.setText ("ZONE C LABS", juce::dontSendNotification);
+        configureSmallLabel (headerLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
+        addAndMakeVisible (headerLabel);
+
+        configureActionButton (resetBtn);
+        resetBtn.setTooltip ("Reset Zone C labs");
+        resetBtn.onClick = [this]
+        {
+            if (proc == nullptr) return;
+            auto& st = proc->getAPVTS();
+            for (const char* pid : {
+                     "playheadPitchMode", "cooperMode", "cooperMix", "adtEnable", "adtOffsetMs", "adtRateHz", "adtDepth", "steedEqAmt",
+                     "satinIps", "satinAzimuthMs", "satinCrosstalk", "satinDolbyA",
+                     "memScanEnable", "memScanPos", "memScanWander", "memScanMix", "loopEditWindow", "loopStartTrimMs", "loopEndTrimMs",
+                     "midiPitchEnable", "midiPitchNote", "midiPitchRoot", "bufJumpMode", "bufJumpRate", "bufJumpProb",
+                     "microLoopMs", "microLoopMix", "dropperProb", "trimmerAmt", "stretchWeaveAmt",
+                     "slicerMode", "slicerDepth", "slicerRateHz", "tapScannerMode", "tapScannerRateHz",
+                     "seqMode", "seqRateHz", "seqSmooth",
+                     "robot0Target", "robot0Wave", "robot0Rate", "robot0Depth",
+                     "robot1Target", "robot1Wave", "robot1Rate", "robot1Depth",
+                     "netWarpAmt", "echorecSwellAmt", "brokenTapAmt", "masterFuzz",
+                     "combEnable", "combMidiNote", "combDecay", "combColor", "combGlimmer", "combModalAmt",
+                     "bbdStages", "bbdAaBypass", "bbdClockBleed", "springMode", "springAmt", "tubeEnsembleAmt",
+                     "cdSkipAmt", "cdSkipRateHz", "cmosBendAmt", "reelSplices", "geneSize", "geneSlide", "sparScatter",
+                     "ramMode", "ramScrub", "ramBend", "halfSpeedBlur", "overdubWear", "motorInertia", "dualPtChaos", "chromaAmt",
+                     "tapPitchResMode", "tapPitchResMix",
+                     "portal0Src", "portal0Dst", "portal0Lvl", "portal1Src", "portal1Dst", "portal1Lvl", "portal2Src", "portal2Dst", "portal2Lvl",
+                     "fbGateThreshDb", "fbGateHoldMs", "fbGateRelMs", "fbReturnDelayMs", "fbReturnFeel", "tapeDropouts", "tapeDust" })
+            {
+                if (auto* p = st.getParameter (pid))
+                {
+                    p->beginChangeGesture();
+                    p->setValueNotifyingHost (p->getDefaultValue());
+                    p->endChangeGesture();
+                }
+            }
+            if (changedCallback != nullptr) changedCallback();
+        };
+        addAndMakeVisible (resetBtn);
+
+        static constexpr std::array<const char*, 5> kTabNames { "Phys", "Mem", "Micro", "Seq", "Comb" };
+        static constexpr std::array<const char*, 5> kTabTips {
+            "Physics and tape lab", "Memory and jump lab", "Micro-loops and circuit bend",
+            "Sequencer robots and fuzz", "Comb BBD and portals"
+        };
+        for (int t = 0; t < 5; ++t)
+        {
+            auto& tb = tabBtns[static_cast<size_t> (t)];
+            tb.setButtonText (kTabNames[static_cast<size_t> (t)]);
+            configureToggleTextButton (tb);
+            tb.setClickingTogglesState (false);
+            tb.setTooltip (kTabTips[static_cast<size_t> (t)]);
+            tb.onClick = [this, t] { selectTab (t); };
+            addAndMakeVisible (tb);
+            addChildComponent (pages[static_cast<size_t> (t)]);
+        }
+
+        // Helpers to add rows neatly into a 2-column grid on any tab page
+        auto addSl = [&] (int tab, int col, int rowIdx, const char* lblText, const char* paramId,
+                          const char* tip, std::function<juce::String (double)> fmt = {})
+        {
+            auto& page = pages[static_cast<size_t> (tab)];
+            auto lbl = std::make_unique<juce::Label> (juce::String(), lblText);
+            configureSmallLabel (*lbl, juce::Justification::centredLeft, 10.0f, juce::Colour (kTextSecond));
+            page.addAndMakeVisible (*lbl);
+
+            auto sl = std::make_unique<juce::Slider>();
+            configureLinearSlider (*sl, juce::Slider::LinearHorizontal, 62, 18);
+            sl->setTooltip (tip);
+            page.addAndMakeVisible (*sl);
+            auto att = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramId, *sl);
+            if (fmt != nullptr)
+                sl->textFromValueFunction = std::move (fmt);
+            else
+                configurePercentSliderFormatting (*sl);
+            sl->updateText();
+            sl->onValueChange = [this] { if (changedCallback != nullptr) changedCallback(); };
+
+            entries.push_back ({ tab, col, rowIdx, EntryKind::Slider, lbl.get(), sl.get(), nullptr, nullptr });
+            ownedLabels.push_back (std::move (lbl));
+            ownedSliders.push_back (std::move (sl));
+            sliderAtts.push_back (std::move (att));
+        };
+
+        auto addBox = [&] (int tab, int col, int rowIdx, const char* lblText, const char* paramId,
+                           const juce::StringArray& items, const char* tip)
+        {
+            auto& page = pages[static_cast<size_t> (tab)];
+            auto lbl = std::make_unique<juce::Label> (juce::String(), lblText);
+            configureSmallLabel (*lbl, juce::Justification::centredLeft, 10.0f, juce::Colour (kTextSecond));
+            page.addAndMakeVisible (*lbl);
+
+            auto box = std::make_unique<juce::ComboBox>();
+            configureVfdComboBox (*box, items, tip);
+            page.addAndMakeVisible (*box);
+            auto att = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, paramId, *box);
+            box->onChange = [this] { if (changedCallback != nullptr) changedCallback(); };
+
+            entries.push_back ({ tab, col, rowIdx, EntryKind::Combo, lbl.get(), nullptr, box.get(), nullptr });
+            ownedLabels.push_back (std::move (lbl));
+            ownedBoxes.push_back (std::move (box));
+            boxAtts.push_back (std::move (att));
+        };
+
+        auto addTog = [&] (int tab, int col, int rowIdx, const char* lblText, const char* btnText,
+                           const char* paramId, const char* tip)
+        {
+            auto& page = pages[static_cast<size_t> (tab)];
+            auto lbl = std::make_unique<juce::Label> (juce::String(), lblText);
+            configureSmallLabel (*lbl, juce::Justification::centredLeft, 10.0f, juce::Colour (kTextSecond));
+            page.addAndMakeVisible (*lbl);
+
+            auto btn = std::make_unique<juce::TextButton> (btnText);
+            configureToggleTextButton (*btn);
+            btn->setTooltip (tip);
+            page.addAndMakeVisible (*btn);
+            auto att = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, paramId, *btn);
+            btn->onClick = [this]
+            {
+                if (proc != nullptr && proc->isMemoryScanEnabled() && ! proc->isMemoryScanAllocated())
+                    proc->ensureMemoryScanReady();
+                if (changedCallback != nullptr) changedCallback();
+            };
+
+            entries.push_back ({ tab, col, rowIdx, EntryKind::Toggle, lbl.get(), nullptr, nullptr, btn.get() });
+            ownedLabels.push_back (std::move (lbl));
+            ownedBtns.push_back (std::move (btn));
+            btnAtts.push_back (std::move (att));
+        };
+
+        auto fmtMs1   = [] (double v) { return juce::String (v, 1) + "ms"; };
+        auto fmtMsInt = [] (double v) { return juce::String (juce::roundToInt (v)) + "ms"; };
+        auto fmtSignMs= [] (double v) { return (v > 0.05 ? "+" : "") + juce::String (v, 1) + "ms"; };
+        auto fmtHz    = [] (double v) { return juce::String (v, 2) + "Hz"; };
+        auto fmtInt   = [] (double v) { return juce::String (juce::roundToInt (v)); };
+        auto fmtTap1  = [] (double v) { return "T" + juce::String (juce::roundToInt (v) + 1); };
+        auto fmtSignP = [] (double v) { const int p = juce::roundToInt (v * 100.0); return (p > 0 ? "+" : "") + juce::String (p) + "%"; };
+        auto fmtDb    = [] (double v) { return (v <= -71.5) ? juce::String ("Off") : (juce::String (juce::roundToInt (v)) + "dB"); };
+        auto fmtNote  = [] (double v)
+        {
+            static constexpr const char* kNames[12] { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+            const int n = juce::jlimit (24, 96, juce::roundToInt (v));
+            return juce::String (kNames[n % 12]) + juce::String ((n / 12) - 1);
+        };
+
+        // Tab 0: Phys (#4 Experimental Physics Lab)
+        addBox (0, 0, 0, "PITCH MD", "playheadPitchMode", { "Grain", "Eltro", "Xing" }, "Playhead pitch algorithm");
+        addBox (0, 0, 1, "COOPER",   "cooperMode",        { "Off", "14ms", "16ms", "30ms", "Dual" }, "Cooper waveguide length");
+        addSl  (0, 0, 2, "TUBE MIX", "cooperMix",         "Cooper waveguide wet mix");
+        addTog (0, 0, 3, "ADT PDC",  "ADT On",            "adtEnable", "Abbey Road negative ADT");
+        addSl  (0, 0, 4, "ADT OFF",  "adtOffsetMs",       "ADT delay offset ms", fmtSignMs);
+        addSl  (0, 0, 5, "ADT RATE", "adtRateHz",         "ADT varispeed rate Hz", fmtHz);
+        addSl  (0, 1, 0, "ADT DEP",  "adtDepth",          "ADT varispeed depth");
+        addSl  (0, 1, 1, "STEED EQ", "steedEqAmt",        "EMI RS127 presence EQ");
+        addBox (0, 1, 2, "TAPE IPS", "satinIps",          { "Off", "30", "15", "7.5", "3.75", "1.875" }, "Tape speed IPS");
+        addSl  (0, 1, 3, "AZIMUTH",  "satinAzimuthMs",    "Tape head azimuth ms", fmtSignMs);
+        addSl  (0, 1, 4, "XTALK",    "satinCrosstalk",    "Stereo tape crosstalk");
+        addTog (0, 1, 5, "DOLBY A",  "Exciter",           "satinDolbyA", "Dolby A HF exciter");
+
+        // Tab 1: Mem (#5 Memory & Buffer Lab)
+        addTog (1, 0, 0, "3M SCAN",  "Mem Scan",          "memScanEnable", "3-minute rolling memory");
+        addSl  (1, 0, 1, "SCAN POS", "memScanPos",        "Past memory scan position");
+        addSl  (1, 0, 2, "WANDER",   "memScanWander",     "Autonomous memory wander");
+        addSl  (1, 0, 3, "SCAN MIX", "memScanMix",        "Scanned memory blend");
+        addTog (1, 0, 4, "EDIT 300", "300ms Win",         "loopEditWindow", "Audition 300ms loop splice");
+        addSl  (1, 0, 5, "START MS", "loopStartTrimMs",   "Trim loop start ms", fmtMsInt);
+        addSl  (1, 1, 0, "END MS",   "loopEndTrimMs",     "Trim loop end ms", fmtMsInt);
+        addTog (1, 1, 1, "1V/OCT",   "MIDI Pitch",        "midiPitchEnable", "MIDI 1V/Oct loop pitch");
+        addSl  (1, 1, 2, "NOTE",     "midiPitchNote",     "MIDI pitch target note", fmtNote);
+        addSl  (1, 1, 3, "ROOT",     "midiPitchRoot",     "MIDI pitch root note", fmtNote);
+        addBox (1, 1, 4, "JMP MODE", "bufJumpMode",       { "Off", "Quant", "Rand", "RevJmp" }, "Click-free buffer jumps");
+        addSl  (1, 1, 5, "JMP RATE", "bufJumpRate",       "Buffer jump rate Hz", fmtHz);
+        addSl  (1, 1, 6, "JMP PROB", "bufJumpProb",       "Buffer jump probability");
+
+        // Tab 2: Micro (#9 Micro-Loops/Slicer & #28 Circuit-Bent/Reel/RAM)
+        addSl  (2, 0, 0, "MICRO MS", "microLoopMs",       "Micro-loop grain size ms", fmtMs1);
+        addSl  (2, 0, 1, "MICRO MX", "microLoopMix",      "Micro-loop stutter mix");
+        addSl  (2, 0, 2, "DROPPER",  "dropperProb",       "Stochastic grain dropout");
+        addSl  (2, 0, 3, "TRIMMER",  "trimmerAmt",        "Echo tail envelope trim");
+        addSl  (2, 0, 4, "WEAVE",    "stretchWeaveAmt",   "Cross-tap stretch weaving");
+        addBox (2, 0, 5, "SLICER",   "slicerMode",        { "Off", "Pulse", "Trance", "Syncop", "Triplet", "Altern", "Ramp", "Random" }, "16-step gated slicer");
+        addSl  (2, 0, 6, "SLICE DP", "slicerDepth",       "16-step slicer depth");
+        addSl  (2, 0, 7, "SLICE HZ", "slicerRateHz",      "16-step slicer rate Hz", fmtHz);
+        addBox (2, 0, 8, "SCANNER",  "tapScannerMode",    { "Off", "Fwd", "Pend", "Rand" }, "Sequential tap scanner");
+        addSl  (2, 0, 9, "SCAN HZ",  "tapScannerRateHz",  "Tap scanner rate Hz", fmtHz);
+
+        addSl  (2, 1, 0, "CD SKIP",  "cdSkipAmt",         "Clocked CD skip stutter");
+        addSl  (2, 1, 1, "CMOS BND", "cmosBendAmt",       "CMOS circuit bend hash");
+        addSl  (2, 1, 2, "SPLICES",  "reelSplices",       "Reel splice marker count", fmtInt);
+        addSl  (2, 1, 3, "GENE SZ",  "geneSize",          "Reel microsound gene size");
+        addSl  (2, 1, 4, "SLIDE",    "geneSlide",         "Reel splice slide position");
+        addSl  (2, 1, 5, "SPAR",     "sparScatter",       "Bidirectional grain scatter");
+        addBox (2, 1, 6, "RAM MODE", "ramMode",           { "Off", "8-Bit", "A-Law" }, "Companded RAM quantizer");
+        addSl  (2, 1, 7, "RAM BEND", "ramBend",           "RAM bit-flip corruption");
+        addSl  (2, 1, 8, "2X BLUR",  "halfSpeedBlur",     "Unfiltered half-speed blur");
+        addSl  (2, 1, 9, "WEAR/PT",  "dualPtChaos",       "Dual-PT2399 feedback chaos");
+        addSl  (2, 0, 10, "OD WEAR", "overdubWear",       "Progressive overdub wear");
+        addSl  (2, 1, 10, "CHROMA",  "chromaAmt",         "Feedback wavefold chroma");
+        addSl  (2, 0, 11, "INERTIA", "motorInertia",      "Reel motor stall inertia");
+        addSl  (2, 1, 11, "SCRUB",   "ramScrub",          "RAM address scrub offset");
+
+        // Tab 3: Seq (#10 8-Snapshot Sequencer, 2 Per-Knob Robots, Warp, Swell, Broken Tap & Fuzz)
+        addBox (3, 0, 0, "SEQ MODE", "seqMode",           { "Off", "Fwd", "Pend", "Rand" }, "8-snapshot sequencer mode");
+        addSl  (3, 0, 1, "SEQ RATE", "seqRateHz",         "Snapshot step rate Hz", fmtHz);
+        addSl  (3, 0, 2, "GLIDE",    "seqSmooth",         "Snapshot step glide");
+        const juce::StringArray robotTargets { "Off", "Time", "Feedback", "Mix", "Drive", "Density", "Width", "ModDepth", "FreqShft", "Fuzz", "Tap1Cut", "NetWarp" };
+        const juce::StringArray robotWaves   { "LFO", "Env", "RevEnv", "Ramp" };
+        addBox (3, 0, 4, "ROBOT 1",  "robot0Target",      robotTargets, "Robot 1 target knob");
+        addBox (3, 0, 5, "R1 WAVE",  "robot0Wave",        robotWaves,   "Robot 1 modulator wave");
+        addSl  (3, 0, 6, "R1 RATE",  "robot0Rate",        "Robot 1 rate Hz", fmtHz);
+        addSl  (3, 0, 7, "R1 DEPTH", "robot0Depth",       "Robot 1 modulation depth", fmtSignP);
+
+        addBox (3, 1, 0, "ROBOT 2",  "robot1Target",      robotTargets, "Robot 2 target knob");
+        addBox (3, 1, 1, "R2 WAVE",  "robot1Wave",        robotWaves,   "Robot 2 modulator wave");
+        addSl  (3, 1, 2, "R2 RATE",  "robot1Rate",        "Robot 2 rate Hz", fmtHz);
+        addSl  (3, 1, 3, "R2 DEPTH", "robot1Depth",       "Robot 2 modulation depth", fmtSignP);
+        addSl  (3, 1, 4, "NET WARP", "netWarpAmt",        "Supermassive network warp");
+        addSl  (3, 1, 5, "SWELL BS", "echorecSwellAmt",   "Echorec multi-head swell");
+        addSl  (3, 1, 6, "BRK TAP",  "brokenTapAmt",      "SST-282 broken tap aging");
+        addSl  (3, 1, 7, "FUZZ",     "masterFuzz",        "Post-sum master fuzz");
+
+        // 8 Snapshot capture/recall buttons on Seq tab (Row 3 left column + full bottom row)
+        auto& seqPage = pages[3];
+        for (int s = 0; s < MegaDelayProcessor::kNumSeqSlots; ++s)
+        {
+            auto& sb = seqSlotBtns[static_cast<size_t> (s)];
+            sb.setButtonText ("S" + juce::String (s + 1));
+            configureActionButton (sb);
+            sb.getProperties().set ("chickletHasLed", true);
+            sb.getProperties().set ("chickletLedColour", static_cast<int> (kAccentGreen));
+            sb.setTooltip ("Click recall shift save");
+            sb.onClick = [this, s]
+            {
+                if (proc == nullptr) return;
+                if (juce::ModifierKeys::currentModifiers.isShiftDown() || ! proc->hasSeqSnapshot (s))
+                    proc->captureSeqSnapshot (s);
+                else
+                    proc->recallSeqSnapshot (s);
+                refreshSeqSlotLeds();
+                if (changedCallback != nullptr) changedCallback();
+            };
+            seqPage.addAndMakeVisible (sb);
+        }
+        configureActionButton (seqFillBtn);
+        seqFillBtn.setTooltip ("Fill 8 default snapshots");
+        seqFillBtn.onClick = [this]
+        {
+            if (proc == nullptr) return;
+            proc->populateDefaultSeqSnapshots();
+            refreshSeqSlotLeds();
+            if (changedCallback != nullptr) changedCallback();
+        };
+        seqPage.addAndMakeVisible (seqFillBtn);
+
+        // Tab 4: Comb (#27 Karplus/BBD/Spring/Ensemble & #29 Taps & Portals)
+        addTog (4, 0, 0, "KARPLUS",  "Comb On",           "combEnable", "1V/Oct Karplus comb");
+        addSl  (4, 0, 1, "COMB NT",  "combMidiNote",      "Karplus MIDI pitch note", fmtNote);
+        addSl  (4, 0, 2, "DECAY",    "combDecay",         "Karplus comb decay");
+        addSl  (4, 0, 3, "COLOR",    "combColor",         "Karplus string damping");
+        addSl  (4, 0, 4, "GLIMMER",  "combGlimmer",       "Octave harmonic glimmer");
+        addSl  (4, 0, 5, "MODAL",    "combModalAmt",      "16-tap modal comb bank");
+        addBox (4, 0, 6, "BBD STG",  "bbdStages",         { "Off", "128", "256", "512", "1024", "2048", "4096" }, "Raw BBD bucket stages");
+        addTog (4, 0, 7, "BBD AA",   "Bypass AA",         "bbdAaBypass", "Bypass BBD anti-alias");
+        addSl  (4, 0, 8, "CLK BLD",  "bbdClockBleed",     "BBD clock whine bleed");
+        addBox (4, 0, 9, "SPRING",   "springMode",        { "Off", "Pre", "Post" }, "Spring tank routing");
+        addSl  (4, 0, 10, "SPR MIX", "springAmt",         "Spring tank dispersion");
+        addSl  (4, 0, 11, "TUBE EN", "tubeEnsembleAmt",   "Tube sub-osc ensemble");
+
+        addBox (4, 1, 0, "TAP RES",  "tapPitchResMode",   { "Off", "WideBPF", "NarrowBPF", "Comb", "FreqShft", "ToneGen" }, "Per-tap pitch bank");
+        addSl  (4, 1, 1, "RES MIX",  "tapPitchResMix",    "Per-tap pitch bank mix");
+        addSl  (4, 1, 2, "P1 SRC",   "portal0Src",        "Portal 1 source tap", fmtTap1);
+        addSl  (4, 1, 3, "P1 DST",   "portal0Dst",        "Portal 1 dest tap", fmtTap1);
+        addSl  (4, 1, 4, "P1 LVL",   "portal0Lvl",        "Portal 1 feedback level");
+        addSl  (4, 1, 5, "P2 LVL",   "portal1Lvl",        "Portal 2 feedback level");
+        addSl  (4, 1, 6, "P3 LVL",   "portal2Lvl",        "Portal 3 feedback level");
+        addSl  (4, 1, 7, "FB GATE",  "fbGateThreshDb",    "Feedback loop noise gate", fmtDb);
+        addSl  (4, 1, 8, "RET MS",   "fbReturnDelayMs",   "Return path delay ms", fmtMsInt);
+        addSl  (4, 1, 9, "RET FL",   "fbReturnFeel",      "Return delay pocket feel", fmtSignP);
+        addSl  (4, 1, 10, "DROPOUT", "tapeDropouts",      "Continuous tape dropouts");
+        addSl  (4, 1, 11, "DUST",    "tapeDust",          "Continuous tape dust");
+
+        refreshSeqSlotLeds();
+        selectTab (juce::jlimit (0, 4, initialTab));
+        setSize (552, 408);
+    }
+
+    ~ZoneCLabCallout() override { detachFromProcessor(); }
+
+    void detachFromProcessor() override
+    {
+        resetBtn.onClick = nullptr;
+        seqFillBtn.onClick = nullptr;
+        for (auto& tb : tabBtns) tb.onClick = nullptr;
+        for (auto& sb : seqSlotBtns) sb.onClick = nullptr;
+        for (auto& s : ownedSliders) s->onValueChange = nullptr;
+        for (auto& b : ownedBoxes) b->onChange = nullptr;
+        for (auto& btn : ownedBtns) btn->onClick = nullptr;
+        sliderAtts.clear();
+        boxAtts.clear();
+        btnAtts.clear();
+        changedCallback = nullptr;
+        proc = nullptr;
+        setLookAndFeel (nullptr);
+    }
+
+    void selectTab (int tabIndex)
+    {
+        activeTab = juce::jlimit (0, 4, tabIndex);
+        for (int t = 0; t < 5; ++t)
+        {
+            tabBtns[static_cast<size_t> (t)].setToggleState (t == activeTab, juce::dontSendNotification);
+            pages[static_cast<size_t> (t)].setVisible (t == activeTab);
+        }
+        resized();
+        repaint();
+    }
+
+    void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (kBgSurface)); }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (8);
+        auto top = r.removeFromTop (20);
+        resetBtn.setBounds (top.removeFromRight (56));
+        headerLabel.setBounds (top);
+        r.removeFromTop (5);
+
+        auto tabBar = r.removeFromTop (24);
+        const int tw = (tabBar.getWidth() - 16) / 5;
+        for (int t = 0; t < 5; ++t)
+        {
+            tabBtns[static_cast<size_t> (t)].setBounds (tabBar.removeFromLeft (t == 4 ? tabBar.getWidth() : tw));
+            if (t < 4) tabBar.removeFromLeft (4);
+        }
+        r.removeFromTop (6);
+
+        for (int t = 0; t < 5; ++t)
+            pages[static_cast<size_t> (t)].setBounds (r);
+
+        const int colGap = 12;
+        const int colW = (r.getWidth() - colGap) / 2;
+        constexpr int kLblW = 72;
+        constexpr int kRowH = 22;
+        constexpr int kRowStep = 27;
+
+        for (const auto& e : entries)
+        {
+            const int x0 = (e.col == 0) ? 0 : (colW + colGap);
+            const int y0 = e.row * kRowStep;
+            juce::Rectangle<int> cell (x0, y0, colW, kRowH);
+            if (e.lbl != nullptr)
+                e.lbl->setBounds (cell.removeFromLeft (kLblW));
+            if (e.kind == EntryKind::Slider && e.sl != nullptr)
+                e.sl->setBounds (cell);
+            else if (e.kind == EntryKind::Combo && e.box != nullptr)
+                e.box->setBounds (cell);
+            else if (e.kind == EntryKind::Toggle && e.btn != nullptr)
+                e.btn->setBounds (cell);
+        }
+
+        // Seq tab: 8 snapshot buttons + Fill button on bottom row (y = 9 * kRowStep)
+        juce::Rectangle<int> snapRow (0, 9 * kRowStep, r.getWidth(), 24);
+        seqFillBtn.setBounds (snapRow.removeFromRight (54));
+        snapRow.removeFromRight (6);
+        const int sw = (snapRow.getWidth() - 21) / MegaDelayProcessor::kNumSeqSlots;
+        for (int s = 0; s < MegaDelayProcessor::kNumSeqSlots; ++s)
+        {
+            seqSlotBtns[static_cast<size_t> (s)].setBounds (snapRow.removeFromLeft (s == MegaDelayProcessor::kNumSeqSlots - 1 ? snapRow.getWidth() : sw));
+            if (s < MegaDelayProcessor::kNumSeqSlots - 1) snapRow.removeFromLeft (3);
+        }
+    }
+
+private:
+    enum class EntryKind { Slider, Combo, Toggle };
+    struct Entry
+    {
+        int tab = 0, col = 0, row = 0;
+        EntryKind kind = EntryKind::Slider;
+        juce::Label* lbl = nullptr;
+        juce::Slider* sl = nullptr;
+        juce::ComboBox* box = nullptr;
+        juce::TextButton* btn = nullptr;
+    };
+
+    void refreshSeqSlotLeds()
+    {
+        if (proc == nullptr) return;
+        for (int s = 0; s < MegaDelayProcessor::kNumSeqSlots; ++s)
+        {
+            auto& sb = seqSlotBtns[static_cast<size_t> (s)];
+            sb.getProperties().set ("chickletLedOn", proc->hasSeqSnapshot (s));
+            sb.repaint();
+        }
+    }
+
+    juce::WeakReference<MegaDelayProcessor> proc;
+    std::function<void()> changedCallback;
+    int activeTab = 0;
+    juce::Label headerLabel;
+    juce::TextButton resetBtn { "Reset" };
+    std::array<juce::TextButton, 5> tabBtns;
+    std::array<juce::Component, 5> pages;
+    std::array<juce::TextButton, MegaDelayProcessor::kNumSeqSlots> seqSlotBtns;
+    juce::TextButton seqFillBtn { "Fill 8" };
+    std::vector<Entry> entries;
+    std::vector<std::unique_ptr<juce::Label>> ownedLabels;
+    std::vector<std::unique_ptr<juce::Slider>> ownedSliders;
+    std::vector<std::unique_ptr<juce::ComboBox>> ownedBoxes;
+    std::vector<std::unique_ptr<juce::TextButton>> ownedBtns;
+    std::vector<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>> sliderAtts;
+    std::vector<std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment>> boxAtts;
+    std::vector<std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>> btnAtts;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ZoneCLabCallout)
+};
+
 class HarmonyModCallout : public EditorOwnedCallout
 {
 public:
@@ -5576,6 +6039,29 @@ void MegaDelayEditor::ZoneBDrawer::showSpectralFxCallout()
     launchStyledCallout (editor, editor.lookAndFeel, std::move (content), targetInEditor);
 }
 
+void MegaDelayEditor::ZoneBDrawer::showZoneCLabCallout (int initialTab)
+{
+    juce::Component::SafePointer<MegaDelayEditor> safeEd (&editor);
+    auto content = std::make_unique<ZoneCLabCallout> (proc, [safeEd]
+    {
+        if (safeEd != nullptr)
+            safeEd->voiceDrawer.refreshMacroMapState();
+    }, initialTab);
+
+    const auto targetInEditor = labBtn.isShowing()
+                                    ? editor.getLocalArea (&labBtn, labBtn.getLocalBounds())
+                                    : juce::Rectangle<int> (editor.getWidth() - 40, 95, 8, 8);
+    launchStyledCallout (editor, editor.lookAndFeel, std::move (content), targetInEditor);
+}
+
+std::unique_ptr<juce::Component> MegaDelayEditor::createZoneCLabCalloutForTest (int initialTab)
+{
+    auto content = std::make_unique<ZoneCLabCallout> (proc, nullptr, initialTab);
+    content->setLookAndFeel (&lookAndFeel);
+    applyCalloutLabelMetrics (*content);
+    return content;
+}
+
 void MegaDelayEditor::ZoneBDrawer::showGlobalMacroMap()
 {
     juce::Component::SafePointer<MegaDelayEditor> safeEd (&editor);
@@ -5704,10 +6190,24 @@ MegaDelayEditor::RigFaceplateView::RigFaceplateView (MegaDelayEditor& ownerEdito
     };
     addAndMakeVisible (prevRigBtn);
 
-    juce::StringArray rigNames;
-    for (int i = 0; i < proc.getNumPedalRigs(); ++i)
-        rigNames.add (proc.getPedalRigName (i));
-    configureVfdComboBox (rigSelectorBox, rigNames, "Select pedal rig");
+    configureVfdComboBox (rigSelectorBox, {}, "Select pedal rig");
+    {
+        const auto cats = PedalRigs::getCategoryOrder();
+        const int totalRigs = proc.getNumPedalRigs();
+        for (const auto& cat : cats)
+        {
+            bool hasCat = false;
+            for (int i = 0; i < totalRigs; ++i)
+                if (proc.getPedalRigCategory (i) == cat)
+                    hasCat = true;
+            if (! hasCat)
+                continue;
+            rigSelectorBox.addSectionHeading (cat);
+            for (int i = 0; i < totalRigs; ++i)
+                if (proc.getPedalRigCategory (i) == cat)
+                    rigSelectorBox.addItem (proc.getPedalRigName (i), i + 1);
+        }
+    }
     rigSelectorBox.onChange = [this]
     {
         if (suppressingCombo)
@@ -5906,22 +6406,40 @@ void MegaDelayEditor::RigFaceplateView::syncFromProcessor()
         syncedRigName = def.name;
 
         suppressingCombo = true;
+        auto repopulateSelector = [this] (const juce::String& customName)
+        {
+            rigSelectorBox.clear (juce::dontSendNotification);
+            const auto cats = PedalRigs::getCategoryOrder();
+            const int totalRigs = proc.getNumPedalRigs();
+            for (const auto& cat : cats)
+            {
+                bool hasCat = false;
+                for (int i = 0; i < totalRigs; ++i)
+                    if (proc.getPedalRigCategory (i) == cat)
+                        hasCat = true;
+                if (! hasCat)
+                    continue;
+                rigSelectorBox.addSectionHeading (cat);
+                for (int i = 0; i < totalRigs; ++i)
+                    if (proc.getPedalRigCategory (i) == cat)
+                        rigSelectorBox.addItem (proc.getPedalRigName (i), i + 1);
+            }
+            if (customName.isNotEmpty())
+            {
+                rigSelectorBox.addSectionHeading ("Custom Rig");
+                rigSelectorBox.addItem (customName, totalRigs + 1);
+            }
+        };
+
         if (rigIdx >= 0 && rigIdx < proc.getNumPedalRigs())
         {
-            if (rigSelectorBox.getNumItems() > proc.getNumPedalRigs())
-            {
-                rigSelectorBox.clear (juce::dontSendNotification);
-                for (int i = 0; i < proc.getNumPedalRigs(); ++i)
-                    rigSelectorBox.addItem (proc.getPedalRigName (i), i + 1);
-            }
+            if (rigSelectorBox.indexOfItemId (proc.getNumPedalRigs() + 1) >= 0)
+                repopulateSelector ({});
             rigSelectorBox.setSelectedId (rigIdx + 1, juce::dontSendNotification);
         }
         else
         {
-            rigSelectorBox.clear (juce::dontSendNotification);
-            for (int i = 0; i < proc.getNumPedalRigs(); ++i)
-                rigSelectorBox.addItem (proc.getPedalRigName (i), i + 1);
-            rigSelectorBox.addItem (def.name, proc.getNumPedalRigs() + 1);
+            repopulateSelector (def.name);
             rigSelectorBox.setSelectedId (proc.getNumPedalRigs() + 1, juce::dontSendNotification);
         }
         suppressingCombo = false;
@@ -5938,24 +6456,24 @@ void MegaDelayEditor::RigFaceplateView::syncFromProcessor()
             macroKnobs[idx].setDoubleClickReturnValue (true, static_cast<double> (mac.defaultNorm));
 
             const bool isDeg = (mac.unit == "deg");
-            const bool isBipolarDecay = (mac.name.equalsIgnoreCase ("Decay"));
-            macroKnobs[idx].textFromValueFunction = [isDeg, isBipolarDecay] (double v)
+            const bool isBipolar = (mac.unit == "bipolar") || mac.name.equalsIgnoreCase ("Decay");
+            macroKnobs[idx].textFromValueFunction = [isDeg, isBipolar] (double v)
             {
                 if (isDeg)
                     return juce::String (juce::roundToInt (v * 180.0)) + " deg";
-                if (isBipolarDecay)
+                if (isBipolar)
                 {
                     const int pct = juce::roundToInt ((v * 2.0 - 1.0) * 100.0);
                     return (pct > 0 ? "+" : "") + juce::String (pct) + "%";
                 }
                 return juce::String (juce::roundToInt (v * 100.0)) + "%";
             };
-            macroKnobs[idx].valueFromTextFunction = [isDeg, isBipolarDecay] (const juce::String& t)
+            macroKnobs[idx].valueFromTextFunction = [isDeg, isBipolar] (const juce::String& t)
             {
                 const double raw = t.trimCharactersAtEnd ("degDEG°% ").getDoubleValue();
                 if (isDeg)
                     return juce::jlimit (0.0, 1.0, raw / 180.0);
-                if (isBipolarDecay)
+                if (isBipolar)
                     return juce::jlimit (0.0, 1.0, (raw / 100.0 + 1.0) * 0.5);
                 return juce::jlimit (0.0, 1.0, raw / 100.0);
             };
@@ -7213,11 +7731,25 @@ void MegaDelayEditor::showPresetMenu()
     const bool userActive = proc.isUserPresetActive();
 
     juce::PopupMenu rigMenu;
-    for (int r = 0; r < proc.getNumPedalRigs(); ++r)
-        rigMenu.addItem (3000 + r, juce::String (r + 1) + ". " + proc.getPedalRigName (r), true, (! userActive) && (r == activeRig));
-    menu.addSubMenu ("Pedal Rigs", rigMenu);
-    menu.addItem (3010, "Rig View (Stompbox)", true, rigViewOpen);
-    menu.addItem (3011, "Lock Time / Mix / Taps", true, proc.isPresetLockCoreEnabled());
+    const auto cats = PedalRigs::getCategoryOrder();
+    const int totalRigs = proc.getNumPedalRigs();
+    for (const auto& cat : cats)
+    {
+        juce::PopupMenu catMenu;
+        int catCount = 0;
+        for (int r = 0; r < totalRigs; ++r)
+        {
+            if (proc.getPedalRigCategory (r) != cat)
+                continue;
+            catMenu.addItem (3000 + r, proc.getPedalRigName (r), true, (! userActive) && (r == activeRig));
+            ++catCount;
+        }
+        if (catCount > 0)
+            rigMenu.addSubMenu (cat, catMenu);
+    }
+    menu.addSubMenu ("Pedal Rigs (" + juce::String (totalRigs) + ")", rigMenu);
+    menu.addItem (3500, "Rig View (Stompbox)", true, rigViewOpen);
+    menu.addItem (3501, "Lock Time / Mix / Taps", true, proc.isPresetLockCoreEnabled());
 
     menu.addSeparator();
     menu.addSectionHeader ("Factory Presets");
@@ -7267,13 +7799,13 @@ void MegaDelayEditor::showPresetMenu()
             return;
         }
 
-        if (chosenId == 3010)
+        if (chosenId == 3500)
         {
             safeEd->toggleRigView();
             return;
         }
 
-        if (chosenId == 3011)
+        if (chosenId == 3501)
         {
             safeEd->proc.setPresetLockCore (! safeEd->proc.isPresetLockCoreEnabled());
             safeEd->rigFaceplate.syncFromProcessor();

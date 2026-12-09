@@ -122,6 +122,11 @@ void Layer1Clock::prepare (double sr, int maxBlock)
     modLagPerSample.assign (static_cast<size_t> (safeMaxBlock) + 16u, 0.0f);
     modLagPerSampleR.assign (static_cast<size_t> (safeMaxBlock) + 16u, 0.0f);
     lastFeedbackMono.assign (static_cast<size_t> (safeMaxBlock) + 16u, 0.0f);
+    liveJumpMixPerSample.assign (static_cast<size_t> (safeMaxBlock) + 16u, 1.0f);
+    liveJumpOldLagPerSample.assign (static_cast<size_t> (safeMaxBlock) + 16u, 0.0f);
+    liveJumpNewLagPerSample.assign (static_cast<size_t> (safeMaxBlock) + 16u, 0.0f);
+    jumpFadeLen = juce::jmax (64, static_cast<int> (std::round (sampleRate * 0.008)));
+    liveJumpFadeLen = jumpFadeLen;
     clear();
 }
 
@@ -196,6 +201,19 @@ void Layer1Clock::clear()
     spliceClickCount.store (0, std::memory_order_relaxed);
     fsrSpeed = 1.0f;
     fsrLag = 0.0f;
+    dustCrackleEnv = 0.0f;
+    dropoutEnv = 0.0f;
+    jumpClockPhase = 0.0;
+    jumpFromPhase = 0.0;
+    jumpFadePos = jumpFadeLen;
+    jumpReverseActive = false;
+    liveJumpFadePos = liveJumpFadeLen;
+    liveJumpOldLag = 0.0f;
+    liveJumpNewLag = 0.0f;
+    std::fill (liveJumpMixPerSample.begin(), liveJumpMixPerSample.end(), 1.0f);
+    std::fill (liveJumpOldLagPerSample.begin(), liveJumpOldLagPerSample.end(), 0.0f);
+    std::fill (liveJumpNewLagPerSample.begin(), liveJumpNewLagPerSample.end(), 0.0f);
+    bufJumpCount.store (0, std::memory_order_relaxed);
 }
 
 float Layer1Clock::nextWhiteNoise() noexcept
@@ -387,7 +405,8 @@ void Layer1Clock::beginBlock (const float* dryL,
                               float mashAmount,
                               bool looperPostFx,
                               const ClockModConfig& clockMod,
-                              const DegradeConfig& degrade)
+                              const DegradeConfig& degrade,
+                              const LoopMemoryConfig& loopMem)
 {
     if (totalSize <= 0 || numSamples <= 0)
         return;
@@ -451,7 +470,23 @@ void Layer1Clock::beginBlock (const float* dryL,
 
     float* flL = (freezeLoopBuf.getNumSamples() >= totalSize) ? freezeLoopBuf.getWritePointer (0) : nullptr;
     float* flR = (freezeLoopBuf.getNumSamples() >= totalSize) ? freezeLoopBuf.getWritePointer (1) : nullptr;
-    const double loopStep = (loopHalfSpeed ? 0.5 : 1.0) * (loopReverse ? -1.0 : 1.0);
+    const double midiRatio = juce::jlimit (0.125, 8.0, static_cast<double> (std::isfinite (loopMem.midiPitchRatio) ? loopMem.midiPitchRatio : 1.0f));
+    const double baseLoopStep = (loopHalfSpeed ? 0.5 : 1.0) * (loopReverse ? -1.0 : 1.0) * midiRatio;
+    const int safeJumpMode = juce::jlimit (0, 3, loopMem.bufJumpMode);
+    const double jumpInc = juce::jlimit (0.25, 16.0, static_cast<double> (loopMem.bufJumpRate)) / sampleRate;
+    const float safeJumpProb = juce::jlimit (0.0f, 1.0f, loopMem.bufJumpProb);
+    const int trimStartSamp = juce::jlimit (0, juce::jmax (0, freezeLoopLen - 64),
+                                            static_cast<int> (std::round (juce::jlimit (0.0f, 300.0f, loopMem.loopStartTrimMs) * 0.001 * sampleRate)));
+    const int trimEndInward = juce::jlimit (0, juce::jmax (0, freezeLoopLen - trimStartSamp - 64),
+                                            static_cast<int> (std::round (juce::jlimit (0.0f, 300.0f, loopMem.loopEndTrimMs) * 0.001 * sampleRate)));
+    const int effLoopStart = trimStartSamp;
+    const int effLoopLen = juce::jmax (64, freezeLoopLen - trimStartSamp - trimEndInward);
+    const int editHalfSamp = juce::jmin (effLoopLen / 2, juce::jmax (32, static_cast<int> (std::round (0.150 * sampleRate))));
+    const int editSpanSamp = juce::jmax (64, editHalfSamp * 2);
+    const float safeDropouts = juce::jlimit (0.0f, 1.0f, degrade.tapeDropouts);
+    const float safeDust = juce::jlimit (0.0f, 1.0f, degrade.tapeDust);
+    const float dropDecay = static_cast<float> (std::exp (-1.0 / (0.026 * sampleRate)));
+    const float dustDecay = static_cast<float> (std::exp (-1.0 / (0.0014 * sampleRate)));
 
     const float safeSend = Layer4Safety::sanitizeSample (inputSendGain);
     const float safeAge = juce::jlimit (0.0f, 1.0f, tapeAge);
@@ -813,6 +848,64 @@ void Layer1Clock::beginBlock (const float* dryL,
         if (static_cast<size_t> (i) < modLagPerSampleR.size())
             modLagPerSampleR[static_cast<size_t> (i)] = totalLagR;
 
+        // Zone C (#5): Non-frozen click-free Buffer Jumps via 8ms raised-cosine dual-read crossfade
+        if (! preFreezeActive)
+        {
+            if (safeJumpMode > 0)
+            {
+                jumpClockPhase += jumpInc;
+                if (jumpClockPhase >= 1.0)
+                {
+                    jumpClockPhase -= std::floor (jumpClockPhase);
+                    const float roll = 0.5f * (nextWhiteNoise() + 1.0f);
+                    if (roll <= safeJumpProb)
+                    {
+                        const float maxSpan = juce::jmin (maxSafeModLag * 0.45f, static_cast<float> (degrade.loopPeriodSamples));
+                        float nextLag = 0.0f;
+                        if (safeJumpMode == 1) // Quantized 1/8-period grid
+                        {
+                            const int stepIdx = static_cast<int> (std::floor (0.5f * (nextWhiteNoise() + 1.0f) * 8.0f)) & 7;
+                            nextLag = (static_cast<float> (stepIdx) * 0.125f) * maxSpan;
+                        }
+                        else // Random or ReverseJump offset
+                        {
+                            nextLag = 0.5f * (nextWhiteNoise() + 1.0f) * maxSpan;
+                        }
+                        liveJumpOldLag = liveJumpNewLag;
+                        liveJumpNewLag = juce::jlimit (0.0f, maxSafeModLag * 0.45f, nextLag);
+                        liveJumpFadePos = 0;
+                        bufJumpCount.fetch_add (1, std::memory_order_relaxed);
+                    }
+                }
+            }
+            else if (liveJumpNewLag > 0.5f)
+            {
+                liveJumpOldLag = liveJumpNewLag;
+                liveJumpNewLag = 0.0f;
+                liveJumpFadePos = 0;
+            }
+
+            float jMix = 1.0f;
+            if (liveJumpFadePos < liveJumpFadeLen)
+            {
+                const float u = static_cast<float> (liveJumpFadePos) / static_cast<float> (juce::jmax (1, liveJumpFadeLen));
+                jMix = 0.5f * (1.0f - std::cos (juce::MathConstants<float>::pi * u));
+                ++liveJumpFadePos;
+            }
+            if (static_cast<size_t> (i) < liveJumpMixPerSample.size())
+            {
+                liveJumpMixPerSample[static_cast<size_t> (i)] = jMix;
+                liveJumpOldLagPerSample[static_cast<size_t> (i)] = liveJumpOldLag;
+                liveJumpNewLagPerSample[static_cast<size_t> (i)] = liveJumpNewLag;
+            }
+        }
+        else if (static_cast<size_t> (i) < liveJumpMixPerSample.size())
+        {
+            liveJumpMixPerSample[static_cast<size_t> (i)] = 1.0f;
+            liveJumpOldLagPerSample[static_cast<size_t> (i)] = 0.0f;
+            liveJumpNewLagPerSample[static_cast<size_t> (i)] = 0.0f;
+        }
+
         float sL = rawInL * oilCanAmpGainL;
         float sR = rawInR * oilCanAmpGainR;
 
@@ -1000,6 +1093,38 @@ void Layer1Clock::beginBlock (const float* dryL,
             sR = sR * starveGain + starveNoise;
         }
 
+        // Zone C (#29): Independent continuous Tape Dropouts & Dust controls (Taps & Portals)
+        if (safeDropouts > 0.001f)
+        {
+            const float rn = nextWhiteNoise();
+            if (std::abs (rn) > (0.9986f - 0.011f * safeDropouts * safeDropouts))
+                dropoutEnv = juce::jmin (1.0f, dropoutEnv + 0.85f * safeDropouts);
+            dropoutEnv *= dropDecay;
+            const float dropMul = 1.0f - 0.82f * safeDropouts * dropoutEnv;
+            sL *= dropMul;
+            sR *= dropMul;
+        }
+        else
+        {
+            dropoutEnv = 0.0f;
+        }
+
+        if (safeDust > 0.001f)
+        {
+            const float rn = nextWhiteNoise();
+            if (std::abs (rn) > (0.9968f - 0.012f * safeDust))
+                dustCrackleEnv = rn * safeDust;
+            else
+                dustCrackleEnv *= dustDecay;
+            const float tick = dustCrackleEnv * 0.038f;
+            sL += tick;
+            sR -= tick * 0.72f;
+        }
+        else
+        {
+            dustCrackleEnv = 0.0f;
+        }
+
         if (stereoMode == 1) // PingPong: sum dry input into Left channel so odd/even taps & feedback alternate L <-> R
         {
             sL = (sL + sR) * 0.70710678f;
@@ -1069,20 +1194,109 @@ void Layer1Clock::beginBlock (const float* dryL,
             if (++freezeWriteIdx >= freezeLoopLen)
                 freezeWriteIdx = 0;
 
-            double readPhase = freezeReadPhase + static_cast<double> (currentWowSamples);
-            const double dLen = static_cast<double> (freezeLoopLen);
-            readPhase -= std::floor (readPhase / dLen) * dLen;
-            const int idx0 = juce::jlimit (0, freezeLoopLen - 1, static_cast<int> (std::floor (readPhase)));
-            const float frac = static_cast<float> (readPhase - static_cast<double> (idx0));
-            const int idx1 = (idx0 + 1 < freezeLoopLen) ? (idx0 + 1) : 0;
+            // Zone C (#5): Click-free Buffer Jumps + 300ms Live Loop-Edit Window + 1V/Oct MIDI Pitch playback
+            const double activeSpan = static_cast<double> (loopMem.loopEditWindow ? editSpanSamp : effLoopLen);
+            if (safeJumpMode > 0)
+            {
+                jumpClockPhase += jumpInc;
+                if (jumpClockPhase >= 1.0)
+                {
+                    jumpClockPhase -= std::floor (jumpClockPhase);
+                    const float roll = 0.5f * (nextWhiteNoise() + 1.0f);
+                    if (roll <= safeJumpProb)
+                    {
+                        jumpFromPhase = freezeReadPhase;
+                        jumpFadePos = 0;
+                        if (safeJumpMode == 1) // Quantized 1/8 loop slice
+                        {
+                            const int stepIdx = static_cast<int> (std::floor (0.5f * (nextWhiteNoise() + 1.0f) * 8.0f)) & 7;
+                            freezeReadPhase = (static_cast<double> (stepIdx) * 0.125) * activeSpan;
+                            jumpReverseActive = false;
+                        }
+                        else if (safeJumpMode == 2) // Random phase jump
+                        {
+                            freezeReadPhase = static_cast<double> (0.5f * (nextWhiteNoise() + 1.0f)) * activeSpan;
+                            jumpReverseActive = false;
+                        }
+                        else // ReverseJump
+                        {
+                            freezeReadPhase = static_cast<double> (0.5f * (nextWhiteNoise() + 1.0f)) * activeSpan;
+                            jumpReverseActive = ! jumpReverseActive;
+                        }
+                        bufJumpCount.fetch_add (1, std::memory_order_relaxed);
+                    }
+                }
+            }
+            else
+            {
+                jumpReverseActive = false;
+            }
 
-            dL[pos] = flL[idx0] * (1.0f - frac) + flL[idx1] * frac;
-            dR[pos] = flR[idx0] * (1.0f - frac) + flR[idx1] * frac;
+            const double effStep = jumpReverseActive ? -baseLoopStep : baseLoopStep;
+            const int trimSeam = juce::jmin (effLoopLen / 6, juce::jmax (16, static_cast<int> (std::round (0.006 * sampleRate))));
+            auto sampleTrimmedLoop = [&] (double posInTrim) noexcept -> std::pair<float, float>
+            {
+                const double eLen = static_cast<double> (effLoopLen);
+                const double fLen = static_cast<double> (freezeLoopLen);
+                double p = posInTrim - std::floor (posInTrim / eLen) * eLen;
+                auto readRaw = [&] (double rawPos) noexcept -> std::pair<float, float>
+                {
+                    double bp = rawPos - std::floor (rawPos / fLen) * fLen;
+                    const int i0 = juce::jlimit (0, freezeLoopLen - 1, static_cast<int> (std::floor (bp)));
+                    const float f = static_cast<float> (bp - static_cast<double> (i0));
+                    const int i1 = (i0 + 1 < freezeLoopLen) ? (i0 + 1) : 0;
+                    return { flL[i0] * (1.0f - f) + flL[i1] * f, flR[i0] * (1.0f - f) + flR[i1] * f };
+                };
+
+                auto cur = readRaw (static_cast<double> (effLoopStart) + p);
+                const double seamStart = eLen - static_cast<double> (trimSeam);
+                if (trimSeam > 1 && p >= seamStart)
+                {
+                    const double k = p - seamStart;
+                    const float u = static_cast<float> (k / static_cast<double> (trimSeam));
+                    const float w = 0.5f * (1.0f - std::cos (juce::MathConstants<float>::pi * u));
+                    const double prePos = static_cast<double> (effLoopStart) - static_cast<double> (trimSeam) + k;
+                    auto head = readRaw (prePos);
+                    cur.first  = cur.first  * (1.0f - w) + head.first  * w;
+                    cur.second = cur.second * (1.0f - w) + head.second * w;
+                }
+                return cur;
+            };
+
+            auto sampleFreezeAt = [&] (double logicalPhase) noexcept -> std::pair<float, float>
+            {
+                double lp = logicalPhase;
+                lp -= std::floor (lp / activeSpan) * activeSpan;
+                if (loopMem.loopEditWindow)
+                {
+                    // Audition 300ms straddling the trimmed splice boundary (last 150ms -> first 150ms)
+                    const double posInTrim = (lp < static_cast<double> (editHalfSamp))
+                                                 ? (static_cast<double> (effLoopLen - editHalfSamp) + lp)
+                                                 : (lp - static_cast<double> (editHalfSamp));
+                    return sampleTrimmedLoop (posInTrim);
+                }
+                return sampleTrimmedLoop (lp);
+            };
+
+            auto [outL, outR] = sampleFreezeAt (freezeReadPhase + static_cast<double> (currentWowSamples));
+            if (jumpFadePos < jumpFadeLen)
+            {
+                auto [oldL, oldR] = sampleFreezeAt (jumpFromPhase + static_cast<double> (currentWowSamples));
+                const float u = static_cast<float> (jumpFadePos) / static_cast<float> (juce::jmax (1, jumpFadeLen));
+                const float wNew = 0.5f * (1.0f - std::cos (juce::MathConstants<float>::pi * u));
+                outL = oldL * (1.0f - wNew) + outL * wNew;
+                outR = oldR * (1.0f - wNew) + outR * wNew;
+                jumpFromPhase += effStep;
+                ++jumpFadePos;
+            }
+
+            dL[pos] = outL;
+            dR[pos] = outR;
             fL[pos] = 0.0f;
             fR[pos] = 0.0f;
 
-            freezeReadPhase += loopStep;
-            freezeReadPhase -= std::floor (freezeReadPhase / dLen) * dLen;
+            freezeReadPhase += effStep;
+            freezeReadPhase -= std::floor (freezeReadPhase / activeSpan) * activeSpan;
 
             if (++pos >= totalSize)
                 pos = 0;
@@ -1110,7 +1324,8 @@ void Layer1Clock::processPostFxLooper (juce::AudioBuffer<float>& wetBuffer,
                                        bool loopHalfSpeed,
                                        bool loopReverse,
                                        float freezeLoopSamples,
-                                       float shThreshold) noexcept
+                                       float shThreshold,
+                                       const LoopMemoryConfig& loopMem) noexcept
 {
     if (totalSize <= 16 || numSamples <= 0 || freezeLoopBuf.getNumSamples() < totalSize)
         return;
@@ -1161,8 +1376,20 @@ void Layer1Clock::processPostFxLooper (juce::AudioBuffer<float>& wetBuffer,
     }
 
     const int baseOff = postHistoryWritePos;
-    const double loopStep = (loopHalfSpeed ? 0.5 : 1.0) * (loopReverse ? -1.0 : 1.0);
-    const double dLen = static_cast<double> (freezeLoopLen);
+    const double midiRatio = juce::jlimit (0.125, 8.0, static_cast<double> (std::isfinite (loopMem.midiPitchRatio) ? loopMem.midiPitchRatio : 1.0f));
+    const double baseLoopStep = (loopHalfSpeed ? 0.5 : 1.0) * (loopReverse ? -1.0 : 1.0) * midiRatio;
+    const int trimStartSamp = juce::jlimit (0, juce::jmax (0, freezeLoopLen - 64),
+                                            static_cast<int> (std::round (juce::jlimit (0.0f, 300.0f, loopMem.loopStartTrimMs) * 0.001 * sampleRate)));
+    const int trimEndInward = juce::jlimit (0, juce::jmax (0, freezeLoopLen - trimStartSamp - 64),
+                                            static_cast<int> (std::round (juce::jlimit (0.0f, 300.0f, loopMem.loopEndTrimMs) * 0.001 * sampleRate)));
+    const int effLoopStart = trimStartSamp;
+    const int effLoopLen = juce::jmax (64, freezeLoopLen - trimStartSamp - trimEndInward);
+    const int editHalfSamp = juce::jmin (effLoopLen / 2, juce::jmax (32, static_cast<int> (std::round (0.150 * sampleRate))));
+    const int editSpanSamp = juce::jmax (64, editHalfSamp * 2);
+    const double activeSpan = static_cast<double> (loopMem.loopEditWindow ? editSpanSamp : effLoopLen);
+    const int safeJumpMode = juce::jlimit (0, 3, loopMem.bufJumpMode);
+    const double jumpInc = juce::jlimit (0.25, 16.0, static_cast<double> (loopMem.bufJumpRate)) / sampleRate;
+    const float safeJumpProb = juce::jlimit (0.0f, 1.0f, loopMem.bufJumpProb);
     const float safeShThresh = juce::jlimit (0.015f, 0.9f, shThreshold);
     const int shDebounceLen = juce::jmax (128, static_cast<int> (std::round (0.11 * sampleRate)));
 
@@ -1230,19 +1457,98 @@ void Layer1Clock::processPostFxLooper (juce::AudioBuffer<float>& wetBuffer,
         if (++freezeWriteIdx >= freezeLoopLen)
             freezeWriteIdx = 0;
 
-        double rp = freezeReadPhase;
-        rp -= std::floor (rp / dLen) * dLen;
-        const int idx0 = juce::jlimit (0, freezeLoopLen - 1, static_cast<int> (std::floor (rp)));
-        const float frac = static_cast<float> (rp - static_cast<double> (idx0));
-        const int idx1 = (idx0 + 1 < freezeLoopLen) ? (idx0 + 1) : 0;
+        if (safeJumpMode > 0)
+        {
+            jumpClockPhase += jumpInc;
+            if (jumpClockPhase >= 1.0)
+            {
+                jumpClockPhase -= std::floor (jumpClockPhase);
+                const float roll = 0.5f * (nextWhiteNoise() + 1.0f);
+                if (roll <= safeJumpProb)
+                {
+                    jumpFromPhase = freezeReadPhase;
+                    jumpFadePos = 0;
+                    if (safeJumpMode == 1)
+                    {
+                        const int stepIdx = static_cast<int> (std::floor (0.5f * (nextWhiteNoise() + 1.0f) * 8.0f)) & 7;
+                        freezeReadPhase = (static_cast<double> (stepIdx) * 0.125) * activeSpan;
+                        jumpReverseActive = false;
+                    }
+                    else
+                    {
+                        freezeReadPhase = static_cast<double> (0.5f * (nextWhiteNoise() + 1.0f)) * activeSpan;
+                        jumpReverseActive = (safeJumpMode == 3) ? ! jumpReverseActive : false;
+                    }
+                    bufJumpCount.fetch_add (1, std::memory_order_relaxed);
+                }
+            }
+        }
+        else
+        {
+            jumpReverseActive = false;
+        }
 
-        const int p0 = (baseOff + idx0) % totalSize;
-        const int p1 = (baseOff + idx1) % totalSize;
-        wL[i] = flL[p0] * (1.0f - frac) + flL[p1] * frac;
-        wR[i] = flR[p0] * (1.0f - frac) + flR[p1] * frac;
+        const double effStep = jumpReverseActive ? -baseLoopStep : baseLoopStep;
+        const int trimSeam = juce::jmin (effLoopLen / 6, juce::jmax (16, static_cast<int> (std::round (0.006 * sampleRate))));
+        auto samplePostTrimmed = [&] (double posInTrim) noexcept -> std::pair<float, float>
+        {
+            const double eLen = static_cast<double> (effLoopLen);
+            const double fLen = static_cast<double> (freezeLoopLen);
+            double p = posInTrim - std::floor (posInTrim / eLen) * eLen;
+            auto readRaw = [&] (double rawPos) noexcept -> std::pair<float, float>
+            {
+                double bp = rawPos - std::floor (rawPos / fLen) * fLen;
+                const int idx0 = juce::jlimit (0, freezeLoopLen - 1, static_cast<int> (std::floor (bp)));
+                const float frac = static_cast<float> (bp - static_cast<double> (idx0));
+                const int idx1 = (idx0 + 1 < freezeLoopLen) ? (idx0 + 1) : 0;
+                const int p0 = (baseOff + idx0) % totalSize;
+                const int p1 = (baseOff + idx1) % totalSize;
+                return { flL[p0] * (1.0f - frac) + flL[p1] * frac, flR[p0] * (1.0f - frac) + flR[p1] * frac };
+            };
+            auto cur = readRaw (static_cast<double> (effLoopStart) + p);
+            const double seamStart = eLen - static_cast<double> (trimSeam);
+            if (trimSeam > 1 && p >= seamStart)
+            {
+                const double k = p - seamStart;
+                const float u = static_cast<float> (k / static_cast<double> (trimSeam));
+                const float w = 0.5f * (1.0f - std::cos (juce::MathConstants<float>::pi * u));
+                auto head = readRaw (static_cast<double> (effLoopStart) - static_cast<double> (trimSeam) + k);
+                cur.first  = cur.first  * (1.0f - w) + head.first  * w;
+                cur.second = cur.second * (1.0f - w) + head.second * w;
+            }
+            return cur;
+        };
 
-        freezeReadPhase += loopStep;
-        freezeReadPhase -= std::floor (freezeReadPhase / dLen) * dLen;
+        auto samplePostAt = [&] (double logicalPhase) noexcept -> std::pair<float, float>
+        {
+            double lp = logicalPhase;
+            lp -= std::floor (lp / activeSpan) * activeSpan;
+            if (loopMem.loopEditWindow)
+            {
+                const double posInTrim = (lp < static_cast<double> (editHalfSamp))
+                                             ? (static_cast<double> (effLoopLen - editHalfSamp) + lp)
+                                             : (lp - static_cast<double> (editHalfSamp));
+                return samplePostTrimmed (posInTrim);
+            }
+            return samplePostTrimmed (lp);
+        };
+
+        auto [outL, outR] = samplePostAt (freezeReadPhase);
+        if (jumpFadePos < jumpFadeLen)
+        {
+            auto [oldL, oldR] = samplePostAt (jumpFromPhase);
+            const float u = static_cast<float> (jumpFadePos) / static_cast<float> (juce::jmax (1, jumpFadeLen));
+            const float wNew = 0.5f * (1.0f - std::cos (juce::MathConstants<float>::pi * u));
+            outL = oldL * (1.0f - wNew) + outL * wNew;
+            outR = oldR * (1.0f - wNew) + outR * wNew;
+            jumpFromPhase += effStep;
+            ++jumpFadePos;
+        }
+        wL[i] = outL;
+        wR[i] = outR;
+
+        freezeReadPhase += effStep;
+        freezeReadPhase -= std::floor (freezeReadPhase / activeSpan) * activeSpan;
     }
 }
 
@@ -1343,8 +1649,40 @@ void Layer1Clock::readTapSampleStereo (int sampleIdxInBlock,
     const float* fL = fbBuffer.getReadPointer (0);
     const float* fR = fbBuffer.getReadPointer (1);
 
-    outL = readLagrange (dL, totalSize, w, clampedL) + readLagrange (fL, totalSize, w, fbDelayL);
-    outR = readLagrange (dR, totalSize, w, clampedR) + readLagrange (fR, totalSize, w, fbDelayR);
+    const bool hasLiveJump = (sampleIdxInBlock >= 0 && static_cast<size_t> (sampleIdxInBlock) < liveJumpMixPerSample.size())
+                          && (liveJumpMixPerSample[static_cast<size_t> (sampleIdxInBlock)] < 0.9995f
+                              || liveJumpNewLagPerSample[static_cast<size_t> (sampleIdxInBlock)] > 0.5f);
+    if (! hasLiveJump)
+    {
+        outL = readLagrange (dL, totalSize, w, clampedL) + readLagrange (fL, totalSize, w, fbDelayL);
+        outR = readLagrange (dR, totalSize, w, clampedR) + readLagrange (fR, totalSize, w, fbDelayR);
+        return;
+    }
+
+    const auto si = static_cast<size_t> (sampleIdxInBlock);
+    const float jMix = liveJumpMixPerSample[si];
+    const float newLag = liveJumpNewLagPerSample[si];
+    const float cNewL = juce::jlimit (0.0f, maxDelaySamp, clampedL + newLag);
+    const float cNewR = juce::jlimit (0.0f, maxDelaySamp, clampedR + newLag);
+    const float fNewL = juce::jlimit (minFbDelay, maxDelaySamp, cNewL);
+    const float fNewR = juce::jlimit (minFbDelay, maxDelaySamp, cNewR);
+    const float nL = readLagrange (dL, totalSize, w, cNewL) + readLagrange (fL, totalSize, w, fNewL);
+    const float nR = readLagrange (dR, totalSize, w, cNewR) + readLagrange (fR, totalSize, w, fNewR);
+    if (jMix >= 0.9995f)
+    {
+        outL = nL;
+        outR = nR;
+        return;
+    }
+    const float oldLag = liveJumpOldLagPerSample[si];
+    const float cOldL = juce::jlimit (0.0f, maxDelaySamp, clampedL + oldLag);
+    const float cOldR = juce::jlimit (0.0f, maxDelaySamp, clampedR + oldLag);
+    const float fOldL = juce::jlimit (minFbDelay, maxDelaySamp, cOldL);
+    const float fOldR = juce::jlimit (minFbDelay, maxDelaySamp, cOldR);
+    const float oL = readLagrange (dL, totalSize, w, cOldL) + readLagrange (fL, totalSize, w, fOldL);
+    const float oR = readLagrange (dR, totalSize, w, cOldR) + readLagrange (fR, totalSize, w, fOldR);
+    outL = oL * (1.0f - jMix) + nL * jMix;
+    outR = oR * (1.0f - jMix) + nR * jMix;
 }
 
 void Layer1Clock::readTapSample (int sampleIdxInBlock, int blockSamples, float delaySamples, float& outL, float& outR) const noexcept
@@ -1464,6 +1802,22 @@ float Layer2Routing::computeSpacingMultiplier (int spacingMode,
             const int pos   = k % 4;
             return kQuadBase[static_cast<size_t> (pos)] + static_cast<float> (group) * 1.42f * 0.92f;
         }
+        case 5: // Prime Drift (#10 SOMA Cosmos pairwise coprime asynchronous loop ratios)
+        {
+            static constexpr std::array<float, kMaxTaps> kPrimeRatios {{
+                0.13f, 0.19f, 0.31f, 0.43f, 0.67f, 0.83f, 1.07f, 1.27f,
+                1.49f, 1.73f, 1.99f, 2.29f, 2.63f, 2.93f, 3.31f, 3.73f
+            }};
+            return kPrimeRatios[static_cast<size_t> (k)];
+        }
+        case 6: // SST-282 (#10 Ursa Major Space Station 16-tap early-reflection cluster)
+        {
+            static constexpr std::array<float, kMaxTaps> kSst282Ratios {{
+                0.047f, 0.089f, 0.141f, 0.198f, 0.264f, 0.337f, 0.415f, 0.502f,
+                0.596f, 0.695f, 0.803f, 0.918f, 1.041f, 1.172f, 1.311f, 1.460f
+            }};
+            return kSst282Ratios[static_cast<size_t> (k)];
+        }
         default:
             return subdivMultiplier;
     }
@@ -1545,7 +1899,8 @@ float Layer2Routing::computeTapDelaySamples (double sampleRate,
                                              float tapSpread,
                                              float tapSkew,
                                              float tapRandom,
-                                             float tapClockRate) const noexcept
+                                             float tapClockRate,
+                                             float netWarpAmt) const noexcept
 {
     if (delayOff)
         return 0.0f;
@@ -1607,6 +1962,17 @@ float Layer2Routing::computeTapDelaySamples (double sampleRate,
         const double clusterMs = 5.0 + 35.0 * (static_cast<double> (tapIndex + 1) / static_cast<double> (juce::jmax (1, activeTaps)));
         const double safeTapMs = juce::jmax (1.0, tapMs);
         tapMs = std::exp (std::log (safeTapMs) * (1.0 - dAmt) + std::log (clusterMs) * dAmt);
+    }
+
+    // Zone C (#10) Supermassive Network Warp: exponential early compression + late cloud expansion
+    if (netWarpAmt > 0.001f && activeTaps > 1)
+    {
+        const double w = static_cast<double> (juce::jlimit (0.0f, 1.0f, netWarpAmt));
+        const double u = static_cast<double> (juce::jlimit (0, activeTaps - 1, tapIndex))
+                       / static_cast<double> (activeTaps - 1);
+        const double warpCurve = std::pow (u, 1.0 + 2.2 * w);
+        const double warpedMs = juce::jmax (2.0, (0.08 + 2.6 * warpCurve) * baseMs);
+        tapMs = tapMs * (1.0 - w) + warpedMs * w;
     }
 
     tapMs = juce::jlimit (0.0, kMaxDelaySec * 1000.0, tapMs * static_cast<double> (juce::jlimit (0.125f, 4.0f, perfTimeScale)));
@@ -1867,6 +2233,7 @@ void Layer3TapStrip::prepare (double sr, int maxBlock)
     drySlotBuffer.setSize (2, safeMaxBlock, false, true, false);
     grainWindowSamples = juce::jmax (512, static_cast<int> (std::round (sampleRate * (2048.0 / 48000.0))));
     grainBufLen = grainWindowSamples * 2;
+    xingFadeLen = juce::jmax (64, static_cast<int> (std::round (sampleRate * 0.006)));
     haasBufLen = juce::jmax (2048, static_cast<int> (std::ceil (sampleRate * 0.025)));
     grainBuffer.setSize (2, grainBufLen, false, true, false);
     haasBuffer.setSize (1, haasBufLen, false, true, false);
@@ -1910,6 +2277,12 @@ void Layer3TapStrip::reset()
     grainWritePos = 0;
     grainPhaseL = 0.0;
     grainPhaseR = 0.0;
+    xingDelayL = static_cast<double> (grainWindowSamples / 2);
+    xingDelayR = static_cast<double> (grainWindowSamples / 2);
+    xingOldDelayL = xingDelayL;
+    xingOldDelayR = xingDelayR;
+    xingFadePosL = xingFadeLen;
+    xingFadePosR = xingFadeLen;
     transRevFastEnv = 0.0f;
     transRevSlowEnv = 0.0f;
     transRevGate = 0.0f;
@@ -1949,7 +2322,8 @@ void Layer3TapStrip::processPlayheadPitchAndReverse (juce::AudioBuffer<float>& b
                                                      bool reverse,
                                                      int pitchSemitones,
                                                      float detuneCents,
-                                                     bool transientReverse) noexcept
+                                                     bool transientReverse,
+                                                     int playheadPitchMode) noexcept
 {
     if (grainBuffer.getNumSamples() < grainBufLen || grainBufLen <= 8)
         return;
@@ -2028,24 +2402,135 @@ void Layer3TapStrip::processPlayheadPitchAndReverse (juce::AudioBuffer<float>& b
 
         const double signedL = revNow ? -ratioL : ratioL;
         const double signedR = revNow ? -ratioR : ratioR;
-        grainPhaseL += (1.0 - signedL) * invWin;
-        grainPhaseL -= std::floor (grainPhaseL);
-        grainPhaseR += (1.0 - signedR) * invWin;
-        grainPhaseR -= std::floor (grainPhaseR);
+        float outGL = 0.0f;
+        float outGR = 0.0f;
 
-        const double pAL = grainPhaseL;
-        const double pBL = std::fmod (grainPhaseL + 0.5, 1.0);
-        const float sAL = static_cast<float> (std::sin (juce::MathConstants<double>::pi * pAL));
-        const float sBL = static_cast<float> (std::sin (juce::MathConstants<double>::pi * pBL));
-        const float outGL = readGrainInterp (gL, grainWritePos, 32.0 + pAL * static_cast<double> (grainWindowSamples)) * (sAL * sAL)
-                          + readGrainInterp (gL, grainWritePos, 32.0 + pBL * static_cast<double> (grainWindowSamples)) * (sBL * sBL);
+        if (playheadPitchMode == 1) // Eltro Mark II 4-head rotary magnetic drum splice
+        {
+            grainPhaseL += (1.0 - signedL) * invWin;
+            grainPhaseL -= std::floor (grainPhaseL);
+            grainPhaseR += (1.0 - signedR) * invWin;
+            grainPhaseR -= std::floor (grainPhaseR);
 
-        const double pAR = grainPhaseR;
-        const double pBR = std::fmod (grainPhaseR + 0.5, 1.0);
-        const float sAR = static_cast<float> (std::sin (juce::MathConstants<double>::pi * pAR));
-        const float sBR = static_cast<float> (std::sin (juce::MathConstants<double>::pi * pBR));
-        const float outGR = readGrainInterp (gR, grainWritePos, 32.0 + pAR * static_cast<double> (grainWindowSamples)) * (sAR * sAR)
-                          + readGrainInterp (gR, grainWritePos, 32.0 + pBR * static_cast<double> (grainWindowSamples)) * (sBR * sBR);
+            // 4 quadrature pickup heads spaced 90 deg around rotating drum with sharp trapezoidal contact window
+            auto evalRotaryHead = [] (double ph) noexcept -> float
+            {
+                // Active over [0.0, 0.50): 0..0.125 ramp up, 0.125..0.375 flat contact, 0.375..0.50 ramp down
+                if (ph >= 0.50)
+                    return 0.0f;
+                if (ph < 0.125)
+                    return static_cast<float> (ph * 8.0);
+                if (ph > 0.375)
+                    return static_cast<float> ((0.50 - ph) * 8.0);
+                return 1.0f;
+            };
+
+            float sumWL = 0.0f, sumWR = 0.0f;
+            for (int h = 0; h < 4; ++h)
+            {
+                const double pL = std::fmod (grainPhaseL + 0.25 * static_cast<double> (h), 1.0);
+                const float wL = evalRotaryHead (pL);
+                if (wL > 0.0001f)
+                {
+                    outGL += readGrainInterp (gL, grainWritePos, 32.0 + pL * static_cast<double> (grainWindowSamples)) * wL;
+                    sumWL += wL;
+                }
+                const double pR = std::fmod (grainPhaseR + 0.25 * static_cast<double> (h), 1.0);
+                const float wR = evalRotaryHead (pR);
+                if (wR > 0.0001f)
+                {
+                    outGR += readGrainInterp (gR, grainWritePos, 32.0 + pR * static_cast<double> (grainWindowSamples)) * wR;
+                    sumWR += wR;
+                }
+            }
+            outGL = (sumWL > 0.001f) ? (outGL / sumWL) : 0.0f;
+            outGR = (sumWR > 0.001f) ? (outGR / sumWR) : 0.0f;
+        }
+        else if (playheadPitchMode == 2) // Publison DHM 89 / AMS DMX autocorrelation zero-crossing splicer
+        {
+            const double minD = 48.0;
+            const double maxD = static_cast<double> (grainWindowSamples) - 64.0;
+            const double midD = 0.5 * (minD + maxD);
+            const double rateL = 1.0 - signedL;
+            const double rateR = 1.0 - signedR;
+
+            auto findBestXingLag = [&] (const float* ring, double curDelay, double targetCenter) noexcept -> double
+            {
+                const float ref0 = readGrainInterp (ring, grainWritePos, curDelay);
+                const float ref1 = readGrainInterp (ring, grainWritePos, curDelay + 1.0);
+                const float ref2 = readGrainInterp (ring, grainWritePos, curDelay + 2.0);
+                const float refSlope = ref0 - ref1;
+                double bestD = juce::jlimit (minD + 16.0, maxD - 16.0, targetCenter);
+                float bestErr = 1.0e9f;
+                const int searchSpan = 96;
+                for (int off = -searchSpan; off <= searchSpan; off += 2)
+                {
+                    const double cand = juce::jlimit (minD + 16.0, maxD - 16.0, targetCenter + static_cast<double> (off));
+                    const float c0 = readGrainInterp (ring, grainWritePos, cand);
+                    const float c1 = readGrainInterp (ring, grainWritePos, cand + 1.0);
+                    const float c2 = readGrainInterp (ring, grainWritePos, cand + 2.0);
+                    const float cSlope = c0 - c1;
+                    float err = std::abs (c0 - ref0) + std::abs (c1 - ref1) + std::abs (c2 - ref2)
+                              + 0.75f * std::abs (cSlope - refSlope);
+                    if (refSlope * cSlope < 0.0f)
+                        err += 0.25f; // penalize opposite slope polarity at splice
+                    if (err < bestErr)
+                    {
+                        bestErr = err;
+                        bestD = cand;
+                    }
+                }
+                return bestD;
+            };
+
+            auto stepXingChannel = [&] (const float* ring, double& curD, double& oldD, int& fadePos, double rate) noexcept -> float
+            {
+                curD += rate;
+                if (fadePos < xingFadeLen)
+                    oldD += rate;
+                if (curD < minD || curD > maxD)
+                {
+                    oldD = juce::jlimit (minD, maxD, curD);
+                    const double targetC = (curD < minD) ? (midD + 0.35 * (maxD - midD)) : (midD - 0.35 * (midD - minD));
+                    curD = findBestXingLag (ring, oldD, targetC);
+                    fadePos = 0;
+                }
+                float y = readGrainInterp (ring, grainWritePos, curD);
+                if (fadePos < xingFadeLen)
+                {
+                    const float yOld = readGrainInterp (ring, grainWritePos, oldD);
+                    const float u = static_cast<float> (fadePos) / static_cast<float> (juce::jmax (1, xingFadeLen));
+                    const float wNew = 0.5f * (1.0f - std::cos (juce::MathConstants<float>::pi * u));
+                    y = yOld * (1.0f - wNew) + y * wNew;
+                    ++fadePos;
+                }
+                return y;
+            };
+
+            outGL = stepXingChannel (gL, xingDelayL, xingOldDelayL, xingFadePosL, rateL);
+            outGR = stepXingChannel (gR, xingDelayR, xingOldDelayR, xingFadePosR, rateR);
+        }
+        else // Default dual-Hann granular pitch/reverse
+        {
+            grainPhaseL += (1.0 - signedL) * invWin;
+            grainPhaseL -= std::floor (grainPhaseL);
+            grainPhaseR += (1.0 - signedR) * invWin;
+            grainPhaseR -= std::floor (grainPhaseR);
+
+            const double pAL = grainPhaseL;
+            const double pBL = std::fmod (grainPhaseL + 0.5, 1.0);
+            const float sAL = static_cast<float> (std::sin (juce::MathConstants<double>::pi * pAL));
+            const float sBL = static_cast<float> (std::sin (juce::MathConstants<double>::pi * pBL));
+            outGL = readGrainInterp (gL, grainWritePos, 32.0 + pAL * static_cast<double> (grainWindowSamples)) * (sAL * sAL)
+                  + readGrainInterp (gL, grainWritePos, 32.0 + pBL * static_cast<double> (grainWindowSamples)) * (sBL * sBL);
+
+            const double pAR = grainPhaseR;
+            const double pBR = std::fmod (grainPhaseR + 0.5, 1.0);
+            const float sAR = static_cast<float> (std::sin (juce::MathConstants<double>::pi * pAR));
+            const float sBR = static_cast<float> (std::sin (juce::MathConstants<double>::pi * pBR));
+            outGR = readGrainInterp (gR, grainWritePos, 32.0 + pAR * static_cast<double> (grainWindowSamples)) * (sAR * sAR)
+                  + readGrainInterp (gR, grainWritePos, 32.0 + pBR * static_cast<double> (grainWindowSamples)) * (sBR * sBR);
+        }
 
         if (transientReverse && ! reverse && pitchSemitones == 0 && ! hasDetune)
         {
@@ -2182,7 +2667,8 @@ void Layer3TapStrip::processBlock (juce::AudioBuffer<float>& stereoBuffer,
                                    int envFollowTarget,
                                    float envFollowDepth,
                                    float envPanSign,
-                                   juce::AudioBuffer<float>* outPreVstClean)
+                                   juce::AudioBuffer<float>* outPreVstClean,
+                                   int playheadPitchMode)
 {
     const int n = stereoBuffer.getNumSamples();
     if (n <= 0)
@@ -2291,8 +2777,8 @@ void Layer3TapStrip::processBlock (juce::AudioBuffer<float>& stereoBuffer,
         }
     }
 
-    // 1. Per-tap Playhead Reverse, Transient-Reverse, Pitch & Stereo Micro-Pitch Detune (RevPitch)
-    processPlayheadPitchAndReverse (stereoBuffer, n, reversePlayhead, pitchSemitones, detuneCents, transientReverse);
+    // 1. Per-tap Playhead Reverse, Transient-Reverse, Pitch & Stereo Micro-Pitch Detune (Grain / Eltro / Xing)
+    processPlayheadPitchAndReverse (stereoBuffer, n, reversePlayhead, pitchSemitones, detuneCents, transientReverse, playheadPitchMode);
 
     // 2. Per-tap Filter (with optional Verbos envelope-follower cutoff modulation)
     const float maxCutoff = static_cast<float> (sampleRate * 0.45);
@@ -3122,7 +3608,8 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
                                         int wetPhaseMode,
                                         float autopanRateHz,
                                         float autopanDepth,
-                                        bool companderOn)
+                                        bool companderOn,
+                                        float masterFuzz)
 {
     const float targetMix   = juce::jlimit (0.0f, 1.0f, mixAmount);
     const float targetDry   = killDry ? 0.0f : 1.0f;
@@ -3264,8 +3751,23 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
             wR = mid - side;
         }
 
-        const float mixedL = dL * dryG + wL * wetG * wetSignL;
-        const float mixedR = dR * dryG + wR * wetG * wetSignR;
+        float mixedL = dL * dryG + wL * wetG * wetSignL;
+        float mixedR = dR * dryG + wR * wetG * wetSignR;
+
+        // Zone C (#10): DBA Echo Dream 2 Post-Sum Master Fuzz (asymmetric clipping intermodulating dry + wet)
+        if (masterFuzz > 0.001f)
+        {
+            const float fz = juce::jlimit (0.0f, 1.0f, masterFuzz);
+            const float drive = 1.0f + fz * fz * 18.0f;
+            auto clipFuzz = [drive] (float x) noexcept -> float
+            {
+                const float d = x * drive + 0.16f * x * std::abs (x) * drive;
+                const float clipped = std::tanh (d) - 0.14f * std::tanh (d * 2.4f);
+                return juce::jlimit (-1.15f, 1.15f, clipped * 0.88f);
+            };
+            mixedL = mixedL * (1.0f - fz) + clipFuzz (mixedL) * fz;
+            mixedR = mixedR * (1.0f - fz) + clipFuzz (mixedR) * fz;
+        }
 
         const float dcL = sanitizeSample (dcBlockOut[0].processSample (sanitizeSample (mixedL)));
         const float dcR = sanitizeSample (dcBlockOut[1].processSample (sanitizeSample (mixedR)));

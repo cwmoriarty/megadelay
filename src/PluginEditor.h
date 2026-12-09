@@ -28,6 +28,7 @@ public:
     void toggleRigView();
     void showPresetMenu();
     void refreshUiForTest() { timerCallback(); }
+    std::unique_ptr<juce::Component> createZoneCLabCalloutForTest (int initialTab = 0);
     juce::DialogWindow* getScannerDialogWindow() const noexcept { return scannerWindow.getComponent(); }
 
     std::function<void (int tapIndex)> onShowLoadMenuForTest;
@@ -152,6 +153,7 @@ private:
         void showHarmonyModCallout();
         void showClockModCallout();
         void showSpectralFxCallout();
+        void showZoneCLabCallout (int initialTab = 0);
 
     private:
         MegaDelayEditor& editor;
@@ -217,6 +219,7 @@ private:
         juce::TextButton wearBtn { "Wear" };
         juce::TextButton harmBtn { "Harm" };
         juce::TextButton shiftBtn { "Shift" };
+        juce::TextButton labBtn { "Lab" };
 
         std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> spacingAtt;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> taperAtt;

@@ -39,13 +39,14 @@ Drolo FX Stamme[n] / Stretch Weaver
 Dynacord VRS23 / TAM21
 EarthQuaker Devices Afterneath / Rainbow Machine / Space Spiral
 Electronic Audio Experiments Sending V2
-Electro-Harmonix Deluxe Memory Man / 16-Second Digital Delay
+Electro-Harmonix Deluxe Memory Man / 16-Second Digital Delay / Hazarai
 Eltro Mark II Information Rate Changer
 Empress Effects Echosystem
 Erica Synths Zen Delay
 Eventide H910/H949 / H3000 / UltraTap
 Ezhi & Aka Tape T / Moomindrone T
 Fairfield Circuitry Meet Maude
+Flower Pedals Dahlia
 GFI System Solis Ventus
 Glou-Glou Loupé
 Hologram Electronics Microcosm
@@ -59,6 +60,7 @@ Marshall Electronic Time Modulator 5002
 Meris Polymoon / Barberpole Phaser
 Montreal Assembly Count to 5 / 856 for Zellersasn
 MXR Joshua Ambient Echo
+Old Blood Noise Endeavors Black Fountain
 Pladask Elektrisk Tåken
 Publison DHM 89 B2 / Infernal Machine 90
 Red Panda Raster 2 / Tensor
@@ -78,6 +80,7 @@ Universal Audio Starlight / Echoplex EP-III
 UREI Model 920 Cooper Time Cube
 Ursa Major Space Station SST-282
 Valhalla Delay / ÜberMod / Supermassive
+Walrus Audio Meraki
 Watkins / WEM Copicat
 ```
 ### Disclaimer

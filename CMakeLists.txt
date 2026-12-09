@@ -50,6 +50,8 @@ juce_add_plugin(MegaDelay
 target_sources(MegaDelay PRIVATE
     src/PluginHostSlot.cpp
     src/DelayEngine.cpp
+    src/ZoneCLabDsp.cpp
+    src/PedalRigs.cpp
     src/PluginProcessor.cpp
     src/MultitapTimeline.cpp
     src/RoutingDiagram.cpp

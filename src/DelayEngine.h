@@ -210,13 +210,28 @@ struct DegradeConfigData
     float spliceClick = 0.0f;     // 0..1 periodic once-per-loop Copicat splice thump
     bool fsrClockDrop = false;    // momentary pressure clock starvation
     float loopPeriodSamples = 22050.0f;
+    float tapeDropouts = 0.0f;    // #29 separate continuous tape dropout intensity (0..1)
+    float tapeDust = 0.0f;        // #29 separate continuous tape dust / oxide crackle (0..1)
+};
+
+// Zone C (#5): 300ms Live Loop-Edit Window, 1V/Oct MIDI Pitch playback & click-free Buffer Jumps
+struct LoopMemoryConfigData
+{
+    bool loopEditWindow = false;
+    float loopStartTrimMs = 0.0f; // 0..300 ms
+    float loopEndTrimMs = 0.0f;   // 0..300 ms
+    float midiPitchRatio = 1.0f;  // 0.125..8.0 (1.0 = off)
+    int bufJumpMode = 0;          // 0=Off, 1=Quantized, 2=Random, 3=ReverseJump
+    float bufJumpRate = 2.0f;     // 0.25..16.0 Hz
+    float bufJumpProb = 0.5f;     // 0..1
 };
 
 class Layer1Clock
 {
 public:
-    using ClockModConfig = ClockModConfigData;
-    using DegradeConfig  = DegradeConfigData;
+    using ClockModConfig  = ClockModConfigData;
+    using DegradeConfig   = DegradeConfigData;
+    using LoopMemoryConfig = LoopMemoryConfigData;
 
     void prepare (double sampleRate, int maxBlock);
     void clear();
@@ -247,7 +262,8 @@ public:
                      float mashAmount = 0.0f,
                      bool looperPostFx = false,
                      const ClockModConfig& clockMod = {},
-                     const DegradeConfig& degrade = {});
+                     const DegradeConfig& degrade = {},
+                     const LoopMemoryConfig& loopMem = {});
 
     void processPostFxLooper (juce::AudioBuffer<float>& wetBuffer,
                               const float* triggerDryL,
@@ -258,7 +274,8 @@ public:
                               bool loopHalfSpeed,
                               bool loopReverse,
                               float freezeLoopSamples,
-                              float shThreshold) noexcept;
+                              float shThreshold,
+                              const LoopMemoryConfig& loopMem = {}) noexcept;
 
     void pushFeedback (const float* fbL, const float* fbR, int numSamples, bool freezeEnabled = false);
     void readTapSample (int sampleIdxInBlock, int blockSamples, float delaySamples, float& outL, float& outR) const noexcept;
@@ -275,6 +292,7 @@ public:
     int getShCaptureCount() const noexcept { return shCaptureCount.load (std::memory_order_relaxed); }
     float getEnvWarpLevel() const noexcept { return envWarpLevel.load (std::memory_order_relaxed); }
     int getSpliceClickCount() const noexcept { return spliceClickCount.load (std::memory_order_relaxed); }
+    int getBufferJumpCount() const noexcept { return bufJumpCount.load (std::memory_order_relaxed); }
 
 private:
     static float readLagrange (const float* buf, int totalSize, int writeIdx, float delaySamples) noexcept;
@@ -372,6 +390,23 @@ private:
     std::atomic<int> spliceClickCount { 0 };
     float fsrSpeed = 1.0f;
     float fsrLag = 0.0f;
+    float dustCrackleEnv = 0.0f;
+    float dropoutEnv = 0.0f;
+
+    // Zone C (#5): Click-free loop splice & buffer jump state
+    double jumpClockPhase = 0.0;
+    double jumpFromPhase = 0.0;
+    int jumpFadePos = 0;
+    int jumpFadeLen = 384;
+    bool jumpReverseActive = false;
+    int liveJumpFadePos = 0;
+    int liveJumpFadeLen = 384;
+    float liveJumpOldLag = 0.0f;
+    float liveJumpNewLag = 0.0f;
+    std::vector<float> liveJumpMixPerSample;
+    std::vector<float> liveJumpOldLagPerSample;
+    std::vector<float> liveJumpNewLagPerSample;
+    std::atomic<int> bufJumpCount { 0 };
 };
 
 class Layer2Routing
@@ -411,7 +446,8 @@ public:
                                   float tapSpread = 1.0f,
                                   float tapSkew = 0.0f,
                                   float tapRandom = 0.0f,
-                                  float tapClockRate = 1.0f) const noexcept;
+                                  float tapClockRate = 1.0f,
+                                  float netWarpAmt = 0.0f) const noexcept;
 
     void fillTapInput (int tapIndex,
                        const Layer1Clock& clock,
@@ -489,7 +525,8 @@ public:
                        int envFollowTarget = 0,
                        float envFollowDepth = 0.0f,
                        float envPanSign = 1.0f,
-                       juce::AudioBuffer<float>* outPreVstClean = nullptr);
+                       juce::AudioBuffer<float>* outPreVstClean = nullptr,
+                       int playheadPitchMode = 0);
 
     HostedSlot& getSlot() noexcept { return slot; }
     const HostedSlot& getSlot() const noexcept { return slot; }
@@ -514,7 +551,8 @@ private:
                                          bool reverse,
                                          int pitchSemitones,
                                          float detuneCents,
-                                         bool transientReverse) noexcept;
+                                         bool transientReverse,
+                                         int playheadPitchMode) noexcept;
     void processAllpassDispersion (juce::AudioBuffer<float>& buf, int numSamples, float amount) noexcept;
     void processAttackSoftener (juce::AudioBuffer<float>& buf, int numSamples, float attackAmt) noexcept;
     void processHaasOffset (juce::AudioBuffer<float>& buf, int numSamples, bool lagRightChannel) noexcept;
@@ -538,6 +576,14 @@ private:
     int grainWritePos = 0;
     double grainPhaseL = 0.0;
     double grainPhaseR = 0.0;
+    // Zone C (#4): Publison / AMS DMX zero-crossing autocorrelation pitch splicer state
+    double xingDelayL = 512.0;
+    double xingDelayR = 512.0;
+    double xingOldDelayL = 512.0;
+    double xingOldDelayR = 512.0;
+    int xingFadePosL = 0;
+    int xingFadePosR = 0;
+    int xingFadeLen = 288;
     float transRevFastEnv = 0.0f;
     float transRevSlowEnv = 0.0f;
     float transRevGate = 0.0f;
@@ -645,7 +691,8 @@ public:
                               int wetPhaseMode = 0,
                               float autopanRateHz = 0.6f,
                               float autopanDepth = 0.0f,
-                              bool companderOn = false);
+                              bool companderOn = false,
+                              float masterFuzz = 0.0f);
 
     void triggerPanic() noexcept { panicFlag.store (true, std::memory_order_release); }
     bool consumePanic() noexcept { return panicFlag.exchange (false, std::memory_order_acq_rel); }

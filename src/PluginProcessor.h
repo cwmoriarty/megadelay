@@ -1,39 +1,12 @@
 #pragma once
 
 #include "DelayEngine.h"
+#include "ZoneCLabDsp.h"
+#include "PedalRigs.h"
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <array>
 #include <atomic>
 #include <memory>
-
-struct RigMacroTarget
-{
-    juce::String paramId; // supports "tap*hiCut", "tap*loCut", "tap*res", "tap*detune", "tap*attack", "tap*disp", "tap*revGrad"
-    float minVal = 0.0f;
-    float maxVal = 1.0f;
-    float curveExp = 1.0f;
-    bool alternateSign = false;
-};
-
-struct RigMacroDef
-{
-    juce::String name;
-    juce::String unit;
-    float defaultNorm = 0.5f;
-    std::vector<RigMacroTarget> targets;
-};
-
-struct RigDefinition
-{
-    juce::String name;
-    juce::String subtitle;
-    int defaultRouteMode = 0; // 0=Par, 1=PingPong, 2=Ser
-    int numTaps = 2;
-    float defaultTimeMs = 380.0f;
-    float defaultFeedback = 0.45f;
-    float defaultMix = 0.44f;
-    std::array<RigMacroDef, 4> macros;
-};
 
 class MegaDelayProcessor : public juce::AudioProcessor,
                            private juce::ChangeListener
@@ -131,6 +104,35 @@ public:
     bool hasActiveHarmonySettings() const;
     bool hasActiveClockModSettings() const noexcept;
     bool hasActiveSpectralFxSettings() const noexcept;
+    bool hasActiveZoneCLabSettings() const noexcept;
+
+    // Zone C Physics & Memory Lab helpers (#4, #5)
+    void ensureMemoryScanReady();
+    bool isMemoryScanEnabled() const noexcept;
+    bool isMemoryScanAllocated() const noexcept { return rollingMemory.isAllocated(); }
+    int getRollingMemoryValidSamples() const noexcept { return rollingMemory.getValidSamples(); }
+    void setRollingMemoryMaxSecondsForTest (float seconds) noexcept { rollingMemory.setMaxSeconds (seconds); }
+    int getBufferJumpCount() const noexcept { return clock.getBufferJumpCount(); }
+    int getAdtLookaheadSamples() const noexcept { return adtSteed.getLookaheadSamples(); }
+    int getTapScannerCurrentTap() const noexcept { return microSlicer.getScannerCurrentTap(); }
+
+    // Zone C (#10): Clocked 8-Snapshot Sequencer & Per-Knob "Robot" Modulators
+    static constexpr int kNumSeqSlots = 8;
+    static constexpr int kNumRobots = 2;
+    void captureSeqSnapshot (int slotIndex);
+    bool hasSeqSnapshot (int slotIndex) const;
+    void recallSeqSnapshot (int slotIndex);
+    void populateDefaultSeqSnapshots();
+    int getSeqCurrentStep() const noexcept { return seqCurrentStep.load (std::memory_order_acquire); }
+    void advanceSequencerSteps (int steps = 1);
+    void setRobotCustomParamId (int slotIndex, const juce::String& paramId);
+    juce::String getRobotCustomParamId (int slotIndex) const;
+    static juce::String getRobotTargetParamId (int choiceIndex);
+    void pollSequencerAndRobots (double dtSec = 1.0 / 30.0);
+
+    // Zone C (#29): Global /2 & x2 rhythmic density scaling & Portal matrix constants
+    static constexpr int kNumPortals = 3;
+    void scaleBaseTimeByFactor (float factor);
 
     // DAW Tempo Sync & Manual Tap Tempo (#3)
     bool isTempoSyncEnabled() const noexcept;
@@ -182,11 +184,11 @@ public:
     void pollMetaScanAutomation();
 
     // Hardware Pedal Rigs (Levels 1 & 2: voiced circuit profiles, core-parameter lock, 4 automatable macros)
-    static constexpr int kNumPedalRigs = 5;
     static constexpr int kNumRigMacros = 4;
-    int getNumPedalRigs() const noexcept { return kNumPedalRigs; }
+    int getNumPedalRigs() const noexcept { return PedalRigs::getBuiltInRigCount(); }
     juce::String getPedalRigName (int rigIndex) const;
     juce::String getPedalRigSubtitle (int rigIndex) const;
+    juce::String getPedalRigCategory (int rigIndex) const;
     RigDefinition getPedalRigDefinition (int rigIndex) const;
     RigDefinition getActiveRigDefinition() const;
     int getActiveRigIndex() const noexcept { return activeRigIndex.load (std::memory_order_acquire); }
@@ -367,6 +369,103 @@ private:
         std::atomic<float>* spectralModDepth = nullptr;
         std::atomic<float>* spectralModFb = nullptr;
         std::atomic<float>* magicAmt = nullptr;
+
+        // Zone C (#4 Physics Lab & #5 Memory Lab)
+        std::atomic<float>* playheadPitchMode = nullptr;
+        std::atomic<float>* cooperMode = nullptr;
+        std::atomic<float>* cooperMix = nullptr;
+        std::atomic<float>* adtEnable = nullptr;
+        std::atomic<float>* adtOffsetMs = nullptr;
+        std::atomic<float>* adtRateHz = nullptr;
+        std::atomic<float>* adtDepth = nullptr;
+        std::atomic<float>* steedEqAmt = nullptr;
+        std::atomic<float>* satinIps = nullptr;
+        std::atomic<float>* satinAzimuthMs = nullptr;
+        std::atomic<float>* satinCrosstalk = nullptr;
+        std::atomic<float>* satinDolbyA = nullptr;
+
+        std::atomic<float>* memScanEnable = nullptr;
+        std::atomic<float>* memScanPos = nullptr;
+        std::atomic<float>* memScanWander = nullptr;
+        std::atomic<float>* memScanMix = nullptr;
+        std::atomic<float>* loopEditWindow = nullptr;
+        std::atomic<float>* loopStartTrimMs = nullptr;
+        std::atomic<float>* loopEndTrimMs = nullptr;
+        std::atomic<float>* midiPitchEnable = nullptr;
+        std::atomic<float>* midiPitchNote = nullptr;
+        std::atomic<float>* midiPitchRoot = nullptr;
+        std::atomic<float>* bufJumpMode = nullptr;
+        std::atomic<float>* bufJumpRate = nullptr;
+        std::atomic<float>* bufJumpProb = nullptr;
+
+        // Zone C (#9 Micro-Loops / Slicer / Tap Scanner & #10 Sequencer / Robots / Warp / Swell / Fuzz)
+        std::atomic<float>* microLoopMs = nullptr;
+        std::atomic<float>* microLoopMix = nullptr;
+        std::atomic<float>* dropperProb = nullptr;
+        std::atomic<float>* trimmerAmt = nullptr;
+        std::atomic<float>* stretchWeaveAmt = nullptr;
+        std::atomic<float>* slicerMode = nullptr;
+        std::atomic<float>* slicerDepth = nullptr;
+        std::atomic<float>* slicerRateHz = nullptr;
+        std::atomic<float>* tapScannerMode = nullptr;
+        std::atomic<float>* tapScannerRateHz = nullptr;
+
+        std::atomic<float>* seqMode = nullptr;
+        std::atomic<float>* seqRateHz = nullptr;
+        std::atomic<float>* seqSmooth = nullptr;
+        std::array<std::atomic<float>*, 2> robotTarget {};
+        std::array<std::atomic<float>*, 2> robotWave {};
+        std::array<std::atomic<float>*, 2> robotRate {};
+        std::array<std::atomic<float>*, 2> robotDepth {};
+        std::atomic<float>* netWarpAmt = nullptr;
+        std::atomic<float>* echorecSwellAmt = nullptr;
+        std::atomic<float>* brokenTapAmt = nullptr;
+        std::atomic<float>* masterFuzz = nullptr;
+
+        // Zone C (#27 Comb / BBD Stages / Spring / Tube Ensemble)
+        std::atomic<float>* combEnable = nullptr;
+        std::atomic<float>* combMidiNote = nullptr;
+        std::atomic<float>* combDecay = nullptr;
+        std::atomic<float>* combColor = nullptr;
+        std::atomic<float>* combGlimmer = nullptr;
+        std::atomic<float>* combModalAmt = nullptr;
+        std::atomic<float>* bbdStages = nullptr;
+        std::atomic<float>* bbdAaBypass = nullptr;
+        std::atomic<float>* bbdClockBleed = nullptr;
+        std::atomic<float>* springMode = nullptr;
+        std::atomic<float>* springAmt = nullptr;
+        std::atomic<float>* tubeEnsembleAmt = nullptr;
+
+        // Zone C (#28 Circuit-Bent, Reel Splices/Genes, A-Law RAM/Blur, Wear/Inertia, Dual-PT2399 & Chroma)
+        std::atomic<float>* cdSkipAmt = nullptr;
+        std::atomic<float>* cdSkipRateHz = nullptr;
+        std::atomic<float>* cmosBendAmt = nullptr;
+        std::atomic<float>* reelSplices = nullptr;
+        std::atomic<float>* geneSize = nullptr;
+        std::atomic<float>* geneSlide = nullptr;
+        std::atomic<float>* sparScatter = nullptr;
+        std::atomic<float>* ramMode = nullptr;
+        std::atomic<float>* ramScrub = nullptr;
+        std::atomic<float>* ramBend = nullptr;
+        std::atomic<float>* halfSpeedBlur = nullptr;
+        std::atomic<float>* overdubWear = nullptr;
+        std::atomic<float>* motorInertia = nullptr;
+        std::atomic<float>* dualPtChaos = nullptr;
+        std::atomic<float>* chromaAmt = nullptr;
+
+        // Zone C (#29 Lunacy Taps & Portals: 5-Mode Tap Pitch Bank, 3x Portals, FB Gate, Return Delay, Dropouts & Dust)
+        std::atomic<float>* tapPitchResMode = nullptr;
+        std::atomic<float>* tapPitchResMix = nullptr;
+        std::array<std::atomic<float>*, 3> portalSrc {};
+        std::array<std::atomic<float>*, 3> portalDst {};
+        std::array<std::atomic<float>*, 3> portalLvl {};
+        std::atomic<float>* fbGateThreshDb = nullptr;
+        std::atomic<float>* fbGateHoldMs = nullptr;
+        std::atomic<float>* fbGateRelMs = nullptr;
+        std::atomic<float>* fbReturnDelayMs = nullptr;
+        std::atomic<float>* fbReturnFeel = nullptr;
+        std::atomic<float>* tapeDropouts = nullptr;
+        std::atomic<float>* tapeDust = nullptr;
     };
 
     struct RawTapParams
@@ -439,12 +538,40 @@ private:
     std::array<Layer3TapStrip, kNumTaps> taps;
     Layer4Safety safety;
 
+    // Zone C Lab DSP engines (#4, #5, #9, #10, #27, #28, #29)
+    CooperTimeCubeWaveguide cooperCube;
+    AbbeyRoadAdtSteed adtSteed;
+    SatinTapeMechanics satinTape;
+    RollingMemoryScanner rollingMemory;
+    MicroLoopAndSlicerEngine microSlicer;
+    EchorecSwellBus echorecSwell;
+    KarplusModalCombEngine karplusComb;
+    RawBbdStageEngine rawBbdStages;
+    SpringTankAndEnsemble springEnsemble;
+    CircuitBentReelEngine circuitBentReel;
+    TapPitchResBank tapPitchBank;
+    FeedbackGateAndReturnDelay fbGateReturn;
+    std::array<juce::AudioBuffer<float>, kNumTaps> portalTapHistory;
+    std::array<juce::AudioBuffer<float>, kNumPortals> portalDelayRings;
+    int portalRingSize = 96000;
+    std::array<int, kNumPortals> portalRingWrite {};
+    std::array<std::array<float, 2>, kNumTaps> portalDcX1 {};
+    std::array<std::array<float, 2>, kNumTaps> portalDcY1 {};
+    bool wasAdtEnabled = false;
+    std::atomic<int> liveMidiNote { 60 };
+    std::atomic<bool> useLiveMidiNote { false };
+    int lastApvtsMidiNote = 60;
+    std::atomic<float> liveInputEnvPeak { 0.0f };
+
     static constexpr int kMaxPdcRingSamples = 65536;
     juce::AudioBuffer<float> dryPdcRing;
     int dryPdcWritePos = 0;
     int lastReportedHostLatency = 0;
 
     juce::AudioBuffer<float> dryBuf;
+    juce::AudioBuffer<float> clockInBuf;
+    juce::AudioBuffer<float> adtScratchBuf;
+    juce::AudioBuffer<float> swellSumBuf;
     juce::AudioBuffer<float> tapBuf;
     juce::AudioBuffer<float> preVstTapBuf;
     juce::AudioBuffer<float> cleanWetAccum;
@@ -531,6 +658,20 @@ private:
     std::array<MorphSnapshot, kNumMetaSlots> metaSnapshots;
     float lastAppliedMetaScan = 0.0f;
     bool suppressMetaPoll = false;
+
+    // Zone C (#10): Clocked 8-Snapshot Sequencer & 2 Per-Knob Robots (message-thread evaluated, XML persisted)
+    std::array<MorphSnapshot, kNumSeqSlots> seqSnapshots;
+    std::atomic<int> seqCurrentStep { 0 };
+    int seqPrevStep = 0;
+    int seqDir = 1;
+    double seqClockPhase = 0.0;
+    float seqGlideAlpha = 1.0f;
+    uint32_t seqRng = 0x73a19e2bu;
+    std::array<juce::String, kNumRobots> robotCustomParamId;
+    std::array<juce::String, kNumRobots> robotActiveParamId;
+    std::array<float, kNumRobots> robotBaseNorm { 0.5f, 0.5f };
+    std::array<float, kNumRobots> robotLastWrittenNorm { -1.0f, -1.0f };
+    std::array<double, kNumRobots> robotPhase { 0.0, 0.37 };
 
     std::array<std::atomic<float>, kNumTaps> tapCpuPct {};
     std::array<float, kNumTaps> tapCpuSmoothed {};

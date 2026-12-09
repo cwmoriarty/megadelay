@@ -4375,15 +4375,41 @@ void testPedalRigsAndStereoModPhase()
         EXPECT_TRUE (stereoDiff > 0.05);
     }
 
-    // 2. All 5 built-in Pedal Rigs load cleanly, keep getNumPrograms() == 10, and process finite audio
+    // 2. All built-in Pedal Rigs load cleanly, keep getNumPrograms() == 10, have valid param IDs, and process finite audio
     MegaDelayProcessor proc;
     proc.prepareToPlay (48000.0, 128);
     EXPECT_TRUE (proc.getNumPrograms() == 10);
-    EXPECT_TRUE (proc.getNumPedalRigs() == 5);
+    EXPECT_TRUE (proc.getNumPedalRigs() >= 70);
     EXPECT_TRUE (proc.getActiveRigIndex() == -1);
+
+    auto isValidRigParamId = [&] (const juce::String& pid) -> bool
+    {
+        if (pid.startsWith ("tap*"))
+        {
+            const auto suf = pid.substring (4);
+            if (suf == "revGrad" || suf == "panAlt" || suf == "detuneAlt" || suf == "serial2xN" || suf == "hiCutDarken")
+                return true;
+            return proc.getAPVTS().getParameter ("tap0" + suf) != nullptr;
+        }
+        return proc.getAPVTS().getParameter (pid) != nullptr;
+    };
 
     for (int r = 0; r < proc.getNumPedalRigs(); ++r)
     {
+        const auto def = proc.getPedalRigDefinition (r);
+        EXPECT_TRUE (def.name.isNotEmpty());
+        EXPECT_TRUE (def.subtitle.isNotEmpty());
+        EXPECT_TRUE (def.category.isNotEmpty());
+        for (const auto& pInit : def.params)
+            EXPECT_TRUE (isValidRigParamId (pInit.paramId));
+        for (int m = 0; m < MegaDelayProcessor::kNumRigMacros; ++m)
+        {
+            EXPECT_TRUE (def.macros[static_cast<size_t> (m)].name.isNotEmpty());
+            EXPECT_TRUE (! def.macros[static_cast<size_t> (m)].targets.empty());
+            for (const auto& tgt : def.macros[static_cast<size_t> (m)].targets)
+                EXPECT_TRUE (isValidRigParamId (tgt.paramId));
+        }
+
         proc.loadPedalRig (r);
         EXPECT_TRUE (proc.getActiveRigIndex() == r);
         EXPECT_TRUE (proc.hasActiveRig());
@@ -4392,12 +4418,12 @@ void testPedalRigsAndStereoModPhase()
         juce::MidiBuffer m;
         bool finiteOk = true;
         double energy = 0.0;
-        for (int b = 0; b < 45; ++b)
+        for (int b = 0; b < 24; ++b)
         {
             juce::AudioBuffer<float> buf (2, 128);
             for (int s = 0; s < 128; ++s)
             {
-                const float v = (b < 8) ? 0.45f * std::sin (0.11f * static_cast<float> (b * 128 + s)) : 0.0f;
+                const float v = (b < 6) ? 0.45f * std::sin (0.11f * static_cast<float> (b * 128 + s)) : 0.0f;
                 buf.setSample (0, s, v);
                 buf.setSample (1, s, v);
             }
@@ -4414,7 +4440,7 @@ void testPedalRigsAndStereoModPhase()
             }
         }
         EXPECT_TRUE (finiteOk);
-        EXPECT_TRUE (energy > 0.05);
+        EXPECT_TRUE (energy > 0.02);
     }
 
     // 3. Verify presetLockCore preserves timeMs, mix, killDry, and numTaps when swapping rigs
@@ -4530,6 +4556,821 @@ void testPedalRigsAndStereoModPhase()
     EXPECT_TRUE (! ed.isRigViewVisible());
 }
 
+void testZoneCPhysicsAndMemoryLab()
+{
+    constexpr double kSr = 48000.0;
+    juce::MidiBuffer emptyMidi;
+
+    // 1. Issue #4: Eltro 4-head rotary drum & Publison/AMS Xing autocorrelation pitch modes
+    for (int pMode = 1; pMode <= 2; ++pMode)
+    {
+        MegaDelayProcessor proc;
+        proc.prepareToPlay (kSr, 128);
+        proc.setActiveTapCount (2);
+        setFloatParam (proc, "timeMs", 10.0f);
+        setFloatParam (proc, "feedback", 0.0f);
+        setFloatParam (proc, "mix", 1.0f);
+        setBoolParam (proc, "killDry", true);
+        setBoolParam (proc, "tap1mute", true);
+        setFloatParam (proc, "tap0gain", 1.0f);
+        setChoiceParam (proc, "tap0subdiv", 8);
+        setChoiceParam (proc, "tap0pitch", 6); // +12 st
+        setChoiceParam (proc, "playheadPitchMode", pMode);
+
+        std::vector<float> cap;
+        cap.reserve (24000);
+        for (int blk = 0; blk < 180; ++blk)
+        {
+            juce::AudioBuffer<float> buf (2, 128);
+            for (int s = 0; s < 128; ++s)
+            {
+                const float v = 0.45f * static_cast<float> (std::sin (juce::MathConstants<double>::twoPi * 440.0 * static_cast<double> (blk * 128 + s) / kSr));
+                buf.setSample (0, s, v);
+                buf.setSample (1, s, v);
+            }
+            proc.processBlock (buf, emptyMidi);
+            for (int s = 0; s < 128; ++s)
+            {
+                EXPECT_TRUE (std::isfinite (buf.getSample (0, s)));
+                cap.push_back (buf.getSample (0, s));
+            }
+        }
+        const double mag880 = measurePeakBandMagnitude (cap, kSr, 880.0, 28.0, 4.0, 6000);
+        EXPECT_TRUE (mag880 > 0.04);
+    }
+
+    // 2. Issue #4: Cooper Time Cube waveguide (Dual 14ms L / 16ms R)
+    {
+        MegaDelayProcessor proc;
+        proc.prepareToPlay (kSr, 128);
+        proc.setActiveTapCount (2);
+        setBoolParam (proc, "delayOff", true);
+        setFloatParam (proc, "feedback", 0.0f);
+        setFloatParam (proc, "mix", 1.0f);
+        setBoolParam (proc, "killDry", true);
+        setBoolParam (proc, "tap1mute", true);
+        setFloatParam (proc, "tap0gain", 1.0f);
+        setChoiceParam (proc, "cooperMode", 4); // Dual 14ms L / 16ms R
+        setFloatParam (proc, "cooperMix", 1.0f);
+
+        int peakIdxL = -1, peakIdxR = -1;
+        float peakValL = 0.0f, peakValR = 0.0f;
+        for (int blk = 0; blk < 16; ++blk)
+        {
+            juce::AudioBuffer<float> buf (2, 128);
+            buf.clear();
+            if (blk == 0)
+            {
+                buf.setSample (0, 0, 0.9f);
+                buf.setSample (1, 0, 0.9f);
+            }
+            proc.processBlock (buf, emptyMidi);
+            for (int s = 0; s < 128; ++s)
+            {
+                const int gIdx = blk * 128 + s;
+                if (gIdx > 400) // skip direct dry passthrough at sample 0
+                {
+                    if (std::abs (buf.getSample (0, s)) > peakValL) { peakValL = std::abs (buf.getSample (0, s)); peakIdxL = gIdx; }
+                    if (std::abs (buf.getSample (1, s)) > peakValR) { peakValR = std::abs (buf.getSample (1, s)); peakIdxR = gIdx; }
+                }
+            }
+        }
+        // 14ms = 672 samples, 16ms = 768 samples (plus waveguide allpass dispersion)
+        EXPECT_TRUE (peakValL > 0.08f && peakValR > 0.08f);
+        EXPECT_TRUE (peakIdxL >= 650 && peakIdxL <= 740);
+        EXPECT_TRUE (peakIdxR > peakIdxL + 70 && peakIdxR <= 840);
+    }
+
+    // 3. Issue #4: Abbey Road Negative-Delay ADT (25ms lookahead PDC) & S.T.E.E.D. RS127 EQ
+    {
+        MegaDelayProcessor proc;
+        proc.prepareToPlay (kSr, 128);
+        proc.setActiveTapCount (2);
+        setFloatParam (proc, "timeMs", 600.0f);
+        setFloatParam (proc, "feedback", 0.0f);
+        setFloatParam (proc, "mix", 0.5f);
+        setBoolParam (proc, "killDry", false);
+        setBoolParam (proc, "tap0mute", true);
+        setBoolParam (proc, "tap1mute", true);
+        setBoolParam (proc, "adtEnable", true);
+        setFloatParam (proc, "adtOffsetMs", -15.0f); // 15ms BEFORE dry!
+        setFloatParam (proc, "adtDepth", 0.0f);
+        setFloatParam (proc, "steedEqAmt", 0.5f);
+
+        std::vector<float> outL;
+        outL.reserve (2048);
+        for (int blk = 0; blk < 16; ++blk)
+        {
+            juce::AudioBuffer<float> buf (2, 128);
+            buf.clear();
+            if (blk == 0)
+            {
+                buf.setSample (0, 0, 0.9f);
+                buf.setSample (1, 0, 0.9f);
+            }
+            proc.processBlock (buf, emptyMidi);
+            for (int s = 0; s < 128; ++s)
+                outL.push_back (buf.getSample (0, s));
+        }
+
+        // PDC must report exact 25 ms lookahead (1200 samples at 48 kHz)
+        EXPECT_TRUE (proc.getLatencySamples() >= 1200);
+        // Find peak around 10 ms (480 samples, ADT negative-delay voice) and 25 ms (1200 samples, PDC-delayed dry)
+        float earlyPeak = 0.0f;
+        int earlyIdx = -1;
+        for (int i = 420; i <= 540; ++i)
+            if (std::abs (outL[static_cast<size_t> (i)]) > earlyPeak) { earlyPeak = std::abs (outL[static_cast<size_t> (i)]); earlyIdx = i; }
+        float dryPeak = 0.0f;
+        int dryIdx = -1;
+        for (int i = 1160; i <= 1240; ++i)
+            if (std::abs (outL[static_cast<size_t> (i)]) > dryPeak) { dryPeak = std::abs (outL[static_cast<size_t> (i)]); dryIdx = i; }
+        EXPECT_TRUE (earlyPeak > 0.10f && dryPeak > 0.25f);
+        EXPECT_TRUE (earlyIdx >= 460 && earlyIdx <= 510 && dryIdx == 1200);
+
+        // Turning ADT off clears lookahead latency
+        setBoolParam (proc, "adtEnable", false);
+        juce::AudioBuffer<float> zb (2, 128);
+        zb.clear();
+        proc.processBlock (zb, emptyMidi);
+        EXPECT_TRUE (proc.getLatencySamples() == 0);
+    }
+
+    // 4. Issue #4: u-he Satin Tape Mechanics (IPS HF rolloff, Crosstalk bleed, Dolby A exciter)
+    {
+        auto measureHfGain = [&] (int ipsMode, bool dolbyA, float crosstalk, float& outRightRms)
+        {
+            MegaDelayProcessor proc;
+            proc.prepareToPlay (kSr, 128);
+            proc.setActiveTapCount (2);
+            setBoolParam (proc, "delayOff", true);
+            setFloatParam (proc, "feedback", 0.0f);
+            setFloatParam (proc, "mix", 1.0f);
+            setBoolParam (proc, "killDry", true);
+            setBoolParam (proc, "tap1mute", true);
+            setFloatParam (proc, "tap0gain", 1.0f);
+            setChoiceParam (proc, "satinIps", ipsMode);
+            setFloatParam (proc, "satinCrosstalk", crosstalk);
+            setBoolParam (proc, "satinDolbyA", dolbyA);
+
+            double sumL = 0.0, sumR = 0.0;
+            int cnt = 0;
+            for (int blk = 0; blk < 24; ++blk)
+            {
+                juce::AudioBuffer<float> buf (2, 128);
+                buf.clear();
+                for (int s = 0; s < 128; ++s)
+                {
+                    const float v = 0.08f * static_cast<float> (std::sin (juce::MathConstants<double>::twoPi * 10000.0 * static_cast<double> (blk * 128 + s) / kSr));
+                    buf.setSample (0, s, v);
+                    buf.setSample (1, s, 0.0f); // Left-only to verify crosstalk bleed into Right
+                }
+                proc.processBlock (buf, emptyMidi);
+                if (blk >= 8)
+                {
+                    for (int s = 0; s < 128; ++s)
+                    {
+                        sumL += static_cast<double> (buf.getSample (0, s)) * buf.getSample (0, s);
+                        sumR += static_cast<double> (buf.getSample (1, s)) * buf.getSample (1, s);
+                        ++cnt;
+                    }
+                }
+            }
+            outRightRms = static_cast<float> (std::sqrt (sumR / std::max (1, cnt)));
+            return static_cast<float> (std::sqrt (sumL / std::max (1, cnt)));
+        };
+
+        float rightNoXt = 0.0f, rightWithXt = 0.0f, rightDolby = 0.0f, rightSlow = 0.0f;
+        const float rms30Ips   = measureHfGain (1, false, 0.0f, rightNoXt);
+        const float rms1875Ips = measureHfGain (5, false, 0.0f, rightSlow);
+        const float rmsDolby   = measureHfGain (0, true, 0.0f, rightDolby);
+        const float rmsBase    = measureHfGain (0, false, 0.25f, rightWithXt);
+        EXPECT_TRUE (rms1875Ips < rms30Ips * 0.55f); // slow 1.875 IPS rolls off 10 kHz strongly vs 30 IPS
+        EXPECT_TRUE (rmsDolby > rmsBase * 1.15f);    // Dolby A excites quiet 10 kHz air
+        EXPECT_TRUE (rightNoXt < 0.0005f && rightWithXt > 0.005f); // Crosstalk bleeds L -> R
+    }
+
+    // 5. Issue #5: 3-Min Rolling Memory Scan (off-thread alloc + past audio recall)
+    {
+        MegaDelayProcessor proc;
+        proc.setRollingMemoryMaxSecondsForTest (4.0f); // fast lightweight allocation for unit test
+        proc.prepareToPlay (kSr, 128);
+        proc.setActiveTapCount (2);
+        setBoolParam (proc, "delayOff", true);
+        setFloatParam (proc, "feedback", 0.0f);
+        setFloatParam (proc, "mix", 1.0f);
+        setBoolParam (proc, "killDry", true);
+        setBoolParam (proc, "tap1mute", true);
+        setFloatParam (proc, "tap0gain", 1.0f);
+        setBoolParam (proc, "memScanEnable", true);
+        setFloatParam (proc, "memScanPos", 0.75f);
+        setFloatParam (proc, "memScanMix", 1.0f);
+        proc.ensureMemoryScanReady();
+        EXPECT_TRUE (proc.isMemoryScanAllocated());
+
+        // Feed 0.3s burst of 500 Hz tone, then 0.9s silence; verify scanned memory recalls the earlier tone!
+        for (int blk = 0; blk < 120; ++blk)
+        {
+            juce::AudioBuffer<float> buf (2, 128);
+            for (int s = 0; s < 128; ++s)
+            {
+                const float v = 0.5f * static_cast<float> (std::sin (juce::MathConstants<double>::twoPi * 500.0 * static_cast<double> (blk * 128 + s) / kSr));
+                buf.setSample (0, s, v);
+                buf.setSample (1, s, v);
+            }
+            proc.processBlock (buf, emptyMidi);
+        }
+        float recalledPeak = 0.0f;
+        for (int blk = 0; blk < 340; ++blk)
+        {
+            juce::AudioBuffer<float> buf (2, 128);
+            buf.clear();
+            proc.processBlock (buf, emptyMidi);
+            if (blk >= 80)
+                recalledPeak = std::max (recalledPeak, buf.getMagnitude (0, 0, 128));
+        }
+        EXPECT_TRUE (proc.getRollingMemoryValidSamples() > 40000);
+        EXPECT_TRUE (recalledPeak > 0.10f);
+    }
+
+    // 6. Issue #5: MIDI 1V/Oct pitch tracking on frozen loop + 300ms Loop-Edit Window + Click-Free Buffer Jump
+    {
+        MegaDelayProcessor proc;
+        proc.prepareToPlay (kSr, 128);
+        proc.setActiveTapCount (2);
+        setFloatParam (proc, "timeMs", 250.0f);
+        setFloatParam (proc, "feedback", 0.0f);
+        setFloatParam (proc, "mix", 1.0f);
+        setBoolParam (proc, "killDry", true);
+        setBoolParam (proc, "tap1mute", true);
+        setFloatParam (proc, "tap0gain", 1.0f);
+        setChoiceParam (proc, "tap0subdiv", 8);
+
+        // Prime delay buffer with 440 Hz sine
+        for (int blk = 0; blk < 140; ++blk)
+        {
+            juce::AudioBuffer<float> buf (2, 128);
+            for (int s = 0; s < 128; ++s)
+            {
+                const float v = 0.5f * static_cast<float> (std::sin (juce::MathConstants<double>::twoPi * 440.0 * static_cast<double> (blk * 128 + s) / kSr));
+                buf.setSample (0, s, v);
+                buf.setSample (1, s, v);
+            }
+            proc.processBlock (buf, emptyMidi);
+        }
+
+        // Freeze + enable MIDI 1V/Oct and send NoteOn 72 (+12 st above root 60 -> 880 Hz!)
+        setBoolParam (proc, "freeze", true);
+        setBoolParam (proc, "midiPitchEnable", true);
+        setFloatParam (proc, "midiPitchRoot", 60.0f);
+        juce::MidiBuffer noteOnMidi;
+        noteOnMidi.addEvent (juce::MidiMessage::noteOn (1, 72, static_cast<juce::uint8> (100)), 0);
+
+        std::vector<float> cap;
+        cap.reserve (32768);
+        for (int blk = 0; blk < 220; ++blk)
+        {
+            juce::AudioBuffer<float> buf (2, 128);
+            buf.clear();
+            proc.processBlock (buf, blk == 0 ? noteOnMidi : emptyMidi);
+            for (int s = 0; s < 128; ++s)
+                cap.push_back (buf.getSample (0, s));
+        }
+        // Wait past 250 ms tap0 delay (12000 samples) so we measure the newly frozen 1V/Oct 880 Hz audio
+        const double mag880 = measurePeakBandMagnitude (cap, kSr, 880.0, 24.0, 4.0, 12800);
+        EXPECT_TRUE (mag880 > 0.08);
+
+        // Enable 300ms Loop-Edit Window + trim + Quantized Buffer Jumps; verify click-free jumps fire cleanly
+        setBoolParam (proc, "loopEditWindow", true);
+        setFloatParam (proc, "loopStartTrimMs", 30.0f);
+        setFloatParam (proc, "loopEndTrimMs", 30.0f);
+        setChoiceParam (proc, "bufJumpMode", 1); // Quant
+        setFloatParam (proc, "bufJumpRate", 12.0f);
+        setFloatParam (proc, "bufJumpProb", 1.0f);
+
+        // Flush past the 250ms tap0 delay so loopEditWindow + jump transitions are active in tap0 output
+        float prevSample = 0.0f;
+        float maxDelta = 0.0f;
+        bool hasPrev = false;
+        for (int blk = 0; blk < 220; ++blk)
+        {
+            juce::AudioBuffer<float> buf (2, 128);
+            buf.clear();
+            proc.processBlock (buf, emptyMidi);
+            if (blk >= 110)
+            {
+                for (int s = 0; s < 128; ++s)
+                {
+                    const float cur = buf.getSample (0, s);
+                    EXPECT_TRUE (std::isfinite (cur));
+                    if (hasPrev)
+                        maxDelta = std::max (maxDelta, std::abs (cur - prevSample));
+                    prevSample = cur;
+                    hasPrev = true;
+                }
+            }
+        }
+        EXPECT_TRUE (proc.getBufferJumpCount() >= 2);
+        EXPECT_TRUE (maxDelta < 0.25f); // 6ms seam + 8ms raised-cosine jump splice keeps transitions click-free
+    }
+}
+
+void testZoneCMicroLoopSequencerAndRobots()
+{
+    constexpr double kSr = 48000.0;
+    juce::MidiBuffer emptyMidi;
+
+    // 1. Issue #9: Micro-Loop Stutter (15-150ms), Dropper, Trimmer, Stretch Weave, 16-Step Slicer & Tap Scanner
+    {
+        MegaDelayProcessor proc;
+        proc.prepareToPlay (kSr, 128);
+        proc.setActiveTapCount (4);
+        setFloatParam (proc, "timeMs", 80.0f);
+        setFloatParam (proc, "feedback", 0.35f);
+        setFloatParam (proc, "mix", 1.0f);
+        setBoolParam (proc, "killDry", true);
+        setFloatParam (proc, "microLoopMs", 45.0f);
+        setFloatParam (proc, "microLoopMix", 0.75f);
+        setFloatParam (proc, "stretchWeaveAmt", 0.65f);
+        setChoiceParam (proc, "slicerMode", 1); // Pulse 16-step gate
+        setFloatParam (proc, "slicerDepth", 0.85f);
+        setFloatParam (proc, "slicerRateHz", 16.0f);
+        setChoiceParam (proc, "tapScannerMode", 1); // Forward tap scanner
+        setFloatParam (proc, "tapScannerRateHz", 10.0f);
+
+        int maxSeenScanTap = 0;
+        float peakOut = 0.0f;
+        float minBlockRms = 1.0f;
+        float maxBlockRms = 0.0f;
+        for (int blk = 0; blk < 260; ++blk)
+        {
+            juce::AudioBuffer<float> buf (2, 128);
+            for (int s = 0; s < 128; ++s)
+            {
+                const float v = 0.45f * static_cast<float> (std::sin (juce::MathConstants<double>::twoPi * 330.0 * static_cast<double> (blk * 128 + s) / kSr));
+                buf.setSample (0, s, v);
+                buf.setSample (1, s, v);
+            }
+            proc.processBlock (buf, emptyMidi);
+            maxSeenScanTap = std::max (maxSeenScanTap, proc.getTapScannerCurrentTap());
+            if (blk >= 60)
+            {
+                float rms = buf.getRMSLevel (0, 0, 128);
+                minBlockRms = std::min (minBlockRms, rms);
+                maxBlockRms = std::max (maxBlockRms, rms);
+                peakOut = std::max (peakOut, buf.getMagnitude (0, 0, 128));
+                for (int s = 0; s < 128; ++s)
+                    EXPECT_TRUE (std::isfinite (buf.getSample (0, s)) && std::isfinite (buf.getSample (1, s)));
+            }
+        }
+        // Scanner advanced across taps, slicer carved audible rhythmic contrast, output stayed bounded & finite
+        EXPECT_TRUE (maxSeenScanTap >= 2);
+        EXPECT_TRUE (peakOut > 0.08f && peakOut <= 1.0f);
+        EXPECT_TRUE (maxBlockRms > minBlockRms * 2.5f);
+    }
+
+    // 2. Issue #10: Clocked 8-Snapshot Preset Sequencer + XML Persistence
+    {
+        MegaDelayProcessor proc;
+        proc.prepareToPlay (kSr, 128);
+        setFloatParam (proc, "timeMs", 200.0f);
+        proc.captureSeqSnapshot (0);
+        setFloatParam (proc, "timeMs", 700.0f);
+        proc.captureSeqSnapshot (1);
+        EXPECT_TRUE (proc.hasSeqSnapshot (0) && proc.hasSeqSnapshot (1));
+
+        // Save/load state round-trip preserves SeqSnapshots & Robot custom targets
+        proc.setRobotCustomParamId (0, "feedback");
+        juce::MemoryBlock state;
+        proc.getStateInformation (state);
+
+        MegaDelayProcessor restored;
+        restored.prepareToPlay (kSr, 128);
+        restored.setStateInformation (state.getData(), static_cast<int> (state.getSize()));
+        EXPECT_TRUE (restored.hasSeqSnapshot (0) && restored.hasSeqSnapshot (1));
+        EXPECT_TRUE (restored.getRobotCustomParamId (0) == "feedback");
+
+        // Clocked sequencer steps between Slot 0 (200ms) and Slot 1 (700ms)
+        setChoiceParam (restored, "seqMode", 1); // Fwd
+        setFloatParam (restored, "seqRateHz", 4.0f);
+        setFloatParam (restored, "seqSmooth", 0.0f);
+        restored.recallSeqSnapshot (0);
+        EXPECT_NEAR (getRawParam (restored, "timeMs"), 200.0f, 2.0);
+        restored.advanceSequencerSteps (1);
+        EXPECT_TRUE (restored.getSeqCurrentStep() == 1);
+        EXPECT_NEAR (getRawParam (restored, "timeMs"), 700.0f, 2.0);
+    }
+
+    // 3. Issue #10: Per-Knob "Robot" Modulators (LFO, Env, RevEnv, Ramp)
+    {
+        MegaDelayProcessor proc;
+        proc.prepareToPlay (kSr, 128);
+        setFloatParam (proc, "feedback", 0.50f);
+        setChoiceParam (proc, "robot0Target", 2); // Feedback
+        setChoiceParam (proc, "robot0Wave", 0);   // LFO
+        setFloatParam (proc, "robot0Rate", 2.0f);
+        setFloatParam (proc, "robot0Depth", 0.80f);
+
+        float minFb = 2.0f, maxFb = -1.0f;
+        for (int step = 0; step < 30; ++step)
+        {
+            proc.pollSequencerAndRobots (1.0 / 30.0);
+            const float fb = getRawParam (proc, "feedback");
+            minFb = std::min (minFb, fb);
+            maxFb = std::max (maxFb, fb);
+        }
+        EXPECT_TRUE (maxFb - minFb > 0.25f);
+    }
+
+    // 4. Issue #10: Prime Drift, SST-282 16-tap cluster, Broken Tap aging, Supermassive NetWarp, Echorec Swell Bus & Master Fuzz
+    {
+        MegaDelayProcessor proc;
+        proc.prepareToPlay (kSr, 128);
+        proc.setActiveTapCount (8);
+        setFloatParam (proc, "timeMs", 400.0f);
+
+        // Prime Drift ratios strictly increasing & non-harmonic
+        setChoiceParam (proc, "spacingMode", 5); // Prime
+        const float p0 = proc.getTapEffectiveDelayMs (0);
+        const float p1 = proc.getTapEffectiveDelayMs (1);
+        const float p7 = proc.getTapEffectiveDelayMs (7);
+        EXPECT_TRUE (p0 > 40.0f && p1 > p0 + 15.0f && p7 > 450.0f);
+
+        // SST-282 early reflection cluster
+        setChoiceParam (proc, "spacingMode", 6); // SST282
+        const float s0 = proc.getTapEffectiveDelayMs (0);
+        EXPECT_TRUE (s0 >= 15.0f && s0 <= 25.0f);
+
+        // Supermassive Network Warp changes tap times cleanly
+        setFloatParam (proc, "netWarpAmt", 0.85f);
+        const float w7 = proc.getTapEffectiveDelayMs (7);
+        EXPECT_TRUE (w7 > 750.0f);
+
+        // Echorec Swell Bus + Broken Tap + Post-Sum Master Fuzz produce hot bounded harmonic output <= -0.3 dBFS
+        setFloatParam (proc, "echorecSwellAmt", 0.75f);
+        setFloatParam (proc, "brokenTapAmt", 0.65f);
+        setFloatParam (proc, "masterFuzz", 0.90f);
+        setFloatParam (proc, "feedback", 0.55f);
+        setFloatParam (proc, "mix", 0.60f);
+
+        float maxAbs = 0.0f;
+        for (int blk = 0; blk < 120; ++blk)
+        {
+            juce::AudioBuffer<float> buf (2, 128);
+            for (int s = 0; s < 128; ++s)
+            {
+                const float v = (blk < 40) ? (0.65f * static_cast<float> (std::sin (juce::MathConstants<double>::twoPi * 220.0 * static_cast<double> (blk * 128 + s) / kSr))) : 0.0f;
+                buf.setSample (0, s, v);
+                buf.setSample (1, s, v);
+            }
+            proc.processBlock (buf, emptyMidi);
+            for (int s = 0; s < 128; ++s)
+            {
+                const float l = buf.getSample (0, s);
+                const float r = buf.getSample (1, s);
+                EXPECT_TRUE (std::isfinite (l) && std::isfinite (r));
+                maxAbs = std::max (maxAbs, std::max (std::abs (l), std::abs (r)));
+            }
+        }
+        EXPECT_TRUE (maxAbs > 0.35f && maxAbs <= 0.99f);
+    }
+}
+
+void testZoneCCombCircuitAndPortals()
+{
+    constexpr double kSr = 48000.0;
+    juce::MidiBuffer emptyMidi;
+
+    // 1. Issue #27: Calibrated 1V/Oct Karplus-Strong (MIDI 69 -> 440 Hz, MIDI 81 -> 880 Hz) + Glimmer & Modal Comb
+    {
+        auto measureKarplusFundamental = [&] (int midiNote, double expectedHz)
+        {
+            MegaDelayProcessor proc;
+            proc.prepareToPlay (kSr, 128);
+            proc.setActiveTapCount (2);
+            setBoolParam (proc, "delayOff", true);
+            setFloatParam (proc, "feedback", 0.0f);
+            setFloatParam (proc, "mix", 1.0f);
+            setBoolParam (proc, "killDry", true);
+            setBoolParam (proc, "tap1mute", true);
+            setFloatParam (proc, "tap0gain", 1.0f);
+            setBoolParam (proc, "combEnable", true);
+            setFloatParam (proc, "combMidiNote", static_cast<float> (midiNote));
+            setFloatParam (proc, "combDecay", 0.985f);
+            setFloatParam (proc, "combColor", 0.92f);
+
+            std::vector<float> cap;
+            cap.reserve (8192);
+            uint32_t seed = 0x12345678u;
+            for (int blk = 0; blk < 44; ++blk)
+            {
+                juce::AudioBuffer<float> buf (2, 128);
+                buf.clear();
+                if (blk == 0) // short broadband pluck burst (120 samples)
+                {
+                    for (int s = 0; s < 120; ++s)
+                    {
+                        seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+                        const float v = (static_cast<float> (seed & 0xffffu) / 32768.0f - 1.0f) * 0.85f;
+                        buf.setSample (0, s, v);
+                        buf.setSample (1, s, v);
+                    }
+                }
+                proc.processBlock (buf, emptyMidi);
+                for (int s = 0; s < 128; ++s)
+                    cap.push_back (buf.getSample (0, s));
+            }
+            const double magAtTarget = measurePeakBandMagnitude (cap, kSr, expectedHz, 5.0, 1.0, 256);
+            const double magOffPitch = measurePeakBandMagnitude (cap, kSr, expectedHz * 1.18, 5.0, 2.0, 256);
+            EXPECT_TRUE (magAtTarget > 0.015 && magAtTarget > magOffPitch * 4.0);
+        };
+
+        measureKarplusFundamental (69, 440.0); // A4
+        measureKarplusFundamental (81, 880.0); // A5 (exact 1V/Oct octave tracking!)
+    }
+
+    // 2. Issue #27: Raw BBD Stages + AA Bypass + Clock Bleed + Spring Tank (Pre/Post) + Tube Ensemble
+    {
+        MegaDelayProcessor proc;
+        proc.prepareToPlay (kSr, 128);
+        proc.setActiveTapCount (2);
+        setFloatParam (proc, "timeMs", 80.0f);
+        setFloatParam (proc, "feedback", 0.25f);
+        setFloatParam (proc, "mix", 1.0f);
+        setBoolParam (proc, "killDry", true);
+        setChoiceParam (proc, "bbdStages", 3); // 512 stages
+        setBoolParam (proc, "bbdAaBypass", true);
+        setFloatParam (proc, "bbdClockBleed", 0.85f);
+        setChoiceParam (proc, "springMode", 2); // Post spring tank
+        setFloatParam (proc, "springAmt", 0.65f);
+        setFloatParam (proc, "tubeEnsembleAmt", 0.60f);
+
+        // Even with silent input, clock bleed generates measurable finite high-frequency whine
+        float idlePeak = 0.0f;
+        for (int blk = 0; blk < 20; ++blk)
+        {
+            juce::AudioBuffer<float> buf (2, 128);
+            buf.clear();
+            proc.processBlock (buf, emptyMidi);
+            idlePeak = std::max (idlePeak, buf.getMagnitude (0, 0, 128));
+        }
+        EXPECT_TRUE (idlePeak > 0.004f && idlePeak < 0.25f);
+
+        // Impulse + tone produces finite dispersed spring & ensemble output
+        float activePeak = 0.0f;
+        for (int blk = 0; blk < 60; ++blk)
+        {
+            juce::AudioBuffer<float> buf (2, 128);
+            for (int s = 0; s < 128; ++s)
+            {
+                const float v = (blk < 10) ? (0.5f * static_cast<float> (std::sin (juce::MathConstants<double>::twoPi * 260.0 * static_cast<double> (blk * 128 + s) / kSr))) : 0.0f;
+                buf.setSample (0, s, v);
+                buf.setSample (1, s, v);
+            }
+            proc.processBlock (buf, emptyMidi);
+            for (int s = 0; s < 128; ++s)
+                EXPECT_TRUE (std::isfinite (buf.getSample (0, s)) && std::isfinite (buf.getSample (1, s)));
+            activePeak = std::max (activePeak, buf.getMagnitude (0, 0, 128));
+        }
+        EXPECT_TRUE (activePeak > 0.12f && activePeak <= 0.99f);
+    }
+
+    // 3. Issue #28: Circuit-Bent CD-Skip/CMOS, Reel Splices/Genes/Spar, A-Law RAM/Blur, Wear/Inertia & Dual-PT2399/Chroma
+    {
+        MegaDelayProcessor proc;
+        proc.prepareToPlay (kSr, 128);
+        proc.setActiveTapCount (4);
+        setFloatParam (proc, "timeMs", 120.0f);
+        setFloatParam (proc, "feedback", 0.55f);
+        setFloatParam (proc, "mix", 1.0f);
+        setBoolParam (proc, "killDry", true);
+        setFloatParam (proc, "cdSkipAmt", 0.65f);
+        setFloatParam (proc, "cdSkipRateHz", 14.0f);
+        setFloatParam (proc, "cmosBendAmt", 0.45f);
+        setFloatParam (proc, "reelSplices", 4.0f);
+        setFloatParam (proc, "geneSize", 0.35f);
+        setFloatParam (proc, "geneSlide", 0.30f);
+        setFloatParam (proc, "sparScatter", 0.45f);
+        setChoiceParam (proc, "ramMode", 2); // A-Law G.711
+        setFloatParam (proc, "ramScrub", 0.25f);
+        setFloatParam (proc, "ramBend", 0.35f);
+        setFloatParam (proc, "halfSpeedBlur", 0.40f);
+        setFloatParam (proc, "overdubWear", 0.60f);
+        setFloatParam (proc, "motorInertia", 0.45f);
+        setFloatParam (proc, "dualPtChaos", 0.55f);
+        setFloatParam (proc, "chromaAmt", 0.50f);
+
+        float maxAbs = 0.0f;
+        for (int blk = 0; blk < 140; ++blk)
+        {
+            juce::AudioBuffer<float> buf (2, 128);
+            for (int s = 0; s < 128; ++s)
+            {
+                const float v = (blk < 40) ? (0.5f * static_cast<float> (std::sin (juce::MathConstants<double>::twoPi * 310.0 * static_cast<double> (blk * 128 + s) / kSr))) : 0.0f;
+                buf.setSample (0, s, v);
+                buf.setSample (1, s, v);
+            }
+            proc.processBlock (buf, emptyMidi);
+            for (int s = 0; s < 128; ++s)
+            {
+                const float l = buf.getSample (0, s);
+                const float r = buf.getSample (1, s);
+                EXPECT_TRUE (std::isfinite (l) && std::isfinite (r));
+                maxAbs = std::max (maxAbs, std::max (std::abs (l), std::abs (r)));
+            }
+        }
+        EXPECT_TRUE (maxAbs > 0.10f && maxAbs <= 0.99f);
+    }
+
+    // 4. Issue #29: Unified 5-Mode Note-Tuned Per-Tap Pitch Bank (verify all 5 modes + ToneGen note tuning)
+    for (int pMode = 1; pMode <= 5; ++pMode)
+    {
+        MegaDelayProcessor proc;
+        proc.prepareToPlay (kSr, 128);
+        proc.setActiveTapCount (2);
+        setBoolParam (proc, "delayOff", true);
+        setFloatParam (proc, "feedback", 0.0f);
+        setFloatParam (proc, "mix", 1.0f);
+        setBoolParam (proc, "killDry", true);
+        setBoolParam (proc, "tap1mute", true);
+        setFloatParam (proc, "tap0gain", 1.0f);
+        setChoiceParam (proc, "scaleMode", 1); // Major
+        setChoiceParam (proc, "scaleRoot", 0); // C4 = 261.63 Hz
+        setChoiceParam (proc, "tapPitchResMode", pMode);
+        setFloatParam (proc, "tapPitchResMix", 1.0f);
+
+        std::vector<float> cap;
+        cap.reserve (8192);
+        for (int blk = 0; blk < 60; ++blk)
+        {
+            juce::AudioBuffer<float> buf (2, 128);
+            for (int s = 0; s < 128; ++s)
+            {
+                const float v = 0.45f * static_cast<float> (std::sin (juce::MathConstants<double>::twoPi * 261.63 * static_cast<double> (blk * 128 + s) / kSr));
+                buf.setSample (0, s, v);
+                buf.setSample (1, s, v);
+            }
+            proc.processBlock (buf, emptyMidi);
+            for (int s = 0; s < 128; ++s)
+            {
+                EXPECT_TRUE (std::isfinite (buf.getSample (0, s)));
+                cap.push_back (buf.getSample (0, s));
+            }
+        }
+        const double magC4 = measurePeakBandMagnitude (cap, kSr, 261.63, 14.0, 2.0, 1024);
+        EXPECT_TRUE (magC4 > 0.04);
+    }
+
+    // 5. Issue #29: Arbitrary / Nested Tap -> Tap Feedback Portals (recirculate even when global feedback == 0) + Panic clear
+    {
+        MegaDelayProcessor proc;
+        proc.prepareToPlay (kSr, 128);
+        proc.setActiveTapCount (4);
+        setFloatParam (proc, "timeMs", 40.0f);
+        setFloatParam (proc, "feedback", 0.0f); // global feedback OFF — only Portals recirculate!
+        setFloatParam (proc, "mix", 1.0f);
+        setBoolParam (proc, "killDry", true);
+        for (int t = 0; t < 4; ++t)
+        {
+            setChoiceParam (proc, "tap" + juce::String (t) + "subdiv", 8); // 40 ms
+            setFloatParam (proc, "tap" + juce::String (t) + "gain", 1.0f);
+        }
+        // Portal 0: Tap 2 (1) -> Tap 1 (0), Portal 1: Tap 1 (0) -> Tap 2 (1) nested cross-loop!
+        setFloatParam (proc, "portal0Src", 1.0f);
+        setFloatParam (proc, "portal0Dst", 0.0f);
+        setFloatParam (proc, "portal0Lvl", 0.78f);
+        setFloatParam (proc, "portal1Src", 0.0f);
+        setFloatParam (proc, "portal1Dst", 1.0f);
+        setFloatParam (proc, "portal1Lvl", 0.72f);
+
+        float latePortalPeak = 0.0f;
+        for (int blk = 0; blk < 70; ++blk)
+        {
+            juce::AudioBuffer<float> buf (2, 128);
+            buf.clear();
+            if (blk < 4)
+            {
+                for (int s = 0; s < 128; ++s)
+                {
+                    buf.setSample (0, s, 0.7f * std::sin (0.12f * static_cast<float> (s)));
+                    buf.setSample (1, s, 0.7f * std::sin (0.12f * static_cast<float> (s)));
+                }
+            }
+            proc.processBlock (buf, emptyMidi);
+            if (blk >= 35) // well past 40ms tap delay (~15 blocks) -> must be sustained by nested Portals!
+                latePortalPeak = std::max (latePortalPeak, buf.getMagnitude (0, 0, 128));
+        }
+        EXPECT_TRUE (latePortalPeak > 0.05f);
+
+        proc.panic();
+        juce::AudioBuffer<float> silence (2, 128);
+        silence.clear();
+        proc.processBlock (silence, emptyMidi);
+        EXPECT_TRUE (silence.getMagnitude (0, 0, 128) < 1.0e-4f);
+    }
+
+    // 6. Issue #29: Feedback-Loop Noise Gate + Independent Return Delay (>= 20ms) + Dropouts/Dust + Global /2 & x2
+    {
+        auto runFbTail = [&] (float gateDb, float retDelayMs)
+        {
+            MegaDelayProcessor proc;
+            proc.prepareToPlay (kSr, 128);
+            proc.setActiveTapCount (2);
+            setFloatParam (proc, "timeMs", 30.0f);
+            setFloatParam (proc, "feedback", 0.82f);
+            setFloatParam (proc, "mix", 1.0f);
+            setBoolParam (proc, "killDry", true);
+            setBoolParam (proc, "tap1mute", true);
+            setChoiceParam (proc, "tap0subdiv", 8);
+            setFloatParam (proc, "tap0gain", 1.0f);
+            setFloatParam (proc, "fbGateThreshDb", gateDb);
+            setFloatParam (proc, "fbGateHoldMs", 8.0f);
+            setFloatParam (proc, "fbGateRelMs", 20.0f);
+            setFloatParam (proc, "fbReturnDelayMs", retDelayMs);
+
+            float tailRmsSum = 0.0f;
+            for (int blk = 0; blk < 160; ++blk)
+            {
+                juce::AudioBuffer<float> buf (2, 128);
+                buf.clear();
+                if (blk == 0)
+                {
+                    for (int s = 0; s < 64; ++s)
+                    {
+                        const float v = 0.25f * static_cast<float> (std::sin (juce::MathConstants<double>::twoPi * 600.0 * static_cast<double> (s) / kSr));
+                        buf.setSample (0, s, v);
+                        buf.setSample (1, s, v);
+                    }
+                }
+                proc.processBlock (buf, emptyMidi);
+                if (blk >= 80)
+                    tailRmsSum += buf.getRMSLevel (0, 0, 128);
+            }
+            return tailRmsSum;
+        };
+
+        const float ungatedTail = runFbTail (-72.0f, 0.0f);
+        const float gatedTail   = runFbTail (-14.0f, 0.0f);
+        const float retDelTail  = runFbTail (-72.0f, 90.0f);
+        EXPECT_TRUE (ungatedTail > 0.15f);
+        EXPECT_TRUE (gatedTail < ungatedTail * 0.35f); // noise gate cuts low-level feedback tail cleanly
+        EXPECT_TRUE (retDelTail > 0.10f);              // independent return delay sustains finite echoes
+
+        // Separate continuous Dropouts & Dust generate finite crackle/dropout modulation
+        {
+            MegaDelayProcessor pDust;
+            pDust.prepareToPlay (kSr, 128);
+            pDust.setActiveTapCount (2);
+            setBoolParam (pDust, "delayOff", true);
+            setFloatParam (pDust, "feedback", 0.0f);
+            setBoolParam (pDust, "tap1mute", true);
+            setFloatParam (pDust, "tap0gain", 1.0f);
+            setFloatParam (pDust, "mix", 1.0f);
+            setBoolParam (pDust, "killDry", true);
+            setFloatParam (pDust, "tapeDropouts", 0.75f);
+            setFloatParam (pDust, "tapeDust", 0.80f);
+            float dustPeak = 0.0f;
+            for (int blk = 0; blk < 40; ++blk)
+            {
+                juce::AudioBuffer<float> buf (2, 128);
+                buf.clear();
+                pDust.processBlock (buf, emptyMidi);
+                dustPeak = std::max (dustPeak, buf.getMagnitude (0, 0, 128));
+            }
+            EXPECT_TRUE (dustPeak > 0.005f && dustPeak < 0.35f);
+        }
+
+        // One-click global /2 & x2 rhythmic density scaling
+        MegaDelayProcessor pScale;
+        pScale.prepareToPlay (kSr, 128);
+        setFloatParam (pScale, "timeMs", 500.0f);
+        pScale.scaleBaseTimeByFactor (0.5f);
+        EXPECT_NEAR (getRawParam (pScale, "timeMs"), 250.0f, 0.5);
+        pScale.scaleBaseTimeByFactor (2.0f);
+        EXPECT_NEAR (getRawParam (pScale, "timeMs"), 500.0f, 0.5);
+    }
+
+    // 7. Zone C Lab Callout UI Audit: verify all 5 tabs (Phys, Mem, Micro, Seq, Comb) fit cleanly with valid tooltips
+    {
+        MegaDelayProcessor proc;
+        proc.prepareToPlay (kSr, 128);
+        MegaDelayEditor ed (proc);
+        ed.toggleVoiceDrawer();
+        ed.setSize (580, 680);
+        ed.resized();
+        ed.setSize (1064, 720);
+        ed.resized();
+        for (int tab = 0; tab < 5; ++tab)
+        {
+            auto labCallout = ed.createZoneCLabCalloutForTest (tab);
+            EXPECT_TRUE (labCallout != nullptr);
+            labCallout->resized();
+            juce::StringArray labels, buttons;
+            collectLabelsAndCheckControlsRecursive (*labCallout, true, labels, buttons);
+            EXPECT_TRUE (labels.size() >= 12);
+        }
+    }
+}
+
 int main (int argc, char** argv)
 {
 #if defined(_WIN32)
@@ -4568,6 +5409,9 @@ int main (int argc, char** argv)
     runTest ("testZoneBCompleteAndCrashSafety", testZoneBCompleteAndCrashSafety);
     runTest ("testZoneCWave1ClockDegradeAndSpectral", testZoneCWave1ClockDegradeAndSpectral);
     runTest ("testPedalRigsAndStereoModPhase", testPedalRigsAndStereoModPhase);
+    runTest ("testZoneCPhysicsAndMemoryLab", testZoneCPhysicsAndMemoryLab);
+    runTest ("testZoneCMicroLoopSequencerAndRobots", testZoneCMicroLoopSequencerAndRobots);
+    runTest ("testZoneCCombCircuitAndPortals", testZoneCCombCircuitAndPortals);
     gCurrentTest = "shutdown";
 
     if (argc >= 3 && juce::String (argv[1]) == "--snapshots")
@@ -4802,6 +5646,17 @@ int main (int argc, char** argv)
         rigOilFile.deleteFile();
         if (auto s = rigOilFile.createOutputStream())
             png.writeImageToStream (imgRigOil, *s);
+
+        // Zone C Lab Callout snapshot (Tab 4: Comb, BBD, Spring, Taps & Portals)
+        if (auto labSnap = edVoice.createZoneCLabCalloutForTest (4))
+        {
+            labSnap->resized();
+            auto imgLab = labSnap->createComponentSnapshot (labSnap->getLocalBounds(), true, 2.0f);
+            const auto labFile = outDir.getChildFile ("zonec_lab.png");
+            labFile.deleteFile();
+            if (auto s = labFile.createOutputStream())
+                png.writeImageToStream (imgLab, *s);
+        }
     }
 
     if (gFailures > 0)

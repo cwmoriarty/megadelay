@@ -1,6 +1,6 @@
 # MegaDelay MD-1 — User Guide
 
-Quick reference for controls, routing, and shortcuts in **MegaDelay MD-1** (`VST3`, `AU`, `Standalone`) — covering `v1.6.1` (all Zone A & B features, Zone C `#6`/`#7`/`#8` modulation/distress/spectral FX, Pedal Rigs, and the rebuilt Copicat tape-loop view).
+Quick reference for controls, routing, and shortcuts in **MegaDelay MD-1** (`VST3`, `AU`, `Standalone`) — covering all Zone A, B, and C engines, 70 categorized Pedal Rigs, the Stompbox faceplate, and the Copicat tape-loop deck.
 
 ## Top Bar
 - **Mega Delay MD-1 Badge**: Click to switch between the tap editor and the live **Signal Schematic** / **Circular Tape-Loop** routing view.
@@ -11,7 +11,7 @@ Quick reference for controls, routing, and shortcuts in **MegaDelay MD-1** (`VST
 - **`-` / `Taps` / `+`**: Set active playheads from `2` to `16`.
 - **Voice**: Opens the global voicing and performance drawer. Its indicator stays lit whenever any `Voice` or callout setting is active.
 - **Row / Column Button** (next to `Voice`): Switches between horizontal rack strips and vertical console columns. In the routing view, it toggles between **Schematic** and **Tape Loop**.
-- **Preset**: Load the 5 voiced **Pedal Rigs**, toggle the compact **Rig View (Stompbox)** faceplate, toggle **Lock Time / Mix / Taps**, load the 10 factory presets, or save, load, import, export, and delete `.mdpreset` files on disk (including custom `<RigProfile>` macro blocks).
+- **Preset**: Load any of the 70 built-in categorized **Pedal Rigs**, toggle the compact **Rig View (Stompbox)** faceplate, toggle **Lock Time / Mix / Taps**, load the 10 factory presets, or save, load, import, export, and delete `.mdpreset` files on disk (including custom `<RigProfile>` macro blocks).
 - **Plugins**: Scan `VST3` / `AudioUnit` folders and toggle which plugins appear in tap `Load` menus.
 - **LIM & Panic**: `LIM` lights when the `-0.3 dBFS` brickwall limiter catches hot feedback. `Panic` clears all delay buffers immediately.
 
@@ -23,12 +23,13 @@ Quick reference for controls, routing, and shortcuts in **MegaDelay MD-1** (`VST
   - **Drag any card** up or down to adjust its level, or single-click the card to rename the tap.
 
 ## Pedal Rigs & Stompbox Faceplate (`Preset -> Pedal Rigs`)
-Five built-in circuit profiles configure MegaDelay MD-1 like classic dual-channel, oil-can, and multi-tap delay pedals while keeping any hosted VST3/AU plugins on your taps intact:
+Seventy built-in circuit profiles (grouped under `Analog & BBD`, `Tape & Drum`, `Digital & Studio Rack`, `Ambient, Pitch & Multi-Tap`, `Modulation & Chaos`, and `Experimental & Lab`) voice MegaDelay MD-1 after every platform in `README.md` plus key Eurorack delay rigs while keeping any hosted VST3/AU plugins on your taps intact. Featured dual-channel and oil-can starter rigs include:
 1. **Dual MN3005 BBD** *(Walrus Meraki-inspired)* — Dual stereo analog BBD (`DMM` preamp, `BBD` DAC, compander, 120° stereo `Morph` mod). Macros: `Swirl`, `Phase`, `Tone`, `Drive`.
 2. **Cross-BBD Chaos** *(Flower Dahlia-inspired)* — Cross-routed dual stereo BBD (`CrissX`, 180° `CrossLFO`, cross-feedback, self-FM). Macros: `Cross`, `Mod`, `Chaos`, `Tone`.
 3. **Dual Series Halo** *(Keeley Halo-inspired)* — Dual series `2xN` Memory Man cascade (`Past` era, `SLURM`, `DENS` diffusion, stereo spread). Macros: `Halo`, `Mod`, `Tone`, `Drive`.
 4. **Dark Oil Can** *(OBNE Black Fountain-inspired)* — Dark `OilCan` DAC and flywheel vibrato/tremolo with wah sweep filter and tube drive. Macros: `Fluid`, `Wah`, `Grit`, `Tone`.
 5. **Multi-Tap Hazarai** *(EHX Hazarai-inspired)* — 6-tap golden-ratio `18-Bit` `Dim-W` delay with detune and progressive reverse. Macros: `Decay`, `Mod`, `Reverse`, `Filter`.
+6. **65 Additional Platform & Eurorack Rigs** — Covers every `README.md` hardware/software platform (Binson Echorec, Watkins Copicat, Roland Dimension D, Space Echo, Cooper Time Cube, Abbey Road ADT, Eltro, Publison, Satin, BD-80S, Habit/MOOD, Loupé, SL-20, Stretch Weaver, Microcosm, Count to 5, Thyme+, Echo Dream 2, Cosmos, SST-282, Supermassive, Taps & Portals) plus Eurorack Karplus Comb, Raw 512-Stage BBD, Spring Tank, Data Bender, and Morphagene rigs.
 
 - **Lock Time / Mix / Taps**: Turn on from the `Preset` menu or the faceplate `Lock` switch to keep your delay time, sync mode, mix, `Kill Dry`, and tap count while swapping rigs or presets.
 - **Automatable Rig Macros (`rigMacro0`–`rigMacro3`)**: Each rig maps 4 host-automatable macro parameters to multi-parameter curves (including active-tap wildcards). Automation runs headless even with the editor closed.
@@ -63,7 +64,7 @@ Five built-in circuit profiles configure MegaDelay MD-1 like classic dual-channe
 - **Always-Visible Controls**: Rotary `LPF`, `HPF`, `RES` (resonance), and `PAN` dials, plus per-tap `DB` level fader.
 
 ## `Voice` Drawer
-- **`GRID` & `Shape`**: Choose `Subdiv`, `Golden`, `Bounce`, `Euclid`, or `QuadSw` (4-head swell) tap spacing. Click **`Shape`** for:
+- **`GRID` & `Shape`**: Choose `Subdiv`, `Golden`, `Bounce`, `Euclid`, `QuadSw`, `Prime` (asynchronous coprime drift), or `SST282` (16-tap early-reflection cluster) tap spacing. Click **`Shape`** for:
   - `SWING`, `FEEL` (rush/drag), `SPREAD`, `SKEW` (non-linear curve), and `RAND` jitter.
   - **Accent Curves** (`Flat`, `Downbt`, `Backbt`, `RampUp`, `RampDn`, `Pulse3`, `Syncop`) and depth (`AMT`).
   - **P/S Patterns & Mod**: One-click cascade presets (`Par`, `Ser`, `2xN`, `4x4`, `Pyr`, `Rnd`), `LFO` / `Env` parallel-serial modulation (`MOD HZ`, `MOD %`), and **`LOOP`** topology (`Repeats` compounds hosted FX inside feedback; `Direct` feeds back the clean pre-VST signal).
@@ -77,7 +78,7 @@ Five built-in circuit profiles configure MegaDelay MD-1 like classic dual-channe
   - `Freeze` locks the buffer; **`Loop`** sets freeze behavior (`Lock`, `Overdub`, `Replace`, or note-triggered `S&H` with `THRESH`), `1/2 Spd`, `Reverse`, and **`Post-FX`** placement (pre- vs. post-tap routing).
   - `Dly Off` sets zero base delay so MegaDelay runs as a multi-slot parallel/serial FX rack.
 - **`HOLD` (`Rubber`, `Brake`, `Warp`)**: Momentary performance switches — hold for octave-up time glide (`Rubber`), tape motor stop (`Brake`), or runaway feedback swell (`Warp`).
-- **`MACRO` & `Map`**: One-slider control over mapped hosted plugin parameters across all taps (`Map` edits all taps in one table; automation runs even when the editor window is closed).
+- **`MACRO`, `Map` & `Lab`**: One-slider control over mapped hosted plugin parameters across all taps (`Map` edits all taps in one table; automation runs even when the editor window is closed). **`Lab`** opens the 5-tab Zone C Labs panel (`Phys`, `Mem`, `Micro`, `Seq`, `Comb`).
 - **`XOVR` & `XHZ`**: `24 dB/oct` Linkwitz-Riley frequency split (`Split` sends the first half of active taps low and the second half high; `Odd/Ev` alternates taps 1, 3, 5… low and 2, 4, 6… high).
 - **`STEREO` & `WIDTH`**: Global stereo matrix (`Normal`, `PingPong`, `CrissX`, `Mid/Side`, `Haas`, `Dim-W`) and bipolar stereo width (`-100%` inverted cross-pan to `200%` wide).
 - **`ERA` & `DENS`**: Converter voicing (`Present`, `Past`, `Future`) and cross-coupled EchoVerb diffusion (`DENS 0–100%`).
@@ -89,7 +90,7 @@ Each button lights its LED whenever any control inside is active.
 - **`Time` (Tempo, Slew & Tapography)**:
   - **`Sync`**, **`Tap`**, and **`Global` / `Tap`** mode (DAW BPM sync or manual tap tempo for the global clock or selected tap).
   - **`Strum`**: Arms audio-strummed onset capture to map played rhythm hits onto active taps.
-  - **`SLEW MD`**: Switch between `Tape` (repitched varispeed glide) and `Fade` (click-free dual-readhead crossfade) when delay time moves.
+  - **`SLEW MD` & `SCALE`**: Switch between `Tape` (repitched varispeed glide) and `Fade` (click-free dual-readhead crossfade), or click **`/2`** / **`2x`** to halve or double global rhythmic density.
   - **`WARP MS` (`5–1000 ms`)**, **`RUBR MS` (`20–800 ms`)**, and **`MASH` (`0–100%`)** continuous expression macro.
   - **Tapographic Velocity Pad & `B1`–`B4`**: Click higher on the pad for louder/brighter hits and lower for softer hits. Click `B1`–`B4` to recall saved banks (`Shift-click` to overwrite). Banks save with DAW state and `.mdpreset` files.
 - **`Tone` (EQ, Sweep & Stereo Matrix)**:
@@ -117,3 +118,9 @@ Each button lights its LED whenever any control inside is active.
   - **`GHOST` & `DETUNE`**: Opposite-sign L/R linear Hz detune paired with EchoVerb diffusion.
   - **`EFFECT`**: `Off`, `Barber` (endless upward/downward barberpole phaser), `DynFlng` (envelope-triggered flanger), `TZFlng` (through-zero flanger), and `VrtBBD` (cross-coupled vertical matrix BBD resonance), controlled by signed **`RATE` (`-5..+5 Hz`)**, **`DEPTH`**, and bipolar **`FB` (`-90%..+90%`)**.
   - **`MAGIC`**: Micro-pitch oscillating shimmer halo.
+- **`Lab` (Zone C Labs — 5 Hardware Tabs)**:
+  - **`Phys`**: Playhead pitch mode (`Grain`, `Eltro` 4-head rotary drum, `Xing` zero-crossing autocorrelation splicer), `Cooper` acoustic waveguide (`14/16/30ms`, `Dual`), Abbey Road negative-delay `ADT` (with 25 ms lookahead PDC) & EMI RS127 `STEED` EQ, and `Satin` tape physics (`30..1.875 IPS`, azimuth, crosstalk, Dolby A exciter).
+  - **`Mem`**: 3-minute rolling memory scanner (`Mem Scan`, `Pos`, `Wander`, `Mix`), 300ms live loop-edit splice audition with `1 ms` start/end trim, `1V/Oct` MIDI pitch tracking, and click-free `Quant`/`Rand`/`RevJmp` buffer jumps.
+  - **`Micro`**: `15–150 ms` granular micro-loop stutter, `Dropper`, `Trimmer`, cross-tap `Stretch Weave`, 16-step `Slicer`, sequential `Tap Scanner`, clocked `CD Skip`, `CMOS` bend, reel `Splices`/`Gene`/`Slide`/`Spar`, `8-Bit`/`A-Law` RAM scrub/bend, `2x` half-speed `Blur`, progressive `Overdub Wear`, `Motor Inertia`, `Dual-PT2399` chaos, and `Chroma` wavefolder.
+  - **`Seq`**: Clocked 8-snapshot preset sequencer (`S1`–`S8` click recall / `Shift-click` capture, `Fill 8`, `Fwd`/`Pend`/`Rand`, glide), 2 assignable per-knob `Robot` modulators (`LFO`/`Env`/`RevEnv`/`Ramp`), `Net Warp`, `Echorec Swell Bus`, `Broken Tap` aging, and post-sum `Master Fuzz`.
+  - **`Comb`**: Calibrated `1V/Oct` Karplus-Strong & 16-tap modal comb (`Note`, `Decay`, `Color`, `Glimmer`, `Modal`), selectable raw BBD stage counts (`128`–`4096`) with AA bypass & clock bleed, `Pre`/`Post` spring tank & tube sub-oscillator ensemble, 5-mode note-tuned per-tap pitch bank (`WideBPF`, `NarrowBPF`, `Comb`, `FreqShft`, `ToneGen`), 3× arbitrary/nested `Tap -> Tap` feedback portals, feedback noise gate, independent return-path delay (`>= 20 ms`) & feel, and separate continuous `Dropouts` & `Dust`.
