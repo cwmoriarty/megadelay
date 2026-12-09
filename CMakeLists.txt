@@ -50,11 +50,20 @@ juce_add_plugin(MegaDelay
 target_sources(MegaDelay PRIVATE
     src/PluginHostSlot.cpp
     src/DelayEngine.cpp
+    src/DelayEngineRoutingAndTaps.cpp
+    src/DelayEngineSafety.cpp
     src/ZoneCLabDsp.cpp
     src/PedalRigs.cpp
     src/PluginProcessor.cpp
+    src/PluginProcessorParams.cpp
+    src/PluginProcessorPresets.cpp
     src/MultitapTimeline.cpp
     src/RoutingDiagram.cpp
+    src/EditorLookAndFeel.cpp
+    src/EditorTapStrip.cpp
+    src/EditorCallouts.cpp
+    src/EditorFaceplate.cpp
+    src/EditorPluginManager.cpp
     src/PluginEditor.cpp
 )
 
