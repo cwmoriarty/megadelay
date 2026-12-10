@@ -695,7 +695,21 @@ void MegaDelayProcessor::releaseResources()
         tap.getSlot().releaseResources();
     }
     clearTapeSignalHistory();
+    clearPolyVoices();
     safety.reset();
+}
+
+void MegaDelayProcessor::clearPolyVoices() noexcept
+{
+    for (auto& v : polyVoices)
+        v = PolyMidiVoice {};
+    polyVoiceSeq = 0;
+    globalPitchBendSemis = 0.0f;
+    globalTimbre = 0.0f;
+    globalPressure = 0.0f;
+    activePolyVoiceCount.store (0, std::memory_order_relaxed);
+    for (auto& n : activePolyMidiNotes)
+        n.store (-1, std::memory_order_relaxed);
 }
 
 void MegaDelayProcessor::clearTapeSignalHistory() noexcept
@@ -742,16 +756,112 @@ void MegaDelayProcessor::processInternal (juce::AudioBuffer<float>& buffer, juce
     for (const auto metadata : midi)
     {
         const auto msg = metadata.getMessage();
+        const int ch = juce::jlimit (1, 16, msg.getChannel());
         if (msg.isNoteOn())
         {
-            liveMidiNote.store (juce::jlimit (24, 96, msg.getNoteNumber()), std::memory_order_relaxed);
+            const int noteNum = juce::jlimit (24, 96, msg.getNoteNumber());
+            liveMidiNote.store (noteNum, std::memory_order_relaxed);
             useLiveMidiNote.store (true, std::memory_order_relaxed);
+
+            int slotIdx = -1;
+            for (int v = 0; v < kMaxPolyVoices; ++v)
+            {
+                if (polyVoices[static_cast<size_t> (v)].note == noteNum
+                    && polyVoices[static_cast<size_t> (v)].channel == ch)
+                {
+                    slotIdx = v;
+                    break;
+                }
+            }
+            if (slotIdx < 0)
+            {
+                for (int v = 0; v < kMaxPolyVoices; ++v)
+                {
+                    if (polyVoices[static_cast<size_t> (v)].note < 0)
+                    {
+                        slotIdx = v;
+                        break;
+                    }
+                }
+            }
+            if (slotIdx < 0)
+            {
+                uint32_t oldestAge = polyVoices[0].age;
+                slotIdx = 0;
+                for (int v = 1; v < kMaxPolyVoices; ++v)
+                {
+                    if (polyVoices[static_cast<size_t> (v)].age < oldestAge)
+                    {
+                        oldestAge = polyVoices[static_cast<size_t> (v)].age;
+                        slotIdx = v;
+                    }
+                }
+            }
+
+            auto& voice = polyVoices[static_cast<size_t> (slotIdx)];
+            voice.note = noteNum;
+            voice.channel = ch;
+            voice.pitchBendSemis = (ch == 1) ? globalPitchBendSemis : 0.0f;
+            voice.timbre = globalTimbre;
+            voice.pressure = globalPressure;
+            voice.age = ++polyVoiceSeq;
+        }
+        else if (msg.isNoteOff())
+        {
+            const int noteNum = juce::jlimit (24, 96, msg.getNoteNumber());
+            for (auto& voice : polyVoices)
+            {
+                if (voice.note == noteNum && (voice.channel == ch || ch == 1))
+                {
+                    voice.note = -1;
+                    break;
+                }
+            }
+        }
+        else if (msg.isPitchWheel())
+        {
+            const float norm = juce::jlimit (-1.0f, 1.0f, static_cast<float> (msg.getPitchWheelValue() - 8192) / 8192.0f);
+            if (ch == 1)
+            {
+                globalPitchBendSemis = norm * 2.0f;
+                for (auto& voice : polyVoices)
+                    if (voice.note >= 0 && voice.channel == 1)
+                        voice.pitchBendSemis = globalPitchBendSemis;
+            }
+            else
+            {
+                // MPE per-note member channel pitch bend (+/- 12 semitones)
+                const float mpeSemis = norm * 12.0f;
+                for (auto& voice : polyVoices)
+                    if (voice.note >= 0 && voice.channel == ch)
+                        voice.pitchBendSemis = mpeSemis;
+            }
+        }
+        else if (msg.isChannelPressure())
+        {
+            const float pNorm = juce::jlimit (0.0f, 1.0f, static_cast<float> (msg.getChannelPressureValue()) / 127.0f);
+            if (ch == 1)
+                globalPressure = pNorm;
+            for (auto& voice : polyVoices)
+                if (voice.note >= 0 && (voice.channel == ch || ch == 1))
+                    voice.pressure = pNorm;
+        }
+        else if (msg.isAftertouch())
+        {
+            const int noteNum = juce::jlimit (24, 96, msg.getNoteNumber());
+            const float pNorm = juce::jlimit (0.0f, 1.0f, static_cast<float> (msg.getAfterTouchValue()) / 127.0f);
+            for (auto& voice : polyVoices)
+                if (voice.note == noteNum)
+                    voice.pressure = pNorm;
+        }
+        else if (msg.isAllNotesOff() || msg.isAllSoundOff())
+        {
+            clearPolyVoices();
         }
         else if (msg.isController())
         {
             const int cc = juce::jlimit (0, 127, msg.getControllerNumber());
             const float norm = juce::jlimit (0.0f, 1.0f, static_cast<float> (msg.getControllerValue()) / 127.0f);
-            const int ch = juce::jlimit (1, 16, msg.getChannel());
             midiCcValues[static_cast<size_t> (cc)].store (norm, std::memory_order_relaxed);
             midiCcLastCh[static_cast<size_t> (cc)].store (ch, std::memory_order_relaxed);
             midiCcSeq[static_cast<size_t> (cc)].fetch_add (1u, std::memory_order_release);
@@ -760,6 +870,17 @@ void MegaDelayProcessor::processInternal (juce::AudioBuffer<float>& buffer, juce
             lastMidiCcChannel.store (ch, std::memory_order_relaxed);
             lastMidiCcCounter.fetch_add (1u, std::memory_order_release);
 
+            if (cc == 74) // MPE Slide / Timbre
+            {
+                if (ch == 1)
+                    globalTimbre = norm;
+                for (auto& voice : polyVoices)
+                    if (voice.note >= 0 && (voice.channel == ch || ch == 1))
+                        voice.timbre = norm;
+            }
+            if (cc == 120 || cc == 123)
+                clearPolyVoices();
+
             if (cc == midiWarpCc.load (std::memory_order_relaxed))
                 momentaryWarp.store (norm >= 0.5f, std::memory_order_relaxed);
             if (cc == midiRubberCc.load (std::memory_order_relaxed))
@@ -767,6 +888,22 @@ void MegaDelayProcessor::processInternal (juce::AudioBuffer<float>& buffer, juce
             if (cc == midiBrakeCc.load (std::memory_order_relaxed))
                 momentaryBrake.store (norm >= 0.5f, std::memory_order_relaxed);
         }
+    }
+
+    {
+        int activeCount = 0;
+        for (int v = 0; v < kMaxPolyVoices; ++v)
+        {
+            if (polyVoices[static_cast<size_t> (v)].note >= 0)
+            {
+                activePolyMidiNotes[static_cast<size_t> (activeCount)].store (
+                    polyVoices[static_cast<size_t> (v)].note, std::memory_order_relaxed);
+                ++activeCount;
+            }
+        }
+        for (int v = activeCount; v < kMaxPolyVoices; ++v)
+            activePolyMidiNotes[static_cast<size_t> (v)].store (-1, std::memory_order_relaxed);
+        activePolyVoiceCount.store (activeCount, std::memory_order_relaxed);
     }
 
     const int totalSamples = buffer.getNumSamples();
@@ -896,6 +1033,7 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
         wetAccum.clear();
         routing.reset();
         clearTapeSignalHistory();
+        clearPolyVoices();
         safety.reset();
         for (auto& tap : taps)
             tap.reset();
@@ -1466,6 +1604,25 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
         setLatencySamples (totalReportedLatency);
     }
 
+    // Snapshot active polyphonic / MPE MIDI chord voices on stack (zero allocations)
+    int polyChordCount = 0;
+    std::array<float, kMaxPolyVoices> polyChordNotes { 69.0f, 69.0f, 69.0f, 69.0f };
+    std::array<float, kMaxPolyVoices> polyChordTimbre { 0.0f, 0.0f, 0.0f, 0.0f };
+    std::array<float, kMaxPolyVoices> polyChordPressure { 0.0f, 0.0f, 0.0f, 0.0f };
+    if (midiPitchEnable)
+    {
+        for (const auto& voice : polyVoices)
+        {
+            if (voice.note >= 0 && polyChordCount < kMaxPolyVoices)
+            {
+                const auto idx = static_cast<size_t> (polyChordCount++);
+                polyChordNotes[idx] = juce::jlimit (24.0f, 96.0f, static_cast<float> (voice.note) + voice.pitchBendSemis);
+                polyChordTimbre[idx] = voice.timbre;
+                polyChordPressure[idx] = voice.pressure;
+            }
+        }
+    }
+
     float sumAudibleTapGain = 0.0f;
 
     for (int i = 0; i < activeTaps; ++i)
@@ -1598,15 +1755,27 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
                           playheadPitchMode,
                           tModTgt, tModWav, tModRt, tModDep);
 
-        // Zone C (#29): Unified Note/Scale-Quantized 5-Mode Per-Tap Pitch Bank
+        // Zone C (#29): Unified Note/Scale-Quantized 5-Mode Per-Tap Pitch Bank (with Polyphonic/MPE chord voicing)
         if (tapPitchResMode > 0 && tapPitchResMix > 0.0005f)
         {
-            const int effScale = (scaleMode > 0) ? scaleMode : 1; // default Major chord spread if Chromatic
-            const int deg = (scaleDeg != 0) ? scaleDeg : (i % 8);
-            const int semi = Layer3TapStrip::computeScaleDegreeSemitones (effScale, scaleRoot, deg);
-            const int rootMidi = 60 + ((scaleRoot % 12 + 12) % 12);
-            const float rootHz = static_cast<float> (440.0 * std::pow (2.0, static_cast<double> (rootMidi - 69) / 12.0));
-            const float targetHz = static_cast<float> (440.0 * std::pow (2.0, static_cast<double> (rootMidi + semi - 69) / 12.0));
+            float rootHz = 261.6256f;
+            float targetHz = 261.6256f;
+            if (midiPitchEnable && polyChordCount > 0)
+            {
+                const float rootNote = polyChordNotes[0];
+                const float tapNote = polyChordNotes[static_cast<size_t> (i % polyChordCount)];
+                rootHz = static_cast<float> (440.0 * std::pow (2.0, (static_cast<double> (rootNote) - 69.0) / 12.0));
+                targetHz = static_cast<float> (440.0 * std::pow (2.0, (static_cast<double> (tapNote) - 69.0) / 12.0));
+            }
+            else
+            {
+                const int effScale = (scaleMode > 0) ? scaleMode : 1; // default Major chord spread if Chromatic
+                const int deg = (scaleDeg != 0) ? scaleDeg : (i % 8);
+                const int semi = Layer3TapStrip::computeScaleDegreeSemitones (effScale, scaleRoot, deg);
+                const int rootMidi = 60 + ((scaleRoot % 12 + 12) % 12);
+                rootHz = static_cast<float> (440.0 * std::pow (2.0, static_cast<double> (rootMidi - 69) / 12.0));
+                targetHz = static_cast<float> (440.0 * std::pow (2.0, static_cast<double> (rootMidi + semi - 69) / 12.0));
+            }
             tapPitchBank.processTap (i, tapView, n, tapPitchResMode, tapPitchResMix, targetHz, rootHz);
         }
 
@@ -1745,8 +1914,28 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
     satinTape.processBlock (wetView, n, satinIps, satinAzimuthMs, satinCrosstalk, satinDolbyA);
     cooperCube.processBlock (wetView, n, cooperMode, cooperMix);
     rawBbdStages.processBlock (wetView, n, effBaseMs, combCfg.bbdStages, combCfg.bbdAaBypass, combCfg.bbdClockBleed);
-    if (midiPitchEnable && useLiveMidiNote.load (std::memory_order_relaxed))
-        combCfg.combMidiNote = activeMidiNote;
+    if (midiPitchEnable)
+    {
+        if (polyChordCount > 0)
+        {
+            combCfg.polyVoiceCount = polyChordCount;
+            combCfg.polyNotes = polyChordNotes;
+            combCfg.polyTimbre = polyChordTimbre;
+            combCfg.polyPressure = polyChordPressure;
+            combCfg.combMidiNote = juce::jlimit (24, 96, juce::roundToInt (polyChordNotes[0]));
+        }
+        else if (useLiveMidiNote.load (std::memory_order_relaxed))
+        {
+            combCfg.combMidiNote = activeMidiNote;
+            if (std::abs (globalPitchBendSemis) > 0.001f || globalTimbre > 0.001f || globalPressure > 0.001f)
+            {
+                combCfg.polyVoiceCount = 1;
+                combCfg.polyNotes[0] = juce::jlimit (24.0f, 96.0f, static_cast<float> (activeMidiNote) + globalPitchBendSemis);
+                combCfg.polyTimbre[0] = globalTimbre;
+                combCfg.polyPressure[0] = globalPressure;
+            }
+        }
+    }
     karplusComb.processBlock (wetView, n, combCfg);
 
     safety.processWetToneAndOctaves (wetView, n, fbEqFreq, fbEqQ, fbEqGainDb, tiltEqDb,

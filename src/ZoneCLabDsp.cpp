@@ -867,17 +867,22 @@ void KarplusModalCombEngine::prepare (double sampleRate)
 {
     sr = sampleRate > 0.0 ? sampleRate : 48000.0;
     ringSize = juce::jmax (4096, static_cast<int> (std::ceil (sr * 0.065)) + 32);
-    ring.setSize (2, ringSize, false, true, false);
+    ringL.setSize (kMaxCombVoices, ringSize, false, true, false);
+    ringR.setSize (kMaxCombVoices, ringSize, false, true, false);
     reset();
 }
 
 void KarplusModalCombEngine::reset() noexcept
 {
-    ring.clear();
+    ringL.clear();
+    ringR.clear();
     writeIdx = 0;
-    prevDelayed = { 0.0f, 0.0f };
-    dcX1 = { 0.0f, 0.0f };
-    dcY1 = { 0.0f, 0.0f };
+    for (size_t v = 0; v < kMaxCombVoices; ++v)
+    {
+        prevDelayed[v] = { 0.0f, 0.0f };
+        dcX1[v] = { 0.0f, 0.0f };
+        dcY1[v] = { 0.0f, 0.0f };
+    }
 }
 
 void KarplusModalCombEngine::processBlock (juce::AudioBuffer<float>& buffer,
@@ -887,80 +892,118 @@ void KarplusModalCombEngine::processBlock (juce::AudioBuffer<float>& buffer,
     if (! cfg.combEnable || ringSize < 64 || numSamples <= 0)
         return;
 
-    const int note = juce::jlimit (24, 96, cfg.combMidiNote);
-    const double f0 = 440.0 * std::pow (2.0, static_cast<double> (note - 69) / 12.0);
-    const float decay = juce::jlimit (0.0f, 0.985f, cfg.combDecay);
-    const float color = juce::jlimit (0.0f, 1.0f, cfg.combColor);
-    const float glimmer = juce::jlimit (0.0f, 1.0f, cfg.combGlimmer);
+    const float baseDecay = juce::jlimit (0.0f, 0.985f, cfg.combDecay);
+    const float baseColor = juce::jlimit (0.0f, 1.0f, cfg.combColor);
+    const float baseGlimmer = juce::jlimit (0.0f, 1.0f, cfg.combGlimmer);
     const float modalAmt = juce::jlimit (0.0f, 1.0f, cfg.combModalAmt);
 
-    // Classic linear-phase 2-point Karplus damping: y = (1 - a)*x[n] + a*x[n-1], exact phase delay = a samples
-    const float dampA = (1.0f - color) * 0.48f;
-    const double periodSamp = juce::jlimit (sr * 0.0005, juce::jmin (sr * 0.050, static_cast<double> (ringSize - 8)), sr / f0);
-    const float delaySamp = juce::jmax (2.0f, static_cast<float> (periodSamp - static_cast<double> (dampA)));
-    const float halfDelaySamp = juce::jmax (2.0f, delaySamp * 0.5f);
+    const int voiceCount = juce::jlimit (1, kMaxCombVoices, cfg.polyVoiceCount > 0 ? cfg.polyVoiceCount : 1);
+    const bool usePolyNotes = (cfg.polyVoiceCount > 0);
+    const float voiceScale = (voiceCount > 1) ? (1.0f / std::sqrt (static_cast<float> (voiceCount))) : 1.0f;
+
+    std::array<float, kMaxCombVoices> vDelaySamp {};
+    std::array<float, kMaxCombVoices> vHalfDelaySamp {};
+    std::array<float, kMaxCombVoices> vDampA {};
+    std::array<float, kMaxCombVoices> vDecay {};
+    std::array<float, kMaxCombVoices> vGlimmer {};
+
+    for (int v = 0; v < voiceCount; ++v)
+    {
+        const auto vi = static_cast<size_t> (v);
+        const float noteVal = usePolyNotes
+                                  ? juce::jlimit (24.0f, 96.0f, cfg.polyNotes[vi])
+                                  : static_cast<float> (juce::jlimit (24, 96, cfg.combMidiNote));
+        const float timbre = usePolyNotes ? juce::jlimit (0.0f, 1.0f, cfg.polyTimbre[vi]) : 0.0f;
+        const float press  = usePolyNotes ? juce::jlimit (0.0f, 1.0f, cfg.polyPressure[vi]) : 0.0f;
+
+        const double f0 = 440.0 * std::pow (2.0, (static_cast<double> (noteVal) - 69.0) / 12.0);
+        const float color = juce::jlimit (0.0f, 1.0f, baseColor + timbre * (1.0f - baseColor) * 0.75f);
+        const float dampA = (1.0f - color) * 0.48f;
+        const double periodSamp = juce::jlimit (sr * 0.0005, juce::jmin (sr * 0.050, static_cast<double> (ringSize - 8)), sr / f0);
+        vDampA[vi] = dampA;
+        vDelaySamp[vi] = juce::jmax (2.0f, static_cast<float> (periodSamp - static_cast<double> (dampA)));
+        vHalfDelaySamp[vi] = juce::jmax (2.0f, vDelaySamp[vi] * 0.5f);
+        vDecay[vi] = juce::jlimit (0.0f, 0.985f, baseDecay + press * 0.12f * (0.985f - baseDecay));
+        vGlimmer[vi] = juce::jlimit (0.0f, 1.0f, baseGlimmer + press * 0.45f);
+    }
 
     // 16-tap harmonic/modal comb overtone weights (fundamental + octave + 5th + 3rd + metallic partials)
     static constexpr std::array<float, 4> kModalDivs { 1.0f, 0.75f, 0.6667f, 0.5f };
 
     auto* outL = buffer.getWritePointer (0);
     auto* outR = buffer.getNumChannels() > 1 ? buffer.getWritePointer (1) : nullptr;
-    auto* rL = ring.getWritePointer (0);
-    auto* rR = ring.getWritePointer (1);
 
     for (int i = 0; i < numSamples; ++i)
     {
         const float inL = Layer4Safety::sanitizeSample (outL[i]);
         const float inR = outR != nullptr ? Layer4Safety::sanitizeSample (outR[i]) : inL;
 
-        const float rawDelL = readRingLagrange (rL, ringSize, writeIdx, delaySamp);
-        const float rawDelR = readRingLagrange (rR, ringSize, writeIdx, delaySamp);
+        float sumL = 0.0f;
+        float sumR = 0.0f;
 
-        // Linear-phase Karplus string damping
-        float filtL = (1.0f - dampA) * rawDelL + dampA * prevDelayed[0];
-        float filtR = (1.0f - dampA) * rawDelR + dampA * prevDelayed[1];
-        prevDelayed[0] = rawDelL;
-        prevDelayed[1] = rawDelR;
-
-        // Glimmer: octave harmonic (+12 st) secondary regeneration tap
-        if (glimmer > 0.001f)
+        for (int v = 0; v < voiceCount; ++v)
         {
-            const float octL = readRingLagrange (rL, ringSize, writeIdx, halfDelaySamp);
-            const float octR = readRingLagrange (rR, ringSize, writeIdx, halfDelaySamp);
-            filtL = filtL * (1.0f - 0.35f * glimmer) + octL * (0.42f * glimmer);
-            filtR = filtR * (1.0f - 0.35f * glimmer) + octR * (0.42f * glimmer);
-        }
+            const auto vi = static_cast<size_t> (v);
+            auto* rL = ringL.getWritePointer (v);
+            auto* rR = ringR.getWritePointer (v);
+            const float delaySamp = vDelaySamp[vi];
+            const float halfDelaySamp = vHalfDelaySamp[vi];
+            const float dampA = vDampA[vi];
+            const float decay = vDecay[vi];
+            const float glimmer = vGlimmer[vi];
 
-        // DC blocker inside comb loop (3.8 Hz cutoff -> <0.1% phase shift for exact 1V/Oct tuning)
-        const float dcL = filtL - dcX1[0] + 0.9995f * dcY1[0];
-        dcX1[0] = filtL; dcY1[0] = dcL;
-        const float dcR = filtR - dcX1[1] + 0.9995f * dcY1[1];
-        dcX1[1] = filtR; dcY1[1] = dcR;
+            const float rawDelL = readRingLagrange (rL, ringSize, writeIdx, delaySamp);
+            const float rawDelR = readRingLagrange (rR, ringSize, writeIdx, delaySamp);
 
-        const float writeL = std::tanh (inL * 0.82f + dcL * decay);
-        const float writeR = std::tanh (inR * 0.82f + dcR * decay);
-        rL[writeIdx] = writeL;
-        rR[writeIdx] = writeR;
+            // Linear-phase Karplus string damping
+            float filtL = (1.0f - dampA) * rawDelL + dampA * prevDelayed[vi][0];
+            float filtR = (1.0f - dampA) * rawDelR + dampA * prevDelayed[vi][1];
+            prevDelayed[vi][0] = rawDelL;
+            prevDelayed[vi][1] = rawDelR;
 
-        float resL = dcL;
-        float resR = dcR;
-        if (modalAmt > 0.001f)
-        {
-            float mL = 0.0f, mR = 0.0f;
-            for (int m = 0; m < 4; ++m)
+            // Glimmer: octave harmonic (+12 st) secondary regeneration tap
+            if (glimmer > 0.001f)
             {
-                const float dM = juce::jmax (2.0f, delaySamp * kModalDivs[static_cast<size_t> (m)]);
-                const float sgn = (m % 2 == 0) ? 1.0f : -1.0f;
-                mL += readRingLagrange (rL, ringSize, writeIdx, dM) * (0.36f * sgn);
-                mR += readRingLagrange (rR, ringSize, writeIdx, dM * 1.003f) * (0.36f * -sgn);
+                const float octL = readRingLagrange (rL, ringSize, writeIdx, halfDelaySamp);
+                const float octR = readRingLagrange (rR, ringSize, writeIdx, halfDelaySamp);
+                filtL = filtL * (1.0f - 0.35f * glimmer) + octL * (0.42f * glimmer);
+                filtR = filtR * (1.0f - 0.35f * glimmer) + octR * (0.42f * glimmer);
             }
-            resL = resL * (1.0f - 0.45f * modalAmt) + mL * modalAmt;
-            resR = resR * (1.0f - 0.45f * modalAmt) + mR * modalAmt;
+
+            // DC blocker inside comb loop (3.8 Hz cutoff -> <0.1% phase shift for exact 1V/Oct tuning)
+            const float dcL = filtL - dcX1[vi][0] + 0.9995f * dcY1[vi][0];
+            dcX1[vi][0] = filtL; dcY1[vi][0] = dcL;
+            const float dcR = filtR - dcX1[vi][1] + 0.9995f * dcY1[vi][1];
+            dcX1[vi][1] = filtR; dcY1[vi][1] = dcR;
+
+            const float writeL = std::tanh (inL * 0.82f + dcL * decay);
+            const float writeR = std::tanh (inR * 0.82f + dcR * decay);
+            rL[writeIdx] = writeL;
+            rR[writeIdx] = writeR;
+
+            float resL = dcL;
+            float resR = dcR;
+            if (modalAmt > 0.001f)
+            {
+                float mL = 0.0f, mR = 0.0f;
+                for (int m = 0; m < 4; ++m)
+                {
+                    const float dM = juce::jmax (2.0f, delaySamp * kModalDivs[static_cast<size_t> (m)]);
+                    const float sgn = (m % 2 == 0) ? 1.0f : -1.0f;
+                    mL += readRingLagrange (rL, ringSize, writeIdx, dM) * (0.36f * sgn);
+                    mR += readRingLagrange (rR, ringSize, writeIdx, dM * 1.003f) * (0.36f * -sgn);
+                }
+                resL = resL * (1.0f - 0.45f * modalAmt) + mL * modalAmt;
+                resR = resR * (1.0f - 0.45f * modalAmt) + mR * modalAmt;
+            }
+
+            sumL += resL;
+            sumR += resR;
         }
 
-        outL[i] = Layer4Safety::sanitizeSample (inL * 0.32f + resL * 0.85f);
+        outL[i] = Layer4Safety::sanitizeSample (inL * 0.32f + sumL * voiceScale * 0.85f);
         if (outR != nullptr)
-            outR[i] = Layer4Safety::sanitizeSample (inR * 0.32f + resR * 0.85f);
+            outR[i] = Layer4Safety::sanitizeSample (inR * 0.32f + sumR * voiceScale * 0.85f);
 
         if (++writeIdx >= ringSize)
             writeIdx = 0;

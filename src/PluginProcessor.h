@@ -31,6 +31,7 @@ public:
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
+    bool supportsMPE() const override { return true; }
     double getTailLengthSeconds() const override;
 
     int getNumPrograms() override;
@@ -249,6 +250,13 @@ public:
     juce::String getMidiLearnTargetId() const;
     int getLastReceivedMidiCc() const noexcept { return lastMidiCcNumber.load (std::memory_order_relaxed); }
     float getLastReceivedMidiCcValue() const noexcept { return lastMidiCcValue.load (std::memory_order_relaxed); }
+    int getActivePolyVoiceCount() const noexcept { return activePolyVoiceCount.load (std::memory_order_relaxed); }
+    int getActivePolyMidiNote (int voiceIdx) const noexcept
+    {
+        return (voiceIdx >= 0 && voiceIdx < kMaxPolyVoices)
+                   ? activePolyMidiNotes[static_cast<size_t> (voiceIdx)].load (std::memory_order_relaxed)
+                   : -1;
+    }
     void pollMidiMappings();
     static juce::String getMidiTargetDisplayName (const juce::String& targetId);
 
@@ -792,6 +800,25 @@ private:
     QuickStateSnapshot pendingUndoCandidate;
     int undoQuietTicks = 0;
     bool suppressUndoCapture = false;
+
+    static constexpr int kMaxPolyVoices = 4;
+    struct PolyMidiVoice
+    {
+        int note = -1;
+        int channel = 0;
+        float pitchBendSemis = 0.0f;
+        float timbre = 0.0f;
+        float pressure = 0.0f;
+        uint32_t age = 0;
+    };
+    void clearPolyVoices() noexcept;
+    std::array<PolyMidiVoice, kMaxPolyVoices> polyVoices {};
+    uint32_t polyVoiceSeq = 0;
+    float globalPitchBendSemis = 0.0f;
+    float globalTimbre = 0.0f;
+    float globalPressure = 0.0f;
+    std::atomic<int> activePolyVoiceCount { 0 };
+    std::array<std::atomic<int>, kMaxPolyVoices> activePolyMidiNotes {};
 
     void syncMomentaryMidiCcAtomics();
 

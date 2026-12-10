@@ -5848,6 +5848,323 @@ void testPresetBrowserAndFavorites()
     }
 }
 
+void testV182ModVisualizersAndPolyMpe()
+{
+    constexpr double kSr = 48000.0;
+
+    // 1. Per-tap assignable modulation across all targets (LPF, Pan, Gain, Pitch, Disp) & waveforms (Sine, Tri, Env, S&H) with 0 RT allocs
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (kSr, 128);
+        p.setActiveTapCount (2);
+        setFloatParam (p, "timeMs", 20.0f);
+        setFloatParam (p, "feedback", 0.0f);
+        setFloatParam (p, "mix", 1.0f);
+        setBoolParam (p, "killDry", true);
+        setBoolParam (p, "tap1mute", true);
+        setFloatParam (p, "tap0gain", 1.0f);
+        setChoiceParam (p, "tap0subdiv", 8);
+
+        juce::AudioBuffer<float> buf (2, 128);
+        juce::MidiBuffer midi;
+        midi.ensureSize (256);
+
+        // Warmup outside alloc guard
+        for (int b = 0; b < 8; ++b)
+        {
+            buf.clear();
+            p.processBlock (buf, midi);
+        }
+
+        // Pan modulation (target=2, Sine, 6 Hz, 100%) must create measurable L-R stereo difference
+        setChoiceParam (p, "tap0modTarget", 2); // Pan
+        setChoiceParam (p, "tap0modWave", 0);   // Sine
+        setFloatParam (p, "tap0modRate", 6.0f);
+        setFloatParam (p, "tap0modDepth", 1.0f);
+        EXPECT_TRUE (p.hasActiveTapZoneBEffects (0));
+
+        double maxLrDiff = 0.0;
+        bool allFinite = true;
+        gRtHeapAllocCount = 0;
+        gTrackRtHeapAllocs = true;
+        for (int b = 0; b < 48; ++b)
+        {
+            for (int s = 0; s < 128; ++s)
+            {
+                const float v = 0.35f * static_cast<float> (std::sin (juce::MathConstants<double>::twoPi * 440.0 * static_cast<double> (b * 128 + s) / kSr));
+                buf.setSample (0, s, v);
+                buf.setSample (1, s, v);
+            }
+            p.processBlock (buf, midi);
+            for (int s = 0; s < 128; ++s)
+            {
+                const float l = buf.getSample (0, s);
+                const float r = buf.getSample (1, s);
+                if (! std::isfinite (l) || ! std::isfinite (r))
+                    allFinite = false;
+                maxLrDiff = juce::jmax (maxLrDiff, static_cast<double> (std::abs (l - r)));
+            }
+        }
+        gTrackRtHeapAllocs = false;
+        EXPECT_TRUE (allFinite);
+        EXPECT_TRUE (gRtHeapAllocCount == 0);
+        EXPECT_TRUE (maxLrDiff > 0.08);
+
+        // Sweep every target (1..5) and wave (0..3) cleanly with 0 RT allocs
+        for (int tgt = 1; tgt <= 5; ++tgt)
+        {
+            for (int w = 0; w < 4; ++w)
+            {
+                setChoiceParam (p, "tap0modTarget", tgt);
+                setChoiceParam (p, "tap0modWave", w);
+                gRtHeapAllocCount = 0;
+                gTrackRtHeapAllocs = true;
+                for (int b = 0; b < 6; ++b)
+                {
+                    for (int s = 0; s < 128; ++s)
+                    {
+                        const float v = 0.30f * static_cast<float> (std::sin (0.11 * static_cast<double> (b * 128 + s)));
+                        buf.setSample (0, s, v);
+                        buf.setSample (1, s, v);
+                    }
+                    p.processBlock (buf, midi);
+                    for (int s = 0; s < 128; ++s)
+                        EXPECT_TRUE (std::isfinite (buf.getSample (0, s)) && std::isfinite (buf.getSample (1, s)));
+                }
+                gTrackRtHeapAllocs = false;
+                EXPECT_TRUE (gRtHeapAllocCount == 0);
+            }
+        }
+    }
+
+    // 2. Tap Strip Copy/Paste, Swap, Reorder, Reset & Undo
+    {
+        MegaDelayProcessor p;
+        p.setActiveTapCount (4);
+        EXPECT_TRUE (! p.hasTapStripClipboard());
+
+        p.setTapCustomName (0, "LeadEcho");
+        setFloatParam (p, "tap0hiCut", 2400.0f);
+        setFloatParam (p, "tap0pan", -0.75f);
+        setChoiceParam (p, "tap0modTarget", 1); // LPF
+        setFloatParam (p, "tap0modDepth", 0.65f);
+        p.recordUndoCheckpointNow();
+
+        p.copyTapStrip (0);
+        EXPECT_TRUE (p.hasTapStripClipboard());
+
+        p.pasteTapStrip (2, false);
+        EXPECT_TRUE (p.getTapCustomName (2) == "LeadEcho");
+        EXPECT_NEAR (getRawParam (p, "tap2hiCut"), 2400.0f, 5.0);
+        EXPECT_NEAR (getRawParam (p, "tap2pan"), -0.75f, 0.02);
+        EXPECT_TRUE (juce::roundToInt (getRawParam (p, "tap2modTarget")) == 1);
+        EXPECT_NEAR (getRawParam (p, "tap2modDepth"), 0.65f, 0.02);
+
+        p.setTapCustomName (1, "Second");
+        setFloatParam (p, "tap1pan", 0.80f);
+        p.swapTapStrips (0, 1);
+        EXPECT_TRUE (p.getTapCustomName (0) == "Second");
+        EXPECT_TRUE (p.getTapCustomName (1) == "LeadEcho");
+        EXPECT_NEAR (getRawParam (p, "tap0pan"), 0.80f, 0.02);
+        EXPECT_NEAR (getRawParam (p, "tap1pan"), -0.75f, 0.02);
+
+        p.moveTapStrip (2, 0);
+        EXPECT_TRUE (p.getTapCustomName (0) == "LeadEcho");
+        EXPECT_TRUE (p.getTapCustomName (1) == "Second");
+
+        p.resetTapStrip (0);
+        EXPECT_TRUE (p.getTapCustomName (0).isEmpty());
+        EXPECT_TRUE (juce::roundToInt (getRawParam (p, "tap0modTarget")) == 0);
+        EXPECT_NEAR (getRawParam (p, "tap0pan"), 0.0f, 0.02);
+
+        // Undo restores Tap 0 before reset
+        EXPECT_TRUE (p.canUndo());
+        EXPECT_TRUE (p.performUndo());
+        EXPECT_TRUE (p.getTapCustomName (0) == "LeadEcho");
+    }
+
+    // 3. Live DUCK Gain-Reduction Meter & Scrolling Copicat Tape-Signal History
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (kSr, 128);
+        setFloatParam (p, "duck", 0.0f);
+        setFloatParam (p, "feedback", 0.35f);
+
+        juce::AudioBuffer<float> buf (2, 128);
+        juce::MidiBuffer midi;
+        for (int b = 0; b < 16; ++b)
+        {
+            for (int s = 0; s < 128; ++s)
+            {
+                const float v = 0.7f * std::sin (0.12f * static_cast<float> (b * 128 + s));
+                buf.setSample (0, s, v);
+                buf.setSample (1, s, v);
+            }
+            p.processBlock (buf, midi);
+        }
+        EXPECT_NEAR (p.consumeDuckGainReductionDb(), 0.0f, 0.05);
+
+        setFloatParam (p, "duck", 0.80f);
+        for (int b = 0; b < 24; ++b)
+        {
+            for (int s = 0; s < 128; ++s)
+            {
+                const float v = 0.75f * std::sin (0.12f * static_cast<float> (b * 128 + s));
+                buf.setSample (0, s, v);
+                buf.setSample (1, s, v);
+            }
+            p.processBlock (buf, midi);
+        }
+        const float duckGr = p.consumeDuckGainReductionDb();
+        EXPECT_TRUE (duckGr > 3.0f && duckGr <= 24.0f);
+        EXPECT_NEAR (p.consumeDuckGainReductionDb(), 0.0f, 0.01); // atomic exchange clears after read
+
+        // Tape signal history populated at head (bin 0..10) and shifts right during silence
+        float binsNow[MegaDelayProcessor::kTapeVisBins] {};
+        p.copyTapeSignalHistory (binsNow, MegaDelayProcessor::kTapeVisBins);
+        float nearRecPeak = 0.0f;
+        for (int k = 0; k < 8; ++k)
+            nearRecPeak = juce::jmax (nearRecPeak, binsNow[k]);
+        EXPECT_TRUE (nearRecPeak > 0.25f);
+
+        // Push 120 silent blocks (~0.32s -> ~19 bins scroll) with 0 feedback so bin 0 drops while mid-tape still holds signal
+        setFloatParam (p, "feedback", 0.0f);
+        for (int b = 0; b < 120; ++b)
+        {
+            buf.clear();
+            p.processBlock (buf, midi);
+        }
+        float binsScrolled[MegaDelayProcessor::kTapeVisBins] {};
+        p.copyTapeSignalHistory (binsScrolled, MegaDelayProcessor::kTapeVisBins);
+        float midPeak = 0.0f;
+        for (int k = 12; k < 48; ++k)
+            midPeak = juce::jmax (midPeak, binsScrolled[k]);
+        EXPECT_TRUE (binsScrolled[0] < 0.05f);
+        EXPECT_TRUE (midPeak > 0.20f);
+
+        p.releaseResources();
+        p.copyTapeSignalHistory (binsNow, MegaDelayProcessor::kTapeVisBins);
+        for (float v : binsNow)
+            EXPECT_NEAR (v, 0.0f, 1.0e-5);
+    }
+
+    // 4. TapVoiceCallout + TapFilterCurvePreview UI layout & tooltip audit
+    {
+        MegaDelayProcessor p;
+        setChoiceParam (p, "tap0fltMode", 1); // 24LP
+        setFloatParam (p, "tap0hiCut", 3200.0f);
+        setFloatParam (p, "tap0loCut", 180.0f);
+        setFloatParam (p, "tap0res", 0.60f);
+        setChoiceParam (p, "tap0modTarget", 1); // LPF
+        setFloatParam (p, "tap0modDepth", 0.45f);
+        MegaDelayEditor ed (p);
+        auto callout = ed.createTapVoiceCalloutForTest (0);
+        EXPECT_TRUE (callout != nullptr);
+        callout->resized();
+        juce::StringArray lbls, btns;
+        collectLabelsAndCheckControlsRecursive (*callout, true, lbls, btns);
+        EXPECT_TRUE (lbls.contains ("PER-TAP MODULATOR"));
+        EXPECT_TRUE (lbls.contains ("TARGET"));
+        EXPECT_TRUE (lbls.contains ("DEPTH"));
+    }
+
+    // 5. Polyphonic / MPE MIDI Playability (4-voice Karplus-Strong chord + TapPitchResBank chord + MPE bend/CC74/pressure + 0 RT allocs)
+    {
+        MegaDelayProcessor p;
+        EXPECT_TRUE (p.supportsMPE());
+        p.prepareToPlay (kSr, 128);
+        p.setActiveTapCount (4);
+        setBoolParam (p, "delayOff", true);
+        setFloatParam (p, "feedback", 0.0f);
+        setFloatParam (p, "mix", 1.0f);
+        setBoolParam (p, "killDry", true);
+        setBoolParam (p, "midiPitchEnable", true);
+        setBoolParam (p, "combEnable", true);
+        setFloatParam (p, "combDecay", 0.96f);
+        setFloatParam (p, "combColor", 0.80f);
+        setChoiceParam (p, "tapPitchResMode", 1); // WideBPF polyphonic chord spread
+        setFloatParam (p, "tapPitchResMix", 0.50f);
+
+        juce::AudioBuffer<float> buf (2, 128);
+        juce::MidiBuffer chordMidi;
+        chordMidi.ensureSize (512);
+        // Send 3-note MPE chord on member channels 2, 3, 4: C4 (60), E4 (64), G4 (67) + MPE CC74 + pressure + bend
+        chordMidi.addEvent (juce::MidiMessage::noteOn (2, 60, 0.9f), 0);
+        chordMidi.addEvent (juce::MidiMessage::noteOn (3, 64, 0.9f), 0);
+        chordMidi.addEvent (juce::MidiMessage::noteOn (4, 67, 0.9f), 0);
+        chordMidi.addEvent (juce::MidiMessage::controllerEvent (3, 74, 100), 1);
+        chordMidi.addEvent (juce::MidiMessage::channelPressureChange (4, 32), 2);
+        chordMidi.addEvent (juce::MidiMessage::pitchWheel (2, 8192), 3);
+
+        // Warmup chord trigger outside alloc guard (MidiBuffer itself is pre-reserved)
+        buf.clear();
+        buf.setSample (0, 0, 0.85f);
+        buf.setSample (1, 0, 0.85f);
+        p.processBlock (buf, chordMidi);
+        EXPECT_TRUE (p.getActivePolyVoiceCount() == 3);
+        EXPECT_TRUE (p.getActivePolyMidiNote (0) == 60);
+        EXPECT_TRUE (p.getActivePolyMidiNote (1) == 64);
+        EXPECT_TRUE (p.getActivePolyMidiNote (2) == 67);
+
+        juce::MidiBuffer emptyMidi;
+        std::vector<float> polyCap;
+        polyCap.reserve (8192);
+
+        gRtHeapAllocCount = 0;
+        gTrackRtHeapAllocs = true;
+        for (int b = 0; b < 48; ++b)
+        {
+            buf.clear();
+            if (b < 2)
+            {
+                // Broadband pulse burst across chord + off-chord frequencies so resonator selectivity is measured directly
+                for (int s = 0; s < 128; ++s)
+                {
+                    const double t = static_cast<double> (b * 128 + s) / kSr;
+                    const float exc = 0.20f * static_cast<float> (
+                        std::sin (juce::MathConstants<double>::twoPi * 261.63 * t)
+                        + std::sin (juce::MathConstants<double>::twoPi * 329.63 * t)
+                        + std::sin (juce::MathConstants<double>::twoPi * 392.00 * t)
+                        + std::sin (juce::MathConstants<double>::twoPi * 370.00 * t));
+                    buf.setSample (0, s, exc);
+                    buf.setSample (1, s, exc);
+                }
+            }
+            p.processBlock (buf, emptyMidi);
+            for (int s = 0; s < 128; ++s)
+            {
+                const float x = buf.getSample (0, s);
+                EXPECT_TRUE (std::isfinite (x));
+                polyCap.push_back (x);
+            }
+        }
+        gTrackRtHeapAllocs = false;
+        EXPECT_TRUE (gRtHeapAllocCount == 0);
+
+        // Verify polyphonic Karplus resonator strongly sustains all 3 held chord tones (C4, E4, G4) over the off-chord F#4 (370 Hz)
+        const double magC4  = measurePeakBandMagnitude (polyCap, kSr, 261.63, 12.0, 2.0, 512);
+        const double magE4  = measurePeakBandMagnitude (polyCap, kSr, 329.63, 12.0, 2.0, 512);
+        const double magG4  = measurePeakBandMagnitude (polyCap, kSr, 392.00, 12.0, 2.0, 512);
+        const double magFs4 = measurePeakBandMagnitude (polyCap, kSr, 370.00, 6.0,  2.0, 512);
+        EXPECT_TRUE (magC4 > 0.015 && magC4 > magFs4 * 2.0);
+        EXPECT_TRUE (magE4 > 0.015 && magE4 > magFs4 * 2.0);
+        EXPECT_TRUE (magG4 > 0.015 && magG4 > magFs4 * 2.0);
+
+        // Release one note (E4 on ch 3) -> 2 voices remain; AllNotesOff -> 0 voices
+        juce::MidiBuffer relMidi;
+        relMidi.addEvent (juce::MidiMessage::noteOff (3, 64), 0);
+        buf.clear();
+        p.processBlock (buf, relMidi);
+        EXPECT_TRUE (p.getActivePolyVoiceCount() == 2);
+
+        juce::MidiBuffer offMidi;
+        offMidi.addEvent (juce::MidiMessage::allNotesOff (1), 0);
+        buf.clear();
+        p.processBlock (buf, offMidi);
+        EXPECT_TRUE (p.getActivePolyVoiceCount() == 0);
+    }
+}
+
 int main (int argc, char** argv)
 {
 #if defined(_WIN32)
@@ -6156,6 +6473,7 @@ int main (int argc, char** argv)
     runTest ("testAbCompareAndUndoRedo", testAbCompareAndUndoRedo);
     runTest ("testMidiLearnAndExpressionMapping", testMidiLearnAndExpressionMapping);
     runTest ("testPresetBrowserAndFavorites", testPresetBrowserAndFavorites);
+    runTest ("testV182ModVisualizersAndPolyMpe", testV182ModVisualizersAndPolyMpe);
     gCurrentTest = "shutdown";
 
     if (argc >= 3 && juce::String (argv[1]) == "--snapshots")
@@ -6348,6 +6666,7 @@ int main (int argc, char** argv)
         if (auto* tl = findTimelineChild (edVoice))
             tl->advanceMeters (1.0f / 30.0f);
         edVoice.toggleVoiceDrawer();
+        edVoice.refreshUiForTest();
         for (int i = 0; i < edVoice.getNumChildComponents(); ++i)
             if (auto* vp = dynamic_cast<juce::Viewport*> (edVoice.getChildComponent (i)))
                 if (auto* cont = vp->getViewedComponent())
@@ -6429,6 +6748,26 @@ int main (int argc, char** argv)
                 midiFile.deleteFile();
                 if (auto s = midiFile.createOutputStream())
                     png.writeImageToStream (imgMidi, *s);
+            }
+        }
+
+        // Tap Voice & Per-Tap Modulator + Filter Curve snapshot
+        {
+            setChoiceParam (pVoice, "tap0modTarget", 1); // LPF
+            setChoiceParam (pVoice, "tap0modWave", 0);   // Sine
+            setFloatParam (pVoice, "tap0modRate", 1.8f);
+            setFloatParam (pVoice, "tap0modDepth", 0.55f);
+            setFloatParam (pVoice, "tap0hiCut", 3600.0f);
+            setFloatParam (pVoice, "tap0loCut", 180.0f);
+            setFloatParam (pVoice, "tap0res", 0.58f);
+            if (auto tapVoiceSnap = edVoice.createTapVoiceCalloutForTest (0))
+            {
+                tapVoiceSnap->resized();
+                auto imgTv = tapVoiceSnap->createComponentSnapshot (tapVoiceSnap->getLocalBounds(), true, 2.0f);
+                const auto tvFile = outDir.getChildFile ("tap_voice_mod_filter.png");
+                tvFile.deleteFile();
+                if (auto s = tvFile.createOutputStream())
+                    png.writeImageToStream (imgTv, *s);
             }
         }
     }

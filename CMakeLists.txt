@@ -8,10 +8,35 @@ if(MSVC)
     add_compile_options(/utf-8 /EHsc)
 endif()
 
+option(MEGADELAY_BUILD_CLAP "Build CLAP plugin via clap-juce-extensions" ON)
+
 if(DEFINED JUCE_DIR)
     add_subdirectory("${JUCE_DIR}" JUCE EXCLUDE_FROM_ALL)
 else()
     add_subdirectory("$ENV{HOME}/JUCE" JUCE EXCLUDE_FROM_ALL)
+endif()
+
+if(MEGADELAY_BUILD_CLAP)
+    if(DEFINED CLAP_JUCE_EXT_DIR AND EXISTS "${CLAP_JUCE_EXT_DIR}/CMakeLists.txt")
+        add_subdirectory("${CLAP_JUCE_EXT_DIR}" clap-juce-extensions EXCLUDE_FROM_ALL)
+    else()
+        include(FetchContent)
+        FetchContent_Declare(
+            clap_juce_extensions
+            GIT_REPOSITORY https://github.com/free-audio/clap-juce-extensions.git
+            GIT_TAG 6da5b6dc5b3c342c99409410c2251c3f95a0b761
+            GIT_SUBMODULES_RECURSE TRUE
+        )
+        set(CLAP_JUCE_EXTENSIONS_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+        FetchContent_MakeAvailable(clap_juce_extensions)
+    endif()
+endif()
+
+set(MEGADELAY_FORMATS VST3 Standalone)
+set(MEGADELAY_PLUGINHOST_AU FALSE)
+if(APPLE)
+    list(APPEND MEGADELAY_FORMATS AU)
+    set(MEGADELAY_PLUGINHOST_AU TRUE)
 endif()
 
 set(MEGADELAY_STAMP_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/MegaDelayBuildStamp.h")
@@ -38,14 +63,25 @@ juce_add_plugin(MegaDelay
     EDITOR_WANTS_KEYBOARD_FOCUS TRUE
     VST3_CATEGORIES Fx Delay
     AU_MAIN_TYPE kAudioUnitType_Effect
-    PLUGINHOST_AU TRUE
+    PLUGINHOST_AU ${MEGADELAY_PLUGINHOST_AU}
     VST3_AUTO_MANIFEST TRUE
     MICROPHONE_PERMISSION_ENABLED TRUE
     MICROPHONE_PERMISSION_TEXT "MegaDelay uses audio input to process live audio."
     NEEDS_WEB_BROWSER FALSE
     NEEDS_CURL FALSE
-    FORMATS VST3 AU Standalone
+    FORMATS ${MEGADELAY_FORMATS}
 )
+
+if(MEGADELAY_BUILD_CLAP)
+    clap_juce_extensions_plugin(
+        TARGET MegaDelay
+        CLAP_ID "com.cwmoriarty.MegaDelay"
+        CLAP_FEATURES audio-effect delay multi-effects stereo
+        CLAP_MANUAL_URL "https://megadelay.com"
+        CLAP_SUPPORT_URL "https://github.com/cwmoriarty/megadelay/issues"
+        CLAP_USE_JUCE_PARAMETER_RANGES ON
+    )
+endif()
 
 target_sources(MegaDelay PRIVATE
     src/PluginHostSlot.cpp

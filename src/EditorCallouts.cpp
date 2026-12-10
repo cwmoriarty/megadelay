@@ -2957,7 +2957,7 @@ public:
         };
 
         juce::Path curve;
-        const int steps = 64;
+        const int steps = 96;
         for (int s = 0; s <= steps; ++s)
         {
             const float t = static_cast<float> (s) / static_cast<float> (steps);
@@ -2983,9 +2983,10 @@ public:
                 mag = svfMag (hz, loCut, qVal * 0.75f, 2) * svfMag (hz, loCut, qVal, 2);
             }
 
-            const float db = juce::jlimit (-24.0f, 16.0f, 20.0f * std::log10 (std::max (1.0e-4f, mag)));
+            const float db = juce::jlimit (-26.0f, 24.0f, 20.0f * std::log10 (std::max (1.0e-4f, mag)));
             const float x = plot.getX() + t * plot.getWidth();
-            const float y = juce::jlimit (plot.getY(), plot.getBottom(), midY - (db / 24.0f) * (plot.getHeight() * 0.55f));
+            const float y = juce::jlimit (plot.getY() + 1.0f, plot.getBottom() - 1.0f,
+                                          midY - (db / 26.0f) * (plot.getHeight() * 0.48f));
             if (s == 0) curve.startNewSubPath (x, y);
             else        curve.lineTo (x, y);
         }

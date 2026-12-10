@@ -297,23 +297,32 @@ struct CombBbdSpringConfig
     int springMode = 0;          // 0=Off, 1=Pre, 2=Post
     float springAmt = 0.0f;      // 0..1 spring-tank dispersion
     float tubeEnsembleAmt = 0.0f;// 0..1 sub-oscillator vintage tube ensemble chorus
+
+    // Polyphonic / MPE live MIDI chord voices (up to 4 simultaneous strings with per-voice bend/timbre/pressure)
+    int polyVoiceCount = 0;
+    std::array<float, 4> polyNotes { 69.0f, 69.0f, 69.0f, 69.0f };
+    std::array<float, 4> polyTimbre { 0.0f, 0.0f, 0.0f, 0.0f };
+    std::array<float, 4> polyPressure { 0.0f, 0.0f, 0.0f, 0.0f };
 };
 
 class KarplusModalCombEngine
 {
 public:
+    static constexpr int kMaxCombVoices = 4;
+
     void prepare (double sampleRate);
     void reset() noexcept;
     void processBlock (juce::AudioBuffer<float>& buffer, int numSamples, const CombBbdSpringConfig& cfg) noexcept;
 
 private:
     double sr = 48000.0;
-    juce::AudioBuffer<float> ring;
+    juce::AudioBuffer<float> ringL; // kMaxCombVoices x ringSize
+    juce::AudioBuffer<float> ringR; // kMaxCombVoices x ringSize
     int ringSize = 4096;
     int writeIdx = 0;
-    std::array<float, 2> prevDelayed { 0.0f, 0.0f };
-    std::array<float, 2> dcX1 { 0.0f, 0.0f };
-    std::array<float, 2> dcY1 { 0.0f, 0.0f };
+    std::array<std::array<float, 2>, kMaxCombVoices> prevDelayed {};
+    std::array<std::array<float, 2>, kMaxCombVoices> dcX1 {};
+    std::array<std::array<float, 2>, kMaxCombVoices> dcY1 {};
 };
 
 class RawBbdStageEngine
