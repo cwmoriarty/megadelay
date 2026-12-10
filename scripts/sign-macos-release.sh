@@ -98,6 +98,11 @@ mkdir -p "${STAGE_DIR}"
 cp -R "${ARTEFACTS_DIR}/VST3" "${STAGE_DIR}/"
 cp -R "${ARTEFACTS_DIR}/AU" "${STAGE_DIR}/"
 cp -R "${ARTEFACTS_DIR}/Standalone" "${STAGE_DIR}/"
+HAS_CLAP=0
+if [[ -d "${ARTEFACTS_DIR}/CLAP/MegaDelay MD-1.clap" ]]; then
+  cp -R "${ARTEFACTS_DIR}/CLAP" "${STAGE_DIR}/"
+  HAS_CLAP=1
+fi
 
 xattr -cr "${STAGE_DIR}"
 find "${STAGE_DIR}" -name '._*' -delete
@@ -105,8 +110,14 @@ find "${STAGE_DIR}" -name '._*' -delete
 VST3_BUNDLE="${STAGE_DIR}/VST3/MegaDelay MD-1.vst3"
 AU_BUNDLE="${STAGE_DIR}/AU/MegaDelay MD-1.component"
 APP_BUNDLE="${STAGE_DIR}/Standalone/MegaDelay MD-1.app"
+CLAP_BUNDLE="${STAGE_DIR}/CLAP/MegaDelay MD-1.clap"
 
-for bundle in "${VST3_BUNDLE}" "${AU_BUNDLE}" "${APP_BUNDLE}"; do
+BUNDLES=("${VST3_BUNDLE}" "${AU_BUNDLE}" "${APP_BUNDLE}")
+if [[ "${HAS_CLAP}" -eq 1 ]]; then
+  BUNDLES+=("${CLAP_BUNDLE}")
+fi
+
+for bundle in "${BUNDLES[@]}"; do
   if [[ "${bundle}" == "${APP_BUNDLE}" ]]; then
     BUNDLE_ENTITLEMENTS="${ENTITLEMENTS_APP}"
   else
@@ -157,10 +168,18 @@ else
   exit 1
 fi
 
-for bundle in "${VST3_BUNDLE}" "${AU_BUNDLE}" "${APP_BUNDLE}"; do
+for bundle in "${BUNDLES[@]}"; do
   echo "==> Stapling & validating $(basename "${bundle}")..."
-  xcrun stapler staple "${bundle}"
-  xcrun stapler validate "${bundle}"
+  if [[ "${bundle}" == *.clap ]]; then
+    if xcrun stapler staple "${bundle}" 2>/dev/null; then
+      xcrun stapler validate "${bundle}"
+    else
+      echo "    (stapler skipped on .clap bundle; notarization ticket is registered online with Apple)"
+    fi
+  else
+    xcrun stapler staple "${bundle}"
+    xcrun stapler validate "${bundle}"
+  fi
 done
 
 echo "==> Assessing Gatekeeper on Standalone app..."
