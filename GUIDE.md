@@ -1,6 +1,6 @@
 # MegaDelay MD-1 — User Guide
 
-Quick reference for controls, routing, and shortcuts in **MegaDelay MD-1** (`VST3`, `AU`, `Standalone`) — covering all Zone A, B, and C engines, 70 categorized Pedal Rigs, the Stompbox faceplate, and the Copicat tape-loop deck.
+Quick reference for controls, routing, and shortcuts in **MegaDelay MD-1** (`VST3`, `AU`, `CLAP`, `Standalone`) — covering all Zone A, B, and C engines, 70 categorized Pedal Rigs, the Stompbox faceplate, and the Copicat tape-loop deck.
 
 ## Top Bar
 - **Mega Delay MD-1 Badge**: Click to switch between the tap editor and the live **Signal Schematic** / **Circular Tape-Loop** routing view.
@@ -20,7 +20,7 @@ Quick reference for controls, routing, and shortcuts in **MegaDelay MD-1** (`VST
 
 ## Timeline, Tape Loop & Shortcuts
 - **Drag Taps (Timeline)**: Drag any tap flag left or right for continuous millisecond placement, or up and down for level (compensated for `TAPER` and accent curves). Hold `Shift` while dragging to snap to musical subdivisions.
-- **Tape Loop View (Copicat Deck)**: Displays a wide endless-tape transport with dual aluminum reels, a calibrated non-linear bottom sliding rail, unobstructed serial jumper arcs, and curved output patch cables fanned into `(+) -> OUTPUT`:
+- **Tape Loop View (Copicat Deck)**: Displays a wide endless-tape transport with dual aluminum reels, a live scrolling magnetic tape-signal flux ribbon along the playback span, a calibrated non-linear bottom sliding rail, unobstructed serial jumper arcs, and curved output patch cables fanned into `(+) -> OUTPUT`:
   - **Drag any head** left or right along the rail to change its delay time without grab-offset jumps (`Shift-drag` snaps to subdivisions and lights the live callout badge).
   - **Click any card-docked `MS` tab** (above each tap card) to type an exact millisecond value; **`Shift-click`** to quantize to the nearest subdivision.
   - **Drag any card** up or down to adjust its level, or single-click the card to rename the tap.
@@ -58,11 +58,14 @@ Seventy built-in circuit profiles (grouped under `Analog & BBD`, `Tape & Drum`, 
     - **`FLT`**: Switch per-tap filters between `12DB` HP/LP and resonant `24LP`, `24BP`, or `24HP` ladders.
     - **`BAND` & `CH`**: Per-tap crossover band (`Auto`, `Full`, `Low`, `High`) and stereo channel (`Auto`, `L/R`, `Mid`, `Side`, `Ping`).
     - **`MAC`**: Pick which hosted plugin parameter this tap sweeps with the global `MACRO` slider, plus `Min %` and `Max %` (set `Min > Max` to invert).
-    - **`MOD`**: Opens per-tap harmony and playhead controls:
+    - **`MOD`**: Opens per-tap filter response curve, harmony, playhead, and assignable modulation controls:
+      - **Live Filter Curve Preview**: Real-time `20 Hz–20 kHz` SVF response display synced to the tap's `LPF`, `HPF`, `RES`, and `FLT` mode.
       - **`DEGREE`**: Diatonic scale degree (`-7` to `+7`), quantized to the global `SCALE` and `ROOT` in `Voice -> Harm`.
       - **`DETUNE`**: Stereo micro-pitch detune (`±50 ct`), active on both forward and reverse playheads (`RevPitch`).
       - **`CLK RATE`**: Per-tap playhead clock multiplier/divider (`/4` to `4x`).
       - **`Transient Rev`**: Triggers reverse playback automatically on note onsets.
+      - **Per-Tap Modulator (`TARGET`, `WAVE`, `RATE`, `DEPTH`)**: Assignable per-tap LFO/envelope (`Sine`, `Tri`, `Env`, `S&H`, `0.05–12 Hz`) targeting `LPF`, `Pan`, `Gain`, `Pitch`, or `Disp`.
+    - **Right-Click Tap Strip**: Open the strip menu to **Copy**, **Paste**, **Move Earlier/Later** (swap adjacent taps), open **Tap Voice & Mod**, or **Reset Tap** (undo-tracked, preserving hosted plugins and custom names).
     - **`DISP` & `ATK`**: All-pass transient smear and slow-gear attack swell per tap.
 - **Always-Visible Controls**: Rotary `LPF`, `HPF`, `RES` (resonance), and `PAN` dials, plus per-tap `DB` level fader.
 
@@ -77,7 +80,7 @@ Seventy built-in circuit profiles (grouped under `Analog & BBD`, `Tape & Drum`, 
   - **`DAC`**: Repeat path voicing (`Clean`, `Tape`, `BBD`, `12-Bit`, `10-Bit`, `ADM`, `18-Bit` crossover grit, `8-Bit` crush, `PT2399` CMOS echo, `OilCan` resonant bandpass).
   - **`CLK`**: Delay clock multiplier (`1X`, `2X`, `4X`, `8X` — higher multipliers lower repeat sample rate for a darker, grittier tone; they do not extend max delay time).
 - **`DUCK`, `SC`, `FB Comp`, `Freeze`, `Loop`, `Dly Off`**:
-  - `DUCK` lowers wet repeats while input plays; **`SC`** switches the key source for `DUCK`, feedback `Gate`, and `Robot` envelopes from main input (`Int`) to the stereo **Sidechain** input bus (`Ext`). `FB Comp` tames runaway feedback.
+  - `DUCK` lowers wet repeats while input plays and shows a live gain-reduction meter bar underneath its slider (amber for internal key, green when external `SC` is active). **`SC`** switches the key source for `DUCK`, feedback `Gate`, and `Robot` envelopes from main input (`Int`) to the stereo **Sidechain** input bus (`Ext`). `FB Comp` tames runaway feedback.
   - `Freeze` locks the buffer; **`Loop`** sets freeze behavior (`Lock`, `Overdub`, `Replace`, or note-triggered `S&H` with `THRESH`), `1/2 Spd`, `Reverse`, and **`Post-FX`** placement (pre- vs. post-tap routing).
   - `Dly Off` sets zero base delay so MegaDelay runs as a multi-slot parallel/serial FX rack.
 - **`HOLD` (`Rubber`, `Brake`, `Warp`)**: Momentary performance switches — hold for octave-up time glide (`Rubber`), tape motor stop (`Brake`), or runaway feedback swell (`Warp`).
@@ -126,4 +129,4 @@ Each button lights its LED whenever any control inside is active.
   - **`Mem`**: 3-minute rolling memory scanner (`Mem Scan`, `Pos`, `Wander`, `Mix`), 300ms live loop-edit splice audition with `1 ms` start/end trim, `1V/Oct` MIDI pitch tracking, and click-free `Quant`/`Rand`/`RevJmp` buffer jumps.
   - **`Micro`**: `15–150 ms` granular micro-loop stutter, `Dropper`, `Trimmer`, cross-tap `Stretch Weave`, 16-step `Slicer`, sequential `Tap Scanner`, clocked `CD Skip`, `CMOS` bend, reel `Splices`/`Gene`/`Slide`/`Spar`, `8-Bit`/`A-Law` RAM scrub/bend, `2x` half-speed `Blur`, progressive `Overdub Wear`, `Motor Inertia`, `Dual-PT2399` chaos, and `Chroma` wavefolder.
   - **`Seq`**: Clocked 8-snapshot preset sequencer (`S1`–`S8` click recall / `Shift-click` capture, `Fill 8`, `Fwd`/`Pend`/`Rand`, glide), 2 assignable per-knob `Robot` modulators (`LFO`/`Env`/`RevEnv`/`Ramp`), `Net Warp`, `Echorec Swell Bus`, `Broken Tap` aging, and post-sum `Master Fuzz`.
-  - **`Comb`**: Calibrated `1V/Oct` Karplus-Strong & 16-tap modal comb (`Note`, `Decay`, `Color`, `Glimmer`, `Modal`), selectable raw BBD stage counts (`128`–`4096`) with AA bypass & clock bleed, `Pre`/`Post` spring tank & tube sub-oscillator ensemble, 5-mode note-tuned per-tap pitch bank (`WideBPF`, `NarrowBPF`, `Comb`, `FreqShft`, `ToneGen`), 3× arbitrary/nested `Tap -> Tap` feedback portals, feedback noise gate, independent return-path delay (`>= 20 ms`) & feel, and separate continuous `Dropouts` & `Dust`.
+  - **`Comb`**: Calibrated `1V/Oct` Karplus-Strong & 16-tap modal comb (`Note`, `Decay`, `Color`, `Glimmer`, `Modal`) with **4-voice polyphonic & MPE MIDI playability** (simultaneous chords drive parallel strings plus per-channel pitch bend, CC 74 timbre, and pressure; active chords also distribute across the 5-mode per-tap pitch bank), selectable raw BBD stage counts (`128`–`4096`) with AA bypass & clock bleed, `Pre`/`Post` spring tank & tube sub-oscillator ensemble, 5-mode note-tuned per-tap pitch bank (`WideBPF`, `NarrowBPF`, `Comb`, `FreqShft`, `ToneGen`), 3× arbitrary/nested `Tap -> Tap` feedback portals, feedback noise gate, independent return-path delay (`>= 20 ms`) & feel, and separate continuous `Dropouts` & `Dust`.
