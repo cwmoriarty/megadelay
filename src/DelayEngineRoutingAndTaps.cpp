@@ -599,6 +599,9 @@ void Layer3TapStrip::reset()
     transRevGate = 0.0f;
     apWriteIdx = { 0, 0, 0, 0 };
     tapFastEnv = 0.0f;
+    tapModPhase = 0.0;
+    tapModShVal = 0.0f;
+    tapModRng = 0x51a7c3d1u;
     tapAttackGain = 1.0f;
     envFollowState = 0.0f;
     silentSamples = 0;
@@ -979,7 +982,11 @@ void Layer3TapStrip::processBlock (juce::AudioBuffer<float>& stereoBuffer,
                                    float envFollowDepth,
                                    float envPanSign,
                                    juce::AudioBuffer<float>* outPreVstClean,
-                                   int playheadPitchMode)
+                                   int playheadPitchMode,
+                                   int tapModTarget,
+                                   int tapModWave,
+                                   float tapModRateHz,
+                                   float tapModDepth)
 {
     const int n = stereoBuffer.getNumSamples();
     if (n <= 0)
@@ -1005,14 +1012,59 @@ void Layer3TapStrip::processBlock (juce::AudioBuffer<float>& stereoBuffer,
         silentSamples = 0;
     }
 
+    // Per-tap assignable modulator (LFO Sine / Tri / Env / S&H -> LPF / Pan / Gain / Pitch / Disp)
+    const float safeTapModDepth = juce::jlimit (0.0f, 1.0f, tapModDepth);
+    float tapModSig = 0.0f;
+    if (tapModTarget > 0 && safeTapModDepth > 0.001f && sampleRate > 0.0)
+    {
+        const double rate = juce::jlimit (0.05, 12.0, static_cast<double> (tapModRateHz));
+        const double prevPh = tapModPhase;
+        tapModPhase += rate * static_cast<double> (n) / sampleRate;
+        if (tapModPhase >= 1.0)
+        {
+            tapModPhase -= std::floor (tapModPhase);
+            tapModRng = tapModRng * 1664525u + 1013904223u;
+            tapModShVal = static_cast<float> ((tapModRng >> 8) & 0xffffu) / 32767.5f - 1.0f;
+        }
+        else if (prevPh == 0.0 && tapModShVal == 0.0f)
+        {
+            tapModRng = tapModRng * 1664525u + 1013904223u;
+            tapModShVal = static_cast<float> ((tapModRng >> 8) & 0xffffu) / 32767.5f - 1.0f;
+        }
+
+        switch (tapModWave)
+        {
+            case 1: // Triangle
+                tapModSig = static_cast<float> (1.0 - 4.0 * std::abs (tapModPhase - 0.5));
+                break;
+            case 2: // Envelope (unipolar mapped to bipolar [-0.2..+1.0])
+                tapModSig = juce::jlimit (-1.0f, 1.0f, envFollowState * 1.2f - 0.1f);
+                break;
+            case 3: // Sample & Hold
+                tapModSig = tapModShVal;
+                break;
+            case 0: // Sine
+            default:
+                tapModSig = static_cast<float> (std::sin (juce::MathConstants<double>::twoPi * tapModPhase));
+                break;
+        }
+    }
+    const float tapModVal = tapModSig * safeTapModDepth;
+
     const float effEnvDepth = juce::jlimit (-1.0f, 1.0f, envFollowDepth);
     float modPan = pan;
     if (envFollowTarget == 2 && std::abs (effEnvDepth) > 0.001f)
-        modPan = juce::jlimit (-1.0f, 1.0f, pan + envFollowState * effEnvDepth * envPanSign * 0.90f);
+        modPan = juce::jlimit (-1.0f, 1.0f, modPan + envFollowState * effEnvDepth * envPanSign * 0.90f);
+    if (tapModTarget == 2 && safeTapModDepth > 0.001f)
+        modPan = juce::jlimit (-1.0f, 1.0f, modPan + tapModVal * 0.92f);
+
+    float modGain = gain;
+    if (tapModTarget == 3 && safeTapModDepth > 0.001f)
+        modGain = juce::jlimit (0.0f, 2.0f, gain * juce::jlimit (0.05f, 1.75f, 1.0f + tapModVal * 0.72f));
 
     const bool hasPlugin = slot.hasInstance();
     const float targetSlotWet = (hasPlugin && ! hostBypass) ? 1.0f : 0.0f;
-    const float targetGain = muted ? 0.0f : gain;
+    const float targetGain = muted ? 0.0f : modGain;
     const float targetPan = juce::jlimit (-1.0f, 1.0f, modPan);
 
     if (needsSnap)
@@ -1089,9 +1141,12 @@ void Layer3TapStrip::processBlock (juce::AudioBuffer<float>& stereoBuffer,
     }
 
     // 1. Per-tap Playhead Reverse, Transient-Reverse, Pitch & Stereo Micro-Pitch Detune (Grain / Eltro / Xing)
-    processPlayheadPitchAndReverse (stereoBuffer, n, reversePlayhead, pitchSemitones, detuneCents, transientReverse, playheadPitchMode);
+    const float effDetuneCents = (tapModTarget == 4 && safeTapModDepth > 0.001f)
+                                     ? juce::jlimit (-100.0f, 100.0f, detuneCents + tapModVal * 50.0f)
+                                     : detuneCents;
+    processPlayheadPitchAndReverse (stereoBuffer, n, reversePlayhead, pitchSemitones, effDetuneCents, transientReverse, playheadPitchMode);
 
-    // 2. Per-tap Filter (with optional Verbos envelope-follower cutoff modulation)
+    // 2. Per-tap Filter (with optional Verbos envelope-follower & per-tap LFO cutoff modulation)
     const float maxCutoff = static_cast<float> (sampleRate * 0.45);
     float effHiCut = hiCutHz;
     float effLoCut = loCutHz;
@@ -1103,6 +1158,14 @@ void Layer3TapStrip::processBlock (juce::AudioBuffer<float>& stereoBuffer,
             effLoCut = juce::jlimit (20.0f, maxCutoff, loCutHz * mult);
         else
             effHiCut = juce::jlimit (20.0f, maxCutoff, hiCutHz * mult);
+    }
+    if (tapModTarget == 1 && safeTapModDepth > 0.001f)
+    {
+        const float mult = std::pow (2.0f, tapModVal * 2.5f);
+        if (filterMode == 3)
+            effLoCut = juce::jlimit (20.0f, maxCutoff, effLoCut * mult);
+        else
+            effHiCut = juce::jlimit (20.0f, maxCutoff, effHiCut * mult);
     }
 
     const float safeRes = juce::jlimit (0.0f, 0.92f, filterResonance);
@@ -1151,7 +1214,10 @@ void Layer3TapStrip::processBlock (juce::AudioBuffer<float>& stereoBuffer,
     }
 
     // 3. Tera-style All-Pass Dispersion
-    processAllpassDispersion (stereoBuffer, n, dispersionAmount);
+    const float effDisp = (tapModTarget == 5 && safeTapModDepth > 0.001f)
+                              ? juce::jlimit (0.0f, 1.0f, dispersionAmount + tapModVal * 0.50f)
+                              : dispersionAmount;
+    processAllpassDispersion (stereoBuffer, n, effDisp);
 
     // Optional clean pre-VST copy for Pladask Tåken "Direct" external loop topology (VST colors direct output only)
     const bool captureCleanPreVst = (outPreVstClean != nullptr && outPreVstClean->getNumChannels() >= 2 && outPreVstClean->getNumSamples() >= n);

@@ -1668,6 +1668,7 @@ bool MegaDelayProcessor::performUndo()
     return true;
 }
 
+
 bool MegaDelayProcessor::performRedo()
 {
     QuickStateSnapshot targetSnap;
@@ -1685,5 +1686,161 @@ bool MegaDelayProcessor::performRedo()
     restoreQuickStateSnapshot (targetSnap);
     return true;
 }
+
+//==============================================================================
+// Tap Strip Copy / Paste / Swap / Move / Reset
+//==============================================================================
+namespace
+{
+constexpr std::array<const char*, 31> kAllTapParamSuffixes {{
+    "subdiv", "freeTime", "freeRatio", "bypass", "loCut", "hiCut", "pan", "phase",
+    "mute", "solo", "gain", "autoSleep", "serial", "reverse", "pitch", "fltMode",
+    "res", "disp", "attack", "band", "msMode", "macroMin", "macroMax", "scaleDeg",
+    "detune", "clkRate", "transRev", "modTarget", "modWave", "modRate", "modDepth"
+}};
+} // namespace
+
+MegaDelayProcessor::TapStripClipboard MegaDelayProcessor::captureTapStripData (int tapIndex) const
+{
+    TapStripClipboard data;
+    if (tapIndex < 0 || tapIndex >= kNumTaps)
+        return data;
+
+    data.valid = true;
+    data.normParams.reserve (kAllTapParamSuffixes.size());
+    for (const char* suf : kAllTapParamSuffixes)
+    {
+        if (auto* p = const_cast<juce::AudioProcessorValueTreeState&> (apvts).getParameter (tapParamId (tapIndex, suf)))
+            data.normParams.emplace_back (suf, p->getValue());
+    }
+    data.customName = getTapCustomName (tapIndex);
+    data.macroParamIndex = getTapMacroParamIndex (tapIndex);
+
+    const auto& slot = taps[static_cast<size_t> (tapIndex)].getSlot();
+    if (slot.hasInstance())
+    {
+        if (slot.getState (data.pluginDesc, data.pluginState))
+            data.hasPlugin = true;
+    }
+    return data;
+}
+
+void MegaDelayProcessor::applyTapStripData (int tapIndex, const TapStripClipboard& data, bool includePlugin)
+{
+    if (! data.valid || tapIndex < 0 || tapIndex >= kNumTaps)
+        return;
+
+    const juce::ScopedValueSetter<bool> undoGuard (suppressUndoCapture, true);
+    for (const auto& kv : data.normParams)
+    {
+        if (auto* p = apvts.getParameter (tapParamId (tapIndex, kv.first.toRawUTF8())))
+            p->setValueNotifyingHost (juce::jlimit (0.0f, 1.0f, kv.second));
+    }
+    setTapCustomName (tapIndex, data.customName);
+
+    if (includePlugin)
+    {
+        if (data.hasPlugin)
+        {
+            juce::String err;
+            const juce::MemoryBlock* initState = data.pluginState.getSize() > 0 ? &data.pluginState : nullptr;
+            taps[static_cast<size_t> (tapIndex)].getSlot().loadPlugin (
+                data.pluginDesc, formatManager, getPreparedSampleRate(), getPreparedBlockSize(),
+                &deletionPool, initState, &err);
+        }
+        else
+        {
+            clearPluginOnTap (tapIndex);
+        }
+    }
+    setTapMacroParamIndex (tapIndex, data.macroParamIndex);
+}
+
+void MegaDelayProcessor::copyTapStrip (int tapIndex)
+{
+    if (tapIndex < 0 || tapIndex >= kNumTaps)
+        return;
+    auto captured = captureTapStripData (tapIndex);
+    const juce::ScopedLock sl (tapClipboardLock);
+    tapClipboard = std::move (captured);
+}
+
+bool MegaDelayProcessor::hasTapStripClipboard() const
+{
+    const juce::ScopedLock sl (tapClipboardLock);
+    return tapClipboard.valid;
+}
+
+void MegaDelayProcessor::pasteTapStrip (int tapIndex, bool includePlugin)
+{
+    if (tapIndex < 0 || tapIndex >= kNumTaps)
+        return;
+    TapStripClipboard copy;
+    {
+        const juce::ScopedLock sl (tapClipboardLock);
+        if (! tapClipboard.valid)
+            return;
+        copy = tapClipboard;
+    }
+    recordUndoCheckpointNow();
+    applyTapStripData (tapIndex, copy, includePlugin);
+    recordUndoCheckpointNow();
+}
+
+void MegaDelayProcessor::swapTapStrips (int indexA, int indexB)
+{
+    if (indexA < 0 || indexA >= kNumTaps || indexB < 0 || indexB >= kNumTaps || indexA == indexB)
+        return;
+
+    recordUndoCheckpointNow();
+    auto dataA = captureTapStripData (indexA);
+    auto dataB = captureTapStripData (indexB);
+    applyTapStripData (indexA, dataB, true);
+    applyTapStripData (indexB, dataA, true);
+    recordUndoCheckpointNow();
+}
+
+void MegaDelayProcessor::moveTapStrip (int fromIndex, int toIndex)
+{
+    const int active = getActiveTapCount();
+    if (fromIndex < 0 || fromIndex >= active || toIndex < 0 || toIndex >= active || fromIndex == toIndex)
+        return;
+
+    recordUndoCheckpointNow();
+    const juce::ScopedValueSetter<bool> undoGuard (suppressUndoCapture, true);
+    auto moving = captureTapStripData (fromIndex);
+    if (fromIndex < toIndex)
+    {
+        for (int i = fromIndex; i < toIndex; ++i)
+            applyTapStripData (i, captureTapStripData (i + 1), true);
+    }
+    else
+    {
+        for (int i = fromIndex; i > toIndex; --i)
+            applyTapStripData (i, captureTapStripData (i - 1), true);
+    }
+    applyTapStripData (toIndex, moving, true);
+    suppressUndoCapture = false;
+    recordUndoCheckpointNow();
+}
+
+void MegaDelayProcessor::resetTapStrip (int tapIndex)
+{
+    if (tapIndex < 0 || tapIndex >= kNumTaps)
+        return;
+
+    recordUndoCheckpointNow();
+    const juce::ScopedValueSetter<bool> undoGuard (suppressUndoCapture, true);
+    for (const char* suf : kAllTapParamSuffixes)
+    {
+        if (auto* p = apvts.getParameter (tapParamId (tapIndex, suf)))
+            p->setValueNotifyingHost (p->getDefaultValue());
+    }
+    setTapCustomName (tapIndex, {});
+    setTapMacroParamIndex (tapIndex, -1);
+    suppressUndoCapture = false;
+    recordUndoCheckpointNow();
+}
+
 
 

@@ -364,6 +364,14 @@ void MegaDelayEditor::ZoneBDrawer::refreshMacroMapState()
         abMorphSlider.setAlpha (morphReady ? 1.0f : 0.42f);
         morphLabel.setAlpha (morphReady ? 1.0f : 0.48f);
     }
+
+    const float prevDuckGr = liveDuckGrDb;
+    const float incomingGr = proc.consumeDuckGainReductionDb();
+    liveDuckGrDb = juce::jmax (incomingGr, liveDuckGrDb * 0.78f);
+    if (liveDuckGrDb < 0.05f)
+        liveDuckGrDb = 0.0f;
+    if (std::abs (liveDuckGrDb - prevDuckGr) > 0.04f && ! duckSlider.getBounds().isEmpty())
+        repaint (duckSlider.getBounds().expanded (2));
 }
 
 void MegaDelayEditor::ZoneBDrawer::paint (juce::Graphics& g)
@@ -408,6 +416,24 @@ void MegaDelayEditor::ZoneBDrawer::paint (juce::Graphics& g)
         const float step = bounds.getHeight() / 5.0f;
         for (int i = 1; i < 5; ++i)
             g.drawHorizontalLine (juce::roundToInt (step * static_cast<float> (i)), face.getX() + 8.0f, face.getRight() - 8.0f);
+    }
+
+    // Live DUCK / SC gain-reduction meter bar nestled cleanly along the bottom edge of the DUCK slider
+    if (liveDuckGrDb > 0.08f && ! duckSlider.getBounds().isEmpty())
+    {
+        const auto db = duckSlider.getBounds().toFloat();
+        const float meterW = juce::jmax (16.0f, db.getWidth() - 48.0f);
+        const juce::Rectangle<float> track (db.getX() + 2.0f, db.getBottom() - 3.0f, meterW, 2.5f);
+        g.setColour (juce::Colour (kBgVfdScreen));
+        g.fillRoundedRectangle (track, 1.0f);
+
+        const float frac = juce::jlimit (0.0f, 1.0f, liveDuckGrDb / 18.0f);
+        const float fillW = track.getWidth() * frac;
+        const bool extSc = sidechainBtn.getToggleState();
+        const auto barCol = extSc ? juce::Colour (kAccentGreen) : juce::Colour (kSoloAmber);
+        const juce::Rectangle<float> fill (track.getRight() - fillW, track.getY(), fillW, track.getHeight());
+        g.setColour (barCol.withAlpha (0.92f));
+        g.fillRoundedRectangle (fill, 1.0f);
     }
 }
 
@@ -1264,6 +1290,37 @@ void MegaDelayEditor::TapStrip::mouseDown (const juce::MouseEvent& e)
         commitNameEdit();
     if (delayEditor != nullptr && ! delayEditor->getBounds().toFloat().contains (e.position))
         commitDelayEdit();
+
+    if (e.mods.isPopupMenu())
+    {
+        juce::PopupMenu menu;
+        const int activeTaps = proc.getActiveTapCount();
+        menu.addSectionHeader ("Tap " + juce::String (index + 1).paddedLeft ('0', 2));
+        menu.addItem (1, "Copy Tap Strip");
+        menu.addItem (2, "Paste Tap Strip", proc.hasTapStripClipboard());
+        menu.addSeparator();
+        menu.addItem (3, "Move Tap Earlier", index > 0);
+        menu.addItem (4, "Move Tap Later", index + 1 < activeTaps);
+        menu.addSeparator();
+        menu.addItem (5, "Open Tap Voice & Mod...");
+        menu.addItem (6, "Reset Tap to Default");
+
+        juce::Component::SafePointer<TapStrip> safeStrip (this);
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
+                            [safeStrip] (int id)
+                            {
+                                if (safeStrip == nullptr || id <= 0)
+                                    return;
+                                auto& p = safeStrip->proc;
+                                const int idx = safeStrip->index;
+                                if (id == 1)      p.copyTapStrip (idx);
+                                else if (id == 2) { p.pasteTapStrip (idx, true); safeStrip->editor.refreshAfterPresetLoaded(); }
+                                else if (id == 3) { p.moveTapStrip (idx, idx - 1); safeStrip->editor.refreshAfterPresetLoaded(); }
+                                else if (id == 4) { p.moveTapStrip (idx, idx + 1); safeStrip->editor.refreshAfterPresetLoaded(); }
+                                else if (id == 5) safeStrip->showTapVoiceCallout();
+                                else if (id == 6) { p.resetTapStrip (idx); safeStrip->editor.refreshAfterPresetLoaded(); }
+                            });
+    }
 }
 
 void MegaDelayEditor::TapStrip::mouseUp (const juce::MouseEvent& e)
@@ -1851,6 +1908,10 @@ void MegaDelayEditor::TapStrip::refreshDynamicState (bool guiWindowOpen)
             modLit = modLit || (juce::roundToInt (p->load (std::memory_order_relaxed)) != 3);
         if (const auto* p = apvts.getRawParameterValue (pfx + "transRev"))
             modLit = modLit || (p->load (std::memory_order_relaxed) > 0.5f);
+        const auto* mt = apvts.getRawParameterValue (pfx + "modTarget");
+        const auto* md = apvts.getRawParameterValue (pfx + "modDepth");
+        if (mt != nullptr && md != nullptr)
+            modLit = modLit || (juce::roundToInt (mt->load (std::memory_order_relaxed)) > 0 && md->load (std::memory_order_relaxed) > 0.005f);
     }
     if (static_cast<bool> (tapModBtn.getProperties()["chickletLedOn"]) != modLit)
     {

@@ -32,6 +32,7 @@ public:
     std::unique_ptr<juce::Component> createZoneCLabCalloutForTest (int initialTab = 0);
     std::unique_ptr<juce::Component> createMidiMapCalloutForTest();
     std::unique_ptr<juce::Component> createPresetBrowserCalloutForTest();
+    std::unique_ptr<juce::Component> createTapVoiceCalloutForTest (int tapIndex = 0);
     void showMidiMapCallout();
     void showPresetBrowserCallout();
     void showParamMidiLearnMenu (const juce::String& targetId, juce::Component& anchor);
@@ -253,6 +254,7 @@ private:
 
         std::array<float, 6> vertDividers { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
         int numRows = 4;
+        float liveDuckGrDb = 0.0f;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ZoneBDrawer)
     };

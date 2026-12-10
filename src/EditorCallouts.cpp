@@ -2892,16 +2892,140 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (HarmonyModCallout)
 };
 
+class TapFilterCurvePreview : public juce::Component,
+                              private juce::Timer
+{
+public:
+    TapFilterCurvePreview (MegaDelayProcessor& processor, int tapIdx)
+        : proc (&processor), tapIndex (tapIdx)
+    {
+        startTimerHz (15);
+    }
+
+    ~TapFilterCurvePreview() override { stopTimer(); }
+
+    void detach()
+    {
+        stopTimer();
+        proc = nullptr;
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto r = getLocalBounds().toFloat();
+        g.setColour (juce::Colour (kBgVfdScreen));
+        g.fillRoundedRectangle (r, 4.0f);
+        g.setColour (juce::Colour (kVfdBezel));
+        g.drawRoundedRectangle (r.reduced (0.5f), 4.0f, 1.0f);
+
+        const auto plot = r.reduced (6.0f, 5.0f);
+        const float midY = plot.getY() + plot.getHeight() * 0.52f; // 0 dB line
+
+        // Subtle log-frequency grid lines (100 Hz, 1 kHz, 10 kHz) and 0 dB line
+        g.setColour (juce::Colour (kBorderHair));
+        g.drawHorizontalLine (juce::roundToInt (midY), plot.getX(), plot.getRight());
+        auto freqToX = [&] (float hz) -> float
+        {
+            const float norm = std::log10 (juce::jlimit (20.0f, 20000.0f, hz) / 20.0f) / 3.0f;
+            return plot.getX() + norm * plot.getWidth();
+        };
+        for (float f : { 100.0f, 1000.0f, 10000.0f })
+            g.drawVerticalLine (juce::roundToInt (freqToX (f)), plot.getY(), plot.getBottom());
+
+        float loCut = 20.0f, hiCut = 20000.0f, res = 0.0f;
+        int fltMode = 0;
+        if (proc != nullptr)
+        {
+            const auto pfx = "tap" + juce::String (tapIndex);
+            auto& apvts = proc->getAPVTS();
+            if (auto* p = apvts.getRawParameterValue (pfx + "loCut"))   loCut = p->load (std::memory_order_relaxed);
+            if (auto* p = apvts.getRawParameterValue (pfx + "hiCut"))   hiCut = p->load (std::memory_order_relaxed);
+            if (auto* p = apvts.getRawParameterValue (pfx + "res"))     res = p->load (std::memory_order_relaxed);
+            if (auto* p = apvts.getRawParameterValue (pfx + "fltMode")) fltMode = juce::roundToInt (p->load (std::memory_order_relaxed));
+        }
+
+        const float qVal = 0.70710678f + juce::jlimit (0.0f, 0.92f, res) * 8.5f;
+        auto svfMag = [] (float f, float fc, float q, int type) -> float
+        {
+            const float w = f / juce::jmax (20.0f, fc);
+            const float w2 = w * w;
+            const float denom = std::sqrt ((1.0f - w2) * (1.0f - w2) + (w / q) * (w / q));
+            if (denom < 1.0e-5f) return 10.0f;
+            if (type == 0) return 1.0f / denom;        // LP
+            if (type == 1) return (w / q) / denom;     // BP
+            return w2 / denom;                         // HP
+        };
+
+        juce::Path curve;
+        const int steps = 64;
+        for (int s = 0; s <= steps; ++s)
+        {
+            const float t = static_cast<float> (s) / static_cast<float> (steps);
+            const float hz = 20.0f * std::pow (1000.0f, t);
+            float mag = 1.0f;
+            if (fltMode <= 0)
+            {
+                const bool lpfAct = hiCut < 19500.0f;
+                const bool hpfOnly = (! lpfAct) && (loCut > 25.0f);
+                mag *= svfMag (hz, loCut, hpfOnly ? qVal : 0.70710678f, 2);
+                mag *= svfMag (hz, hiCut, lpfAct ? qVal : 0.70710678f, 0);
+            }
+            else if (fltMode == 1) // 24 dB LP
+            {
+                mag = svfMag (hz, hiCut, qVal * 0.75f, 0) * svfMag (hz, hiCut, qVal, 0);
+            }
+            else if (fltMode == 2) // 24 dB BP
+            {
+                mag = svfMag (hz, hiCut, qVal * 0.75f, 1) * svfMag (hz, hiCut, qVal, 1);
+            }
+            else // 24 dB HP
+            {
+                mag = svfMag (hz, loCut, qVal * 0.75f, 2) * svfMag (hz, loCut, qVal, 2);
+            }
+
+            const float db = juce::jlimit (-24.0f, 16.0f, 20.0f * std::log10 (std::max (1.0e-4f, mag)));
+            const float x = plot.getX() + t * plot.getWidth();
+            const float y = juce::jlimit (plot.getY(), plot.getBottom(), midY - (db / 24.0f) * (plot.getHeight() * 0.55f));
+            if (s == 0) curve.startNewSubPath (x, y);
+            else        curve.lineTo (x, y);
+        }
+
+        // Fill subtle green glow underneath response curve
+        juce::Path fillPath (curve);
+        fillPath.lineTo (plot.getRight(), plot.getBottom());
+        fillPath.lineTo (plot.getX(), plot.getBottom());
+        fillPath.closeSubPath();
+        g.setColour (juce::Colour (kAccentGreen).withAlpha (0.14f));
+        g.fillPath (fillPath);
+
+        g.setColour (juce::Colour (kAccentGreen));
+        g.strokePath (curve, juce::PathStrokeType (1.6f));
+
+        // Tiny frequency tags
+        g.setFont (juce::FontOptions ("Google Sans", 8.5f, juce::Font::plain));
+        g.setColour (juce::Colour (kTextMuted));
+        g.drawText ("100", juce::roundToInt (freqToX (100.0f)) - 12, juce::roundToInt (plot.getBottom()) - 11, 24, 11, juce::Justification::centred, false);
+        g.drawText ("1K",  juce::roundToInt (freqToX (1000.0f)) - 10, juce::roundToInt (plot.getBottom()) - 11, 20, 11, juce::Justification::centred, false);
+        g.drawText ("10K", juce::roundToInt (freqToX (10000.0f)) - 12, juce::roundToInt (plot.getBottom()) - 11, 24, 11, juce::Justification::centred, false);
+    }
+
+private:
+    void timerCallback() override { repaint(); }
+
+    juce::WeakReference<MegaDelayProcessor> proc;
+    int tapIndex = 0;
+};
+
 class TapVoiceCallout : public EditorOwnedCallout
 {
 public:
     TapVoiceCallout (MegaDelayProcessor& processor, int tapIndex, std::function<void()> onChanged)
-        : proc (&processor), changedCallback (std::move (onChanged))
+        : proc (&processor), changedCallback (std::move (onChanged)), filterPreview (processor, tapIndex)
     {
         auto& apvts = processor.getAPVTS();
         const auto pfx = "tap" + juce::String (tapIndex);
 
-        headerLabel.setText ("TAP " + juce::String (tapIndex + 1).paddedLeft ('0', 2) + " PITCH & CLOCK", juce::dontSendNotification);
+        headerLabel.setText ("TAP " + juce::String (tapIndex + 1).paddedLeft ('0', 2) + " VOICE, FILTER & MOD", juce::dontSendNotification);
         configureSmallLabel (headerLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
         addAndMakeVisible (headerLabel);
 
@@ -2923,9 +3047,15 @@ public:
             rst (pfx + "detune", 0.0f);
             rst (pfx + "clkRate", 3.0f);
             rst (pfx + "transRev", 0.0f);
+            rst (pfx + "modTarget", 0.0f);
+            rst (pfx + "modWave", 0.0f);
+            rst (pfx + "modRate", 1.2f);
+            rst (pfx + "modDepth", 0.0f);
             if (changedCallback != nullptr) changedCallback();
         };
         addAndMakeVisible (resetBtn);
+
+        addAndMakeVisible (filterPreview);
 
         configureSmallLabel (degLbl, juce::Justification::centredLeft, 10.0f, juce::Colour (kTextSecond));
         addAndMakeVisible (degLbl);
@@ -2968,16 +3098,58 @@ public:
         transRevAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, pfx + "transRev", transRevBtn);
         transRevBtn.onClick = [this] { if (changedCallback != nullptr) changedCallback(); };
 
-        setSize (296, 152);
+        configureSmallLabel (modSecLbl, juce::Justification::centredLeft, 10.0f, juce::Colour (kAccentGreen));
+        addAndMakeVisible (modSecLbl);
+
+        configureSmallLabel (modTgtLbl, juce::Justification::centredLeft, 10.0f, juce::Colour (kTextSecond));
+        addAndMakeVisible (modTgtLbl);
+        configureVfdComboBox (modTgtBox, { "Off", "LPF", "Pan", "Gain", "Pitch", "Disp" }, "Tap modulator target");
+        addAndMakeVisible (modTgtBox);
+        modTgtAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, pfx + "modTarget", modTgtBox);
+        modTgtBox.onChange = [this] { if (changedCallback != nullptr) changedCallback(); };
+
+        configureSmallLabel (modWavLbl, juce::Justification::centredLeft, 10.0f, juce::Colour (kTextSecond));
+        addAndMakeVisible (modWavLbl);
+        configureVfdComboBox (modWavBox, { "Sine", "Tri", "Env", "S&H" }, "Tap modulator waveform");
+        addAndMakeVisible (modWavBox);
+        modWavAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, pfx + "modWave", modWavBox);
+        modWavBox.onChange = [this] { if (changedCallback != nullptr) changedCallback(); };
+
+        configureSmallLabel (modRateLbl, juce::Justification::centredLeft, 10.0f, juce::Colour (kTextSecond));
+        addAndMakeVisible (modRateLbl);
+        configureLinearSlider (modRateSl, juce::Slider::LinearHorizontal, 54, 18);
+        modRateSl.setTooltip ("Tap modulator rate");
+        addAndMakeVisible (modRateSl);
+        modRateAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, pfx + "modRate", modRateSl);
+        modRateSl.textFromValueFunction = [] (double v) { return juce::String (v, 2) + "Hz"; };
+        modRateSl.valueFromTextFunction = [] (const juce::String& t) { return juce::jlimit (0.05, 12.0, t.trimCharactersAtEnd ("hzHZ ").getDoubleValue()); };
+        modRateSl.updateText();
+        modRateSl.onValueChange = [this] { if (changedCallback != nullptr) changedCallback(); };
+
+        configureSmallLabel (modDepLbl, juce::Justification::centredLeft, 10.0f, juce::Colour (kTextSecond));
+        addAndMakeVisible (modDepLbl);
+        configureLinearSlider (modDepSl, juce::Slider::LinearHorizontal, 44, 18);
+        modDepSl.setTooltip ("Tap modulator depth");
+        addAndMakeVisible (modDepSl);
+        modDepAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, pfx + "modDepth", modDepSl);
+        configurePercentSliderFormatting (modDepSl);
+        modDepSl.updateText();
+        modDepSl.onValueChange = [this] { if (changedCallback != nullptr) changedCallback(); };
+
+        setSize (336, 338);
     }
 
     ~TapVoiceCallout() override { detachFromProcessor(); }
 
     void detachFromProcessor() override
     {
+        filterPreview.detach();
         resetBtn.onClick = nullptr; degSl.onValueChange = nullptr; detSl.onValueChange = nullptr;
         clkBox.onChange = nullptr; transRevBtn.onClick = nullptr;
+        modTgtBox.onChange = nullptr; modWavBox.onChange = nullptr;
+        modRateSl.onValueChange = nullptr; modDepSl.onValueChange = nullptr;
         degAtt.reset(); detAtt.reset(); clkAtt.reset(); transRevAtt.reset();
+        modTgtAtt.reset(); modWavAtt.reset(); modRateAtt.reset(); modDepAtt.reset();
         changedCallback = nullptr; proc = nullptr; setLookAndFeel (nullptr);
     }
 
@@ -2985,11 +3157,14 @@ public:
 
     void resized() override
     {
-        auto r = getLocalBounds().reduced (8);
+        auto r = getLocalBounds().reduced (10, 8);
         auto top = r.removeFromTop (20);
         resetBtn.setBounds (top.removeFromRight (52));
         headerLabel.setBounds (top);
         r.removeFromTop (5);
+
+        filterPreview.setBounds (r.removeFromTop (64));
+        r.removeFromTop (6);
 
         auto r1 = r.removeFromTop (24);
         degLbl.setBounds (r1.removeFromLeft (56));
@@ -3003,21 +3178,44 @@ public:
 
         auto r3 = r.removeFromTop (22);
         clkLbl.setBounds (r3.removeFromLeft (56));
-        clkBox.setBounds (r3);
-        r.removeFromTop (6);
+        clkBox.setBounds (r3.removeFromLeft (110));
+        r3.removeFromLeft (8);
+        transRevBtn.setBounds (r3);
+        r.removeFromTop (8);
 
-        transRevBtn.setBounds (r.removeFromTop (24));
+        modSecLbl.setBounds (r.removeFromTop (16));
+        r.removeFromTop (4);
+
+        auto r4 = r.removeFromTop (22);
+        modTgtLbl.setBounds (r4.removeFromLeft (56));
+        modTgtBox.setBounds (r4.removeFromLeft (98));
+        r4.removeFromLeft (8);
+        modWavLbl.setBounds (r4.removeFromLeft (44));
+        modWavBox.setBounds (r4);
+        r.removeFromTop (5);
+
+        auto r5 = r.removeFromTop (24);
+        modRateLbl.setBounds (r5.removeFromLeft (56));
+        modRateSl.setBounds (r5);
+        r.removeFromTop (4);
+
+        auto r6 = r.removeFromTop (24);
+        modDepLbl.setBounds (r6.removeFromLeft (56));
+        modDepSl.setBounds (r6);
     }
 
 private:
     juce::WeakReference<MegaDelayProcessor> proc;
     std::function<void()> changedCallback;
+    TapFilterCurvePreview filterPreview;
     juce::Label headerLabel, degLbl { {}, "DEGREE" }, detLbl { {}, "DETUNE" }, clkLbl { {}, "CLK RT" };
-    juce::TextButton resetBtn { "Reset" }, transRevBtn { "Transient Reverse" };
-    juce::Slider degSl, detSl;
-    juce::ComboBox clkBox;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> degAtt, detAtt;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> clkAtt;
+    juce::Label modSecLbl { {}, "PER-TAP MODULATOR" };
+    juce::Label modTgtLbl { {}, "TARGET" }, modWavLbl { {}, "WAVE" }, modRateLbl { {}, "RATE" }, modDepLbl { {}, "DEPTH" };
+    juce::TextButton resetBtn { "Reset" }, transRevBtn { "Trans Rev" };
+    juce::Slider degSl, detSl, modRateSl, modDepSl;
+    juce::ComboBox clkBox, modTgtBox, modWavBox;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> degAtt, detAtt, modRateAtt, modDepAtt;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> clkAtt, modTgtAtt, modWavAtt;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> transRevAtt;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TapVoiceCallout)
@@ -3305,3 +3503,12 @@ void MegaDelayEditor::showSavePresetCallout()
     box.setDismissalMouseClicksAreAlwaysConsumed (true);
 }
 
+
+
+std::unique_ptr<juce::Component> MegaDelayEditor::createTapVoiceCalloutForTest (int tapIndex)
+{
+    auto content = std::make_unique<TapVoiceCallout> (proc, tapIndex, nullptr);
+    content->setLookAndFeel (&lookAndFeel);
+    applyCalloutLabelMetrics (*content);
+    return content;
+}

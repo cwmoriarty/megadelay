@@ -1972,6 +1972,51 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
         g.drawLine (m0.x, m0.y, m1.x, m1.y, 1.25f);
     }
 
+    // Live scrolling magnetic tape-signal flux ribbon hugging the bottom playback span (REC -> right roller)
+    {
+        float tapeBins[MegaDelayProcessor::kTapeVisBins] {};
+        proc.copyTapeSignalHistory (tapeBins, MegaDelayProcessor::kTapeVisBins);
+        float maxBin = 0.0f;
+        for (float v : tapeBins)
+            maxBin = juce::jmax (maxBin, v);
+
+        const float sigX0 = loop.recX + 14.0f;
+        const float sigX1 = rightCx - 6.0f;
+        if (maxBin > 0.008f && sigX1 > sigX0 + 24.0f)
+        {
+            const float baseY = tapeBotY - 3.5f;
+            const float maxH = juce::jmin (14.0f, juce::jmax (6.0f, endR * 0.24f));
+            juce::Path ribbon;
+            ribbon.startNewSubPath (sigX0, baseY);
+            for (int binIdx = 0; binIdx < MegaDelayProcessor::kTapeVisBins; ++binIdx)
+            {
+                const float frac = static_cast<float> (binIdx) / static_cast<float> (MegaDelayProcessor::kTapeVisBins - 1);
+                const float bx = sigX0 + frac * (sigX1 - sigX0);
+                const float amp = std::sqrt (juce::jlimit (0.0f, 1.0f, tapeBins[binIdx]));
+                const float by = baseY - amp * maxH;
+                ribbon.lineTo (bx, by);
+            }
+            ribbon.lineTo (sigX1, baseY);
+            ribbon.closeSubPath();
+
+            g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.20f));
+            g.fillPath (ribbon);
+
+            juce::Path crest;
+            for (int binIdx = 0; binIdx < MegaDelayProcessor::kTapeVisBins; ++binIdx)
+            {
+                const float frac = static_cast<float> (binIdx) / static_cast<float> (MegaDelayProcessor::kTapeVisBins - 1);
+                const float bx = sigX0 + frac * (sigX1 - sigX0);
+                const float amp = std::sqrt (juce::jlimit (0.0f, 1.0f, tapeBins[binIdx]));
+                const float by = baseY - amp * maxH;
+                if (binIdx == 0) crest.startNewSubPath (bx, by);
+                else             crest.lineTo (bx, by);
+            }
+            g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.68f));
+            g.strokePath (crest, juce::PathStrokeType (1.15f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+    }
+
     // Feedback return pill & return chevron on the upper return span
     {
         const juce::Point<float> fbPt (cx + rx * 0.36f, tapeTopY - 3.0f);

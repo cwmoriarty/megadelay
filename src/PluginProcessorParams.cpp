@@ -912,6 +912,22 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
 
         layout.add (std::make_unique<juce::AudioParameterBool> (
             juce::ParameterID { tapParamId (i, "transRev"), 1 }, tapParamName (i, "Transient Reverse"), false));
+
+        layout.add (std::make_unique<juce::AudioParameterChoice> (
+            juce::ParameterID { tapParamId (i, "modTarget"), 1 }, tapParamName (i, "Mod Target"),
+            juce::StringArray { "Off", "LPF", "Pan", "Gain", "Pitch", "Disp" }, 0));
+
+        layout.add (std::make_unique<juce::AudioParameterChoice> (
+            juce::ParameterID { tapParamId (i, "modWave"), 1 }, tapParamName (i, "Mod Wave"),
+            juce::StringArray { "Sine", "Tri", "Env", "S&H" }, 0));
+
+        layout.add (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { tapParamId (i, "modRate"), 1 }, tapParamName (i, "Mod Rate"),
+            juce::NormalisableRange<float> (0.05f, 12.0f, 0.01f, 0.42f), 1.2f));
+
+        layout.add (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { tapParamId (i, "modDepth"), 1 }, tapParamName (i, "Mod Depth"),
+            juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
     }
 
     return layout;

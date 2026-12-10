@@ -371,6 +371,10 @@ MegaDelayProcessor::MegaDelayProcessor()
         rt.detune    = apvts.getRawParameterValue (tapParamId (i, "detune"));
         rt.clkRate   = apvts.getRawParameterValue (tapParamId (i, "clkRate"));
         rt.transRev  = apvts.getRawParameterValue (tapParamId (i, "transRev"));
+        rt.modTarget = apvts.getRawParameterValue (tapParamId (i, "modTarget"));
+        rt.modWave   = apvts.getRawParameterValue (tapParamId (i, "modWave"));
+        rt.modRate   = apvts.getRawParameterValue (tapParamId (i, "modRate"));
+        rt.modDepth  = apvts.getRawParameterValue (tapParamId (i, "modDepth"));
     }
 
     juce::addDefaultFormatsToManager (formatManager);
@@ -690,7 +694,35 @@ void MegaDelayProcessor::releaseResources()
         tap.reset();
         tap.getSlot().releaseResources();
     }
+    clearTapeSignalHistory();
     safety.reset();
+}
+
+void MegaDelayProcessor::clearTapeSignalHistory() noexcept
+{
+    for (auto& bin : tapeVisEnv)
+        bin.store (0.0f, std::memory_order_relaxed);
+    tapeVisWritePos.store (0, std::memory_order_release);
+    tapeVisSampAccum = 0;
+    tapeVisBinPeak = 0.0f;
+}
+
+void MegaDelayProcessor::copyTapeSignalHistory (float* dst, int count) const noexcept
+{
+    if (dst == nullptr || count <= 0)
+        return;
+
+    const int n = juce::jmin (count, kTapeVisBins);
+    const int wp = tapeVisWritePos.load (std::memory_order_acquire);
+    for (int i = 0; i < n; ++i)
+    {
+        int idx = wp - 1 - i;
+        while (idx < 0)
+            idx += kTapeVisBins;
+        dst[i] = tapeVisEnv[static_cast<size_t> (idx % kTapeVisBins)].load (std::memory_order_relaxed);
+    }
+    for (int i = n; i < count; ++i)
+        dst[i] = 0.0f;
 }
 
 void MegaDelayProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
@@ -863,6 +895,7 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
         serialPrevBuf.clear();
         wetAccum.clear();
         routing.reset();
+        clearTapeSignalHistory();
         safety.reset();
         for (auto& tap : taps)
             tap.reset();
@@ -1551,13 +1584,19 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
             }
         }
 
+        const int tModTgt = (rp.modTarget != nullptr) ? juce::roundToInt (rp.modTarget->load (std::memory_order_relaxed)) : 0;
+        const int tModWav = (rp.modWave != nullptr) ? juce::roundToInt (rp.modWave->load (std::memory_order_relaxed)) : 0;
+        const float tModRt = (rp.modRate != nullptr) ? rp.modRate->load (std::memory_order_relaxed) : 1.2f;
+        const float tModDep = (rp.modDepth != nullptr) ? rp.modDepth->load (std::memory_order_relaxed) : 0.0f;
+
         tap.processBlock (tapView, scratchMidi, activePlayHead, hostBypass,
                           loCutHz, hiCutHz, phaseFlip, pan, taperedGain, muted, autoSleep,
                           revPlay, pitchSemi, fltMode, fltRes, dispAmt, atkAmt,
                           effXoverBand, xoverFreqHz, effChanMode,
                           detuneCt, transRev, envTarget, envDepth, (i % 2 == 0) ? -1.0f : 1.0f,
                           directLoopTopo ? &preVstView : nullptr,
-                          playheadPitchMode);
+                          playheadPitchMode,
+                          tModTgt, tModWav, tModRt, tModDep);
 
         // Zone C (#29): Unified Note/Scale-Quantized 5-Mode Per-Tap Pitch Bank
         if (tapPitchResMode > 0 && tapPitchResMix > 0.0005f)
@@ -1752,6 +1791,28 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
     fbGateReturn.processBlock (fbView, n, fbGateThreshDb, fbGateHoldMs, fbGateRelMs, fbReturnDelayMs, fbReturnFeel, extKeyPtr);
     safety.processFeedbackReturn (fbView, n, feedbackAmt, fbComp, stereoMode, fbPolarity, crossFb, recPanAmt);
     clock.pushFeedback (fbView.getReadPointer (0), fbView.getReadPointer (1), n, freezeEnabled && ! looperPostFx);
+
+    // Update scrolling magnetic tape-signal visualizer ring (REC head flux = input send + recirculating feedback)
+    {
+        const float* fbL = fbView.getReadPointer (0);
+        const float* fbR = fbView.getReadPointer (1);
+        const int binSamples = juce::jmax (128, juce::roundToInt (sr / 60.0));
+        int wp = tapeVisWritePos.load (std::memory_order_relaxed);
+        for (int s = 0; s < n; ++s)
+        {
+            const float sigL = std::abs (sendL[s] + fbL[s]);
+            const float sigR = std::abs (sendR[s] + fbR[s]);
+            tapeVisBinPeak = juce::jmax (tapeVisBinPeak, sigL, sigR);
+            if (++tapeVisSampAccum >= binSamples)
+            {
+                tapeVisEnv[static_cast<size_t> (wp)].store (juce::jlimit (0.0f, 1.0f, tapeVisBinPeak), std::memory_order_relaxed);
+                wp = (wp + 1) % kTapeVisBins;
+                tapeVisSampAccum = 0;
+                tapeVisBinPeak = 0.0f;
+            }
+        }
+        tapeVisWritePos.store (wp, std::memory_order_release);
+    }
 
     // Apply Spectral FX (#8), Micro-Loops / Slicer (#9), Circuit-Bent / Reel Microsound / A-Law RAM (#28),
     // and Post Spring-Tank + Tube Ensemble (#27) on wet bus
@@ -1997,10 +2058,12 @@ bool MegaDelayProcessor::hasActiveTapZoneBEffects (int tapIndex) const noexcept
     const float det  = rp.detune != nullptr ? rp.detune->load (std::memory_order_relaxed) : 0.0f;
     const int clkR   = rp.clkRate != nullptr ? juce::roundToInt (rp.clkRate->load (std::memory_order_relaxed)) : 3;
     const bool tRev  = rp.transRev != nullptr && rp.transRev->load (std::memory_order_relaxed) > 0.5f;
+    const int modTgt = rp.modTarget != nullptr ? juce::roundToInt (rp.modTarget->load (std::memory_order_relaxed)) : 0;
+    const float modD = rp.modDepth != nullptr ? rp.modDepth->load (std::memory_order_relaxed) : 0.0f;
 
     return rev || (pitch != 3) || (flt != 0) || (disp > 0.01f) || (atk > 0.01f)
         || (band != 0) || (msMode != 0) || (sDeg != 0) || (std::abs (det) > 0.1f)
-        || (clkR != 3) || tRev
+        || (clkR != 3) || tRev || (modTgt > 0 && modD > 0.005f)
         || (getTapMacroParamIndex (tapIndex) >= 0)
         || (getTapMacroMin (tapIndex) > 0.005f) || (getTapMacroMax (tapIndex) < 0.995f);
 }

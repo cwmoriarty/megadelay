@@ -70,6 +70,10 @@ public:
 
     float consumeOutputPeakLinear() noexcept { return safety.consumeOutputPeakLinear(); }
     float consumeGainReductionDb() noexcept { return safety.consumeGainReductionDb(); }
+    float consumeDuckGainReductionDb() noexcept { return safety.consumeDuckGainReductionDb(); }
+
+    static constexpr int kTapeVisBins = 64;
+    void copyTapeSignalHistory (float* dst, int count) const noexcept;
 
     void setAllTapsSerialBlend (float blend);
     bool areAllActiveTapsSerial() const noexcept;
@@ -270,6 +274,14 @@ public:
 
     juce::String getTapCustomName (int tapIndex) const;
     void setTapCustomName (int tapIndex, const juce::String& newName);
+
+    // Tap strip copy/paste, swap/reorder, and reset (undo-tracked, preserves hosted plugins)
+    void copyTapStrip (int tapIndex);
+    bool hasTapStripClipboard() const;
+    void pasteTapStrip (int tapIndex, bool includePlugin = true);
+    void swapTapStrips (int indexA, int indexB);
+    void moveTapStrip (int fromIndex, int toIndex);
+    void resetTapStrip (int tapIndex);
 
     double getPreparedSampleRate() const noexcept { return preparedSampleRate.load (std::memory_order_acquire); }
     int getPreparedBlockSize() const noexcept { return preparedBlockSize.load (std::memory_order_acquire); }
@@ -545,6 +557,10 @@ private:
         std::atomic<float>* detune = nullptr;
         std::atomic<float>* clkRate = nullptr;
         std::atomic<float>* transRev = nullptr;
+        std::atomic<float>* modTarget = nullptr;
+        std::atomic<float>* modWave = nullptr;
+        std::atomic<float>* modRate = nullptr;
+        std::atomic<float>* modDepth = nullptr;
     };
 
     struct PendingTapRestore
@@ -723,6 +739,29 @@ private:
 
     std::array<std::atomic<float>, kNumTaps> tapCpuPct {};
     std::array<float, kNumTaps> tapCpuSmoothed {};
+
+    void clearTapeSignalHistory() noexcept;
+    std::array<std::atomic<float>, kTapeVisBins> tapeVisEnv {};
+    std::atomic<int> tapeVisWritePos { 0 };
+    int tapeVisSampAccum = 0;
+    float tapeVisBinPeak = 0.0f;
+
+    struct TapStripClipboard
+    {
+        bool valid = false;
+        std::vector<std::pair<juce::String, float>> normParams; // suffix -> normalized [0..1]
+        juce::String customName;
+        int macroParamIndex = -1;
+        bool hasPlugin = false;
+        juce::PluginDescription pluginDesc;
+        juce::MemoryBlock pluginState;
+    };
+
+    TapStripClipboard captureTapStripData (int tapIndex) const;
+    void applyTapStripData (int tapIndex, const TapStripClipboard& data, bool includePlugin);
+
+    mutable juce::CriticalSection tapClipboardLock;
+    TapStripClipboard tapClipboard;
 
     mutable juce::CriticalSection tapNamesLock;
     std::array<juce::String, kMaxTaps> customTapNames;

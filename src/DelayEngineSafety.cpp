@@ -152,6 +152,7 @@ void Layer4Safety::reset()
     panicFlag.store (false, std::memory_order_release);
     outputPeakLinear.store (0.0f, std::memory_order_release);
     gainReductionDb.store (0.0f, std::memory_order_release);
+    duckGainReductionDb.store (0.0f, std::memory_order_release);
 }
 
 void Layer4Safety::processWetToneAndOctaves (juce::AudioBuffer<float>& wetBuffer,
@@ -717,6 +718,7 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
     };
 
     float prePeak = 0.0f;
+    float maxDuckGrDb = 0.0f;
 
     for (int i = 0; i < numSamples; ++i)
     {
@@ -732,6 +734,11 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
             duckEnv = (dryPk > duckEnv) ? (duckAtt * duckEnv + (1.0f - duckAtt) * dryPk)
                                         : (duckRel * duckEnv + (1.0f - duckRel) * dryPk);
             duckGain = 1.0f / (1.0f + safeDuck * duckEnv * 9.0f);
+            if (duckGain < 0.999f)
+            {
+                const float grDb = juce::jlimit (0.0f, 24.0f, -20.0f * std::log10 (juce::jmax (1.0e-4f, duckGain)));
+                maxDuckGrDb = juce::jmax (maxDuckGrDb, grDb);
+            }
         }
 
         const float wetG = smoothMix.getNextValue() * duckGain;
@@ -856,6 +863,8 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
     atomicMax (outputPeakLinear, postPeak);
     if (prePeak > brickwallCeiling && prePeak > postPeak && postPeak > 1.0e-6f)
         atomicMax (gainReductionDb, juce::Decibels::gainToDecibels (prePeak / postPeak));
+    if (maxDuckGrDb > 0.05f)
+        atomicMax (duckGainReductionDb, maxDuckGrDb);
 }
 
 void Layer4Safety::processSpectralFx (juce::AudioBuffer<float>& wetBuffer,

@@ -526,7 +526,11 @@ public:
                        float envFollowDepth = 0.0f,
                        float envPanSign = 1.0f,
                        juce::AudioBuffer<float>* outPreVstClean = nullptr,
-                       int playheadPitchMode = 0);
+                       int playheadPitchMode = 0,
+                       int tapModTarget = 0,
+                       int tapModWave = 0,
+                       float tapModRateHz = 1.2f,
+                       float tapModDepth = 0.0f);
 
     HostedSlot& getSlot() noexcept { return slot; }
     const HostedSlot& getSlot() const noexcept { return slot; }
@@ -599,6 +603,9 @@ private:
     float tapFastEnv = 0.0f;
     float tapAttackGain = 1.0f;
     float envFollowState = 0.0f;
+    double tapModPhase = 0.0;
+    float tapModShVal = 0.0f;
+    uint32_t tapModRng = 0x51a7c3d1u;
 
     juce::SmoothedValue<float> smoothGain;
     juce::SmoothedValue<float> smoothPan;
@@ -700,6 +707,7 @@ public:
 
     float consumeOutputPeakLinear() noexcept { return outputPeakLinear.exchange (0.0f, std::memory_order_acq_rel); }
     float consumeGainReductionDb() noexcept { return gainReductionDb.exchange (0.0f, std::memory_order_acq_rel); }
+    float consumeDuckGainReductionDb() noexcept { return duckGainReductionDb.exchange (0.0f, std::memory_order_acq_rel); }
 
     static inline float sanitizeSample (float x) noexcept
     {
@@ -799,4 +807,5 @@ private:
     std::atomic<bool> panicFlag { false };
     std::atomic<float> outputPeakLinear { 0.0f };
     std::atomic<float> gainReductionDb { 0.0f };
+    std::atomic<float> duckGainReductionDb { 0.0f };
 };
