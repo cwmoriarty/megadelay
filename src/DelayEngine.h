@@ -285,6 +285,11 @@ public:
                               float delaySamplesR,
                               float& outL,
                               float& outR) const noexcept;
+    void readTapBlockStereo (int numSamples,
+                             const float* delaySamplesL,
+                             const float* delaySamplesR,
+                             float* outL,
+                             float* outR) const noexcept;
 
     float getMaxDelaySamples() const noexcept { return maxDelaySamples.load (std::memory_order_relaxed); }
     double getSampleRate() const noexcept { return sampleRate; }
@@ -359,6 +364,16 @@ private:
     std::array<float, 2> eraLpTilt { 0.0f, 0.0f };
     std::array<float, 2> oilCanHp  { 0.0f, 0.0f };
     std::array<float, 2> oilCanBp  { 0.0f, 0.0f };
+
+    // Precomputed sample-rate DAC filter coefficients (eliminates per-sample std::exp)
+    float dacTapeCoeff = 0.65f;
+    float dacBbdCoeff = 0.39f;
+    float dac10BitCoeff = 0.78f;
+    float dac18BitCoeff = 0.86f;
+    float dac8BitCoeff = 0.72f;
+    float dacPtCoeff = 0.33f;
+    float dacOilHpCoeff = 0.025f;
+    float dacOilLpCoeff = 0.29f;
 
     // Zone C (#6): Extended clock modulation state
     double extLfoPhaseA = 0.0;
@@ -606,6 +621,22 @@ private:
     double tapModPhase = 0.0;
     float tapModShVal = 0.0f;
     uint32_t tapModRng = 0x51a7c3d1u;
+
+    // Precomputed sample-rate envelope coefficients & cached SVF parameters (avoid redundant std::exp/std::tan)
+    float cachedTrFastAtt = 0.99f;
+    float cachedTrSlowRel = 0.999f;
+    float cachedTrGateDecay = 0.9999f;
+    float cachedTapFastAtt = 0.85f;
+    float cachedTapFastRel = 0.999f;
+    int cachedEnvBlockLen = 0;
+    float cachedEnvAtt = 0.75f;
+    float cachedEnvRel = 0.97f;
+    int cachedFltMode = -1;
+    float cachedLoCutHz = -1.0f;
+    float cachedHiCutHz = -1.0f;
+    float cachedResQ = -1.0f;
+    bool cachedLoActive = false;
+    bool cachedHiActive = false;
 
     juce::SmoothedValue<float> smoothGain;
     juce::SmoothedValue<float> smoothPan;

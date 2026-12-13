@@ -6320,32 +6320,33 @@ int main (int argc, char** argv)
 
     if (argc >= 2 && juce::String (argv[1]) == "--bench-cpu")
     {
-        auto benchScenario = [] (const char* label, std::function<void (MegaDelayProcessor&)> setup)
+        auto benchScenario = [] (const char* label, int blkSize, std::function<void (MegaDelayProcessor&)> setup)
         {
             MegaDelayProcessor p;
-            p.prepareToPlay (48000.0, 128);
+            p.prepareToPlay (48000.0, blkSize);
             setup (p);
             juce::MidiBuffer midi;
-            juce::AudioBuffer<float> buf (2, 128);
+            juce::AudioBuffer<float> buf (2, blkSize);
             // Warmup 100 blocks
             for (int b = 0; b < 100; ++b)
             {
-                for (int s = 0; s < 128; ++s)
+                for (int s = 0; s < blkSize; ++s)
                 {
-                    const float v = 0.25f * std::sin (0.09f * static_cast<float> (b * 128 + s));
+                    const float v = 0.25f * std::sin (0.09f * static_cast<float> (b * blkSize + s));
                     buf.setSample (0, s, v);
                     buf.setSample (1, s, v);
                 }
                 p.processBlock (buf, midi);
             }
-            const int blocks = 3750; // 10.0 seconds @ 48kHz / 128
+            const int blocks = 480000 / blkSize; // 10.0 seconds @ 48kHz
+            const double budgetUs = (static_cast<double> (blkSize) / 48000.0) * 1.0e6;
             double maxBlockUs = 0.0;
             const auto t0 = std::chrono::steady_clock::now();
             for (int b = 0; b < blocks; ++b)
             {
-                for (int s = 0; s < 128; ++s)
+                for (int s = 0; s < blkSize; ++s)
                 {
-                    const float v = 0.25f * std::sin (0.09f * static_cast<float> (b * 128 + s));
+                    const float v = 0.25f * std::sin (0.09f * static_cast<float> (b * blkSize + s));
                     buf.setSample (0, s, v);
                     buf.setSample (1, s, v);
                 }
@@ -6356,15 +6357,15 @@ int main (int argc, char** argv)
             }
             const double totalMs = std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - t0).count();
             const double cpuPct = (totalMs / 10000.0) * 100.0;
-            std::printf ("%-36s | total=%7.1f ms / 10000 ms | CPU=%5.2f%% | maxBlock=%6.1f us (budget 2667 us)\n",
-                         label, totalMs, cpuPct, maxBlockUs);
+            std::printf ("%-36s [%3d] | total=%7.1f ms / 10000 ms | CPU=%5.2f%% | maxBlock=%6.1f us (budget %4.0f us)\n",
+                         label, blkSize, totalMs, cpuPct, maxBlockUs, budgetUs);
         };
 
-        benchScenario ("Baseline 4-tap clean", [] (MegaDelayProcessor& p) {
+        auto setupClean = [] (MegaDelayProcessor& p) {
             p.setActiveTapCount (4);
             setFloatParam (p, "feedback", 0.45f);
-        });
-        benchScenario ("16-tap full Zone A+B", [] (MegaDelayProcessor& p) {
+        };
+        auto setupZoneAB = [] (MegaDelayProcessor& p) {
             p.setActiveTapCount (16);
             setFloatParam (p, "feedback", 0.55f);
             setBoolParam (p, "fbAllTaps", true);
@@ -6384,8 +6385,8 @@ int main (int argc, char** argv)
                 setChoiceParam (p, "tap" + juce::String (i) + "pitch", (i % 2 == 0) ? 7 : 3);
                 setBoolParam (p, "tap" + juce::String (i) + "reverse", (i % 3 == 0));
             }
-        });
-        benchScenario ("16-tap worst-case Zone A+B+C ALL ON", [] (MegaDelayProcessor& p) {
+        };
+        auto setupWorstCase = [] (MegaDelayProcessor& p) {
             p.setActiveTapCount (16);
             setFloatParam (p, "feedback", 0.55f);
             setBoolParam (p, "fbAllTaps", true);
@@ -6430,7 +6431,14 @@ int main (int argc, char** argv)
                 setChoiceParam (p, "tap" + juce::String (i) + "pitch", (i % 2 == 0) ? 7 : 3);
                 setBoolParam (p, "tap" + juce::String (i) + "reverse", (i % 3 == 0));
             }
-        });
+        };
+
+        for (int bs : { 128, 64, 32 })
+        {
+            benchScenario ("Baseline 4-tap clean", bs, setupClean);
+            benchScenario ("16-tap full Zone A+B", bs, setupZoneAB);
+            benchScenario ("16-tap worst-case Zone A+B+C ALL ON", bs, setupWorstCase);
+        }
         return 0;
     }
 

@@ -402,6 +402,69 @@ void Layer2Routing::fillTapInputStereo (int tapIndex,
 
     fadeActive[idx] = false;
 
+    if (numSamples <= kMaxInternalChunk)
+    {
+        float dLBuf[kMaxInternalChunk];
+        float dRBuf[kMaxInternalChunk];
+        if (! smoothL.isSmoothing() && ! smoothR.isSmoothing())
+        {
+            const float cL = smoothL.getCurrentValue() + pdcClockOffsetSamples;
+            const float cR = smoothR.getCurrentValue() + pdcClockOffsetSamples;
+            for (int s = 0; s < numSamples; ++s)
+            {
+                dLBuf[s] = cL;
+                dRBuf[s] = cR;
+            }
+        }
+        else
+        {
+            for (int s = 0; s < numSamples; ++s)
+            {
+                dLBuf[s] = smoothL.getNextValue() + pdcClockOffsetSamples;
+                dRBuf[s] = smoothR.getNextValue() + pdcClockOffsetSamples;
+            }
+        }
+
+        clock.readTapBlockStereo (numSamples, dLBuf, dRBuf, outL, outR);
+
+        if (tapIndex == 0)
+        {
+            serialSmoother.skip (numSamples);
+        }
+        else if (! serialSmoother.isSmoothing())
+        {
+            const float sb = serialSmoother.getCurrentValue();
+            if (sb >= 0.9999f)
+            {
+                std::copy (prevL, prevL + numSamples, outL);
+                std::copy (prevR, prevR + numSamples, outR);
+            }
+            else if (sb > 0.0001f)
+            {
+                const float invSb = 1.0f - sb;
+                for (int s = 0; s < numSamples; ++s)
+                {
+                    outL[s] = outL[s] * invSb + prevL[s] * sb;
+                    outR[s] = outR[s] * invSb + prevR[s] * sb;
+                }
+            }
+        }
+        else
+        {
+            for (int s = 0; s < numSamples; ++s)
+            {
+                const float sb = serialSmoother.getNextValue();
+                const float invSb = 1.0f - sb;
+                outL[s] = outL[s] * invSb + prevL[s] * sb;
+                outR[s] = outR[s] * invSb + prevR[s] * sb;
+            }
+        }
+
+        fadeHeadAL[idx] = smoothL.getCurrentValue();
+        fadeHeadAR[idx] = smoothR.getCurrentValue();
+        return;
+    }
+
     if (tapIndex == 0)
     {
         for (int s = 0; s < numSamples; ++s)
@@ -569,6 +632,13 @@ void Layer3TapStrip::prepare (double sr, int maxBlock)
     slotWetMix.reset (sampleRate, 0.015);
     slotWetMix.setCurrentAndTargetValue (slot.hasInstance() ? 1.0f : 0.0f);
 
+    cachedTrFastAtt   = static_cast<float> (std::exp (-1.0 / (0.002 * sampleRate)));
+    cachedTrSlowRel   = static_cast<float> (std::exp (-1.0 / (0.045 * sampleRate)));
+    cachedTrGateDecay = static_cast<float> (std::exp (-1.0 / (0.32 * sampleRate)));
+    cachedTapFastAtt  = static_cast<float> (std::exp (-1.0 / (0.000128 * sampleRate)));
+    cachedTapFastRel  = static_cast<float> (std::exp (-1.0 / (0.0260 * sampleRate)));
+    cachedEnvBlockLen = 0;
+
     reset();
     slot.prepare (sampleRate, safeMaxBlock);
 }
@@ -606,6 +676,12 @@ void Layer3TapStrip::reset()
     envFollowState = 0.0f;
     silentSamples = 0;
     needsSnap = true;
+    cachedFltMode = -1;
+    cachedLoCutHz = -1.0f;
+    cachedHiCutHz = -1.0f;
+    cachedResQ = -1.0f;
+    cachedLoActive = false;
+    cachedHiActive = false;
     sleeping.store (false, std::memory_order_release);
     outputPeakLinear.store (0.0f, std::memory_order_release);
     envelopeLevel.store (0.0f, std::memory_order_relaxed);
@@ -669,9 +745,9 @@ void Layer3TapStrip::processPlayheadPitchAndReverse (juce::AudioBuffer<float>& b
     const double ratioR = std::pow (2.0, (baseSemi - static_cast<double> (safeDetune) * 0.01) / 12.0);
     const double invWin = 1.0 / static_cast<double> (grainWindowSamples);
 
-    const float trFastAtt = static_cast<float> (std::exp (-1.0 / (0.002 * sampleRate)));
-    const float trSlowRel = static_cast<float> (std::exp (-1.0 / (0.045 * sampleRate)));
-    const float trGateDecay = static_cast<float> (std::exp (-1.0 / (0.32 * sampleRate)));
+    const float trFastAtt = cachedTrFastAtt;
+    const float trSlowRel = cachedTrSlowRel;
+    const float trGateDecay = cachedTrGateDecay;
 
     const int bufLen = grainBufLen;
     auto readGrainInterp = [bufLen] (const float* ring, int writePos, double delaySamp) noexcept -> float
@@ -740,20 +816,23 @@ void Layer3TapStrip::processPlayheadPitchAndReverse (juce::AudioBuffer<float>& b
             };
 
             float sumWL = 0.0f, sumWR = 0.0f;
+            const double winD = static_cast<double> (grainWindowSamples);
             for (int h = 0; h < 4; ++h)
             {
-                const double pL = std::fmod (grainPhaseL + 0.25 * static_cast<double> (h), 1.0);
+                double pL = grainPhaseL + 0.25 * static_cast<double> (h);
+                if (pL >= 1.0) pL -= 1.0;
                 const float wL = evalRotaryHead (pL);
                 if (wL > 0.0001f)
                 {
-                    outGL += readGrainInterp (gL, grainWritePos, 32.0 + pL * static_cast<double> (grainWindowSamples)) * wL;
+                    outGL += readGrainInterp (gL, grainWritePos, 32.0 + pL * winD) * wL;
                     sumWL += wL;
                 }
-                const double pR = std::fmod (grainPhaseR + 0.25 * static_cast<double> (h), 1.0);
+                double pR = grainPhaseR + 0.25 * static_cast<double> (h);
+                if (pR >= 1.0) pR -= 1.0;
                 const float wR = evalRotaryHead (pR);
                 if (wR > 0.0001f)
                 {
-                    outGR += readGrainInterp (gR, grainWritePos, 32.0 + pR * static_cast<double> (grainWindowSamples)) * wR;
+                    outGR += readGrainInterp (gR, grainWritePos, 32.0 + pR * winD) * wR;
                     sumWR += wR;
                 }
             }
@@ -824,26 +903,37 @@ void Layer3TapStrip::processPlayheadPitchAndReverse (juce::AudioBuffer<float>& b
             outGL = stepXingChannel (gL, xingDelayL, xingOldDelayL, xingFadePosL, rateL);
             outGR = stepXingChannel (gR, xingDelayR, xingOldDelayR, xingFadePosR, rateR);
         }
-        else // Default dual-Hann granular pitch/reverse
+        else // Default dual-Hann granular pitch/reverse (sin^2(pi*(p+0.5)) == 1 - sin^2(pi*p))
         {
             grainPhaseL += (1.0 - signedL) * invWin;
             grainPhaseL -= std::floor (grainPhaseL);
             grainPhaseR += (1.0 - signedR) * invWin;
             grainPhaseR -= std::floor (grainPhaseR);
 
+            const double winD = static_cast<double> (grainWindowSamples);
             const double pAL = grainPhaseL;
-            const double pBL = std::fmod (grainPhaseL + 0.5, 1.0);
+            const double pBL = (pAL >= 0.5) ? (pAL - 0.5) : (pAL + 0.5);
             const float sAL = static_cast<float> (std::sin (juce::MathConstants<double>::pi * pAL));
-            const float sBL = static_cast<float> (std::sin (juce::MathConstants<double>::pi * pBL));
-            outGL = readGrainInterp (gL, grainWritePos, 32.0 + pAL * static_cast<double> (grainWindowSamples)) * (sAL * sAL)
-                  + readGrainInterp (gL, grainWritePos, 32.0 + pBL * static_cast<double> (grainWindowSamples)) * (sBL * sBL);
+            const float wAL = sAL * sAL;
+            const float wBL = 1.0f - wAL;
+            outGL = readGrainInterp (gL, grainWritePos, 32.0 + pAL * winD) * wAL
+                  + readGrainInterp (gL, grainWritePos, 32.0 + pBL * winD) * wBL;
 
-            const double pAR = grainPhaseR;
-            const double pBR = std::fmod (grainPhaseR + 0.5, 1.0);
-            const float sAR = static_cast<float> (std::sin (juce::MathConstants<double>::pi * pAR));
-            const float sBR = static_cast<float> (std::sin (juce::MathConstants<double>::pi * pBR));
-            outGR = readGrainInterp (gR, grainWritePos, 32.0 + pAR * static_cast<double> (grainWindowSamples)) * (sAR * sAR)
-                  + readGrainInterp (gR, grainWritePos, 32.0 + pBR * static_cast<double> (grainWindowSamples)) * (sBR * sBR);
+            if (! hasDetune && std::abs (grainPhaseR - grainPhaseL) < 1.0e-9)
+            {
+                outGR = readGrainInterp (gR, grainWritePos, 32.0 + pAL * winD) * wAL
+                      + readGrainInterp (gR, grainWritePos, 32.0 + pBL * winD) * wBL;
+            }
+            else
+            {
+                const double pAR = grainPhaseR;
+                const double pBR = (pAR >= 0.5) ? (pAR - 0.5) : (pAR + 0.5);
+                const float sAR = static_cast<float> (std::sin (juce::MathConstants<double>::pi * pAR));
+                const float wAR = sAR * sAR;
+                const float wBR = 1.0f - wAR;
+                outGR = readGrainInterp (gR, grainWritePos, 32.0 + pAR * winD) * wAR
+                      + readGrainInterp (gR, grainWritePos, 32.0 + pBR * winD) * wBR;
+            }
         }
 
         if (transientReverse && ! reverse && pitchSemitones == 0 && ! hasDetune)
@@ -913,8 +1003,8 @@ void Layer3TapStrip::processAttackSoftener (juce::AudioBuffer<float>& buf, int n
     const float amt = juce::jlimit (0.0f, 1.0f, attackAmt);
     const double riseSec = 0.008 + static_cast<double> (amt) * 0.34;
     const float riseCoeff = static_cast<float> (1.0 - std::exp (-1.0 / (riseSec * sampleRate)));
-    const float tapFastAtt = static_cast<float> (std::exp (-1.0 / (0.000128 * sampleRate)));
-    const float tapFastRel = static_cast<float> (std::exp (-1.0 / (0.0260 * sampleRate)));
+    const float tapFastAtt = cachedTapFastAtt;
+    const float tapFastRel = cachedTapFastRel;
 
     float* l = buf.getWritePointer (0);
     float* r = buf.getWritePointer (1);
@@ -993,16 +1083,22 @@ void Layer3TapStrip::processBlock (juce::AudioBuffer<float>& stereoBuffer,
         return;
 
     constexpr float kSleepThresholdLin = 1.0e-4f; // -80 dBFS
-    const float inRms = computeRms (stereoBuffer, n);
+    const bool needInputRms = autoSleepEnabled || (envFollowTarget > 0) || (tapModTarget > 0 && tapModWave == 2);
+    const float inRms = needInputRms ? computeRms (stereoBuffer, n) : 0.0f;
 
     // Update Verbos-style per-tap envelope follower (smooth attack ~5 ms, release ~120 ms)
+    if (envFollowTarget > 0 || (tapModTarget > 0 && tapModWave == 2))
     {
-        const float att = static_cast<float> (std::exp (-static_cast<double> (n) / (0.005 * sampleRate)));
-        const float rel = static_cast<float> (std::exp (-static_cast<double> (n) / (0.120 * sampleRate)));
+        if (cachedEnvBlockLen != n)
+        {
+            cachedEnvAtt = static_cast<float> (std::exp (-static_cast<double> (n) / (0.005 * sampleRate)));
+            cachedEnvRel = static_cast<float> (std::exp (-static_cast<double> (n) / (0.120 * sampleRate)));
+            cachedEnvBlockLen = n;
+        }
         const float targetEnv = juce::jlimit (0.0f, 1.0f, inRms * 2.2f);
         envFollowState = (targetEnv > envFollowState)
-                             ? (att * envFollowState + (1.0f - att) * targetEnv)
-                             : (rel * envFollowState + (1.0f - rel) * targetEnv);
+                             ? (cachedEnvAtt * envFollowState + (1.0f - cachedEnvAtt) * targetEnv)
+                             : (cachedEnvRel * envFollowState + (1.0f - cachedEnvRel) * targetEnv);
         envelopeLevel.store (envFollowState, std::memory_order_relaxed);
     }
 
@@ -1176,29 +1272,91 @@ void Layer3TapStrip::processBlock (juce::AudioBuffer<float>& stereoBuffer,
 
     if (filterMode <= 0)
     {
-        loCutFilter.setType (juce::dsp::StateVariableTPTFilterType::highpass);
-        hiCutFilter.setType (juce::dsp::StateVariableTPTFilterType::lowpass);
         const bool lpfActive = effHiCut < 19500.0f;
-        const bool hpfOnlyActive = (! lpfActive) && (effLoCut > 25.0f);
-        loCutFilter.setResonance (hpfOnlyActive ? qVal : 0.70710678f);
-        hiCutFilter.setResonance (lpfActive ? qVal : 0.70710678f);
-        loCutFilter.setCutoffFrequency (juce::jlimit (20.0f, maxCutoff, effLoCut));
-        hiCutFilter.setCutoffFrequency (juce::jlimit (20.0f, maxCutoff, effHiCut));
-        loCutFilter.process (ctx);
-        hiCutFilter.process (ctx);
+        const bool hpfActive = effLoCut > 25.0f;
+        const bool hpfOnlyActive = (! lpfActive) && hpfActive;
+        const float clampedLo = juce::jlimit (20.0f, maxCutoff, effLoCut);
+        const float clampedHi = juce::jlimit (20.0f, maxCutoff, effHiCut);
+        const float loQ = hpfOnlyActive ? qVal : 0.70710678f;
+        const float hiQ = lpfActive ? qVal : 0.70710678f;
+
+        if (cachedFltMode != 0)
+        {
+            loCutFilter.setType (juce::dsp::StateVariableTPTFilterType::highpass);
+            hiCutFilter.setType (juce::dsp::StateVariableTPTFilterType::lowpass);
+            loCutFilter.reset();
+            hiCutFilter.reset();
+            cachedFltMode = 0;
+            cachedLoCutHz = -1.0f;
+            cachedHiCutHz = -1.0f;
+            cachedResQ = -1.0f;
+        }
+
+        if (hpfActive)
+        {
+            if (! cachedLoActive)
+                loCutFilter.reset();
+            if (std::abs (clampedLo - cachedLoCutHz) > 0.1f || std::abs (loQ - cachedResQ) > 0.002f)
+            {
+                loCutFilter.setResonance (loQ);
+                loCutFilter.setCutoffFrequency (clampedLo);
+                cachedLoCutHz = clampedLo;
+            }
+            loCutFilter.process (ctx);
+        }
+        else if (cachedLoActive)
+        {
+            loCutFilter.reset();
+        }
+        cachedLoActive = hpfActive;
+
+        if (lpfActive)
+        {
+            if (! cachedHiActive)
+                hiCutFilter.reset();
+            if (std::abs (clampedHi - cachedHiCutHz) > 0.1f || std::abs (hiQ - cachedResQ) > 0.002f)
+            {
+                hiCutFilter.setResonance (hiQ);
+                hiCutFilter.setCutoffFrequency (clampedHi);
+                cachedHiCutHz = clampedHi;
+            }
+            hiCutFilter.process (ctx);
+        }
+        else if (cachedHiActive)
+        {
+            hiCutFilter.reset();
+        }
+        cachedHiActive = lpfActive;
+        cachedResQ = lpfActive ? hiQ : loQ;
     }
     else
     {
-        const auto svfType = (filterMode == 2) ? juce::dsp::StateVariableTPTFilterType::bandpass
-                           : ((filterMode == 3) ? juce::dsp::StateVariableTPTFilterType::highpass
-                                                : juce::dsp::StateVariableTPTFilterType::lowpass);
-        const float cutoffHz = (filterMode == 3) ? effLoCut : effHiCut;
-        hiCutFilter.setType (svfType);
-        synthFilter2.setType (svfType);
-        hiCutFilter.setResonance (qVal * 0.75f);
-        synthFilter2.setResonance (qVal);
-        hiCutFilter.setCutoffFrequency (juce::jlimit (20.0f, maxCutoff, cutoffHz));
-        synthFilter2.setCutoffFrequency (juce::jlimit (20.0f, maxCutoff, cutoffHz));
+        const float cutoffHz = juce::jlimit (20.0f, maxCutoff, (filterMode == 3) ? effLoCut : effHiCut);
+        if (cachedFltMode != filterMode)
+        {
+            const auto svfType = (filterMode == 2) ? juce::dsp::StateVariableTPTFilterType::bandpass
+                               : ((filterMode == 3) ? juce::dsp::StateVariableTPTFilterType::highpass
+                                                    : juce::dsp::StateVariableTPTFilterType::lowpass);
+            hiCutFilter.setType (svfType);
+            synthFilter2.setType (svfType);
+            hiCutFilter.reset();
+            synthFilter2.reset();
+            cachedFltMode = filterMode;
+            cachedHiCutHz = -1.0f;
+            cachedResQ = -1.0f;
+            cachedLoActive = false;
+            cachedHiActive = true;
+        }
+
+        if (std::abs (cutoffHz - cachedHiCutHz) > 0.1f || std::abs (qVal - cachedResQ) > 0.002f)
+        {
+            hiCutFilter.setResonance (qVal * 0.75f);
+            synthFilter2.setResonance (qVal);
+            hiCutFilter.setCutoffFrequency (cutoffHz);
+            synthFilter2.setCutoffFrequency (cutoffHz);
+            cachedHiCutHz = cutoffHz;
+            cachedResQ = qVal;
+        }
 
         hiCutFilter.process (ctx);
         if (safeRes > 0.35f)
@@ -1287,9 +1445,9 @@ void Layer3TapStrip::processBlock (juce::AudioBuffer<float>& stereoBuffer,
     }
 
     // 6. Auto-sleep check (in + out < -80dB for 500ms)
-    const float outRms = computeRms (stereoBuffer, n);
     if (autoSleepEnabled)
     {
+        const float outRms = computeRms (stereoBuffer, n);
         if (inRms < kSleepThresholdLin && outRms < kSleepThresholdLin)
         {
             silentSamples += n;

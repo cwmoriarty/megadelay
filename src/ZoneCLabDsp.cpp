@@ -561,20 +561,21 @@ void MicroLoopAndSlicerEngine::processTapStretchWeave (int tapIndex,
         dstRingL[wPos] = inL;
         dstRingR[wPos] = inR;
 
-        // 0.5x half-speed Hann-windowed cross-tap grain from neighbor tap
+        // 0.5x half-speed Hann-windowed cross-tap grain from neighbor tap (sin^2(pi*(p+0.5)) == 1 - sin^2(pi*p))
         ph += 0.5 / kGrainWin;
         if (ph >= 1.0) ph -= 1.0;
         const double pA = ph;
-        const double pB = std::fmod (ph + 0.5, 1.0);
+        const double pB = (pA >= 0.5) ? (pA - 0.5) : (pA + 0.5);
         const float sA = static_cast<float> (std::sin (juce::MathConstants<double>::pi * pA));
-        const float sB = static_cast<float> (std::sin (juce::MathConstants<double>::pi * pB));
+        const float wA = sA * sA;
+        const float wB = 1.0f - wA;
         const float dA = static_cast<float> (16.0 + pA * kGrainWin);
         const float dB = static_cast<float> (16.0 + pB * kGrainWin);
 
-        const float wvL = readRingLagrange (nbrRingL, kWeaveLen, nbrWPos, dA) * (sA * sA)
-                        + readRingLagrange (nbrRingL, kWeaveLen, nbrWPos, dB) * (sB * sB);
-        const float wvR = readRingLagrange (nbrRingR, kWeaveLen, nbrWPos, dA) * (sA * sA)
-                        + readRingLagrange (nbrRingR, kWeaveLen, nbrWPos, dB) * (sB * sB);
+        const float wvL = readRingLagrange (nbrRingL, kWeaveLen, nbrWPos, dA) * wA
+                        + readRingLagrange (nbrRingL, kWeaveLen, nbrWPos, dB) * wB;
+        const float wvR = readRingLagrange (nbrRingR, kWeaveLen, nbrWPos, dA) * wA
+                        + readRingLagrange (nbrRingR, kWeaveLen, nbrWPos, dB) * wB;
 
         // Interleave neighbor's stretched texture across L/R for lush woven stereo motion
         curL[i] = inL * (1.0f - safeAmt * 0.55f) + wvR * (safeAmt * 0.78f);

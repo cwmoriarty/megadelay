@@ -1624,10 +1624,13 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
     }
 
     float sumAudibleTapGain = 0.0f;
+    const uint32_t cpuSampleMask = (n <= 64) ? 7u : 3u;
+    const bool sampleTapCpuThisChunk = ((tapCpuMeterTick++ & cpuSampleMask) == 0u);
 
     for (int i = 0; i < activeTaps; ++i)
     {
-        const auto tStart = std::chrono::steady_clock::now();
+        const auto tStart = sampleTapCpuThisChunk ? std::chrono::steady_clock::now()
+                                                  : std::chrono::steady_clock::time_point {};
 
         const auto& rp = rawTaps[static_cast<size_t> (i)];
         const bool hostBypass = rp.bypass->load (std::memory_order_relaxed) > 0.5f;
@@ -1844,12 +1847,15 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
             (void) tap.consumeOutputPeak();
         }
 
-        const auto tEnd = std::chrono::steady_clock::now();
-        const double elapsedSec = std::chrono::duration<double> (tEnd - tStart).count();
-        const float instPct = juce::jlimit (0.0f, 999.0f, static_cast<float> (elapsedSec * invBlockBudgetPct));
-        auto& sm = tapCpuSmoothed[static_cast<size_t> (i)];
-        sm = sm * 0.88f + instPct * 0.12f;
-        tapCpuPct[static_cast<size_t> (i)].store (sm, std::memory_order_relaxed);
+        if (sampleTapCpuThisChunk)
+        {
+            const auto tEnd = std::chrono::steady_clock::now();
+            const double elapsedSec = std::chrono::duration<double> (tEnd - tStart).count();
+            const float instPct = juce::jlimit (0.0f, 999.0f, static_cast<float> (elapsedSec * invBlockBudgetPct));
+            auto& sm = tapCpuSmoothed[static_cast<size_t> (i)];
+            sm = sm * 0.85f + instPct * 0.15f;
+            tapCpuPct[static_cast<size_t> (i)].store (sm, std::memory_order_relaxed);
+        }
     }
 
     for (int i = activeTaps; i < kNumTaps; ++i)

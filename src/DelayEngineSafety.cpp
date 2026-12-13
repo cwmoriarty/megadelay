@@ -205,15 +205,18 @@ void Layer4Safety::processWetToneAndOctaves (juce::AudioBuffer<float>& wetBuffer
                 auto tapAt = [bLen, winLen, ring, wp] (double p) noexcept -> float
                 {
                     const double d = juce::jlimit (1.0, static_cast<double> (bLen - 4), 24.0 + p * winLen);
-                    const int d0 = static_cast<int> (std::floor (d));
+                    const int d0 = static_cast<int> (d);
                     const float frac = static_cast<float> (d - static_cast<double> (d0));
                     int i0 = wp - d0;
-                    while (i0 < 0) i0 += bLen;
-                    int i1 = (i0 == 0) ? (bLen - 1) : (i0 - 1);
-                    const float sn = static_cast<float> (std::sin (juce::MathConstants<double>::pi * p));
-                    return (ring[i0] * (1.0f - frac) + ring[i1] * frac) * (sn * sn);
+                    if (i0 < 0) i0 += bLen;
+                    const int i1 = (i0 == 0) ? (bLen - 1) : (i0 - 1);
+                    return ring[i0] * (1.0f - frac) + ring[i1] * frac;
                 };
-                return tapAt (phase) + tapAt (std::fmod (phase + 0.5, 1.0));
+                const double pB = (phase >= 0.5) ? (phase - 0.5) : (phase + 0.5);
+                const float sn = static_cast<float> (std::sin (juce::MathConstants<double>::pi * phase));
+                const float wA = sn * sn;
+                const float wB = 1.0f - wA;
+                return tapAt (phase) * wA + tapAt (pB) * wB;
             };
 
             const double incSub = (1.0 - 0.5) / wSamp;

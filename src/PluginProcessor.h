@@ -747,6 +747,7 @@ private:
 
     std::array<std::atomic<float>, kNumTaps> tapCpuPct {};
     std::array<float, kNumTaps> tapCpuSmoothed {};
+    uint32_t tapCpuMeterTick = 0;
 
     void clearTapeSignalHistory() noexcept;
     std::array<std::atomic<float>, kTapeVisBins> tapeVisEnv {};
