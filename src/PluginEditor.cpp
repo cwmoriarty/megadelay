@@ -505,6 +505,67 @@ void MegaDelayEditor::onTapFxExpansionChanged()
     layoutTaps();
 }
 
+void MegaDelayEditor::updateTapStripDragReorder (int fromIndex, juce::Point<float> posInTapContainer)
+{
+    const int activeTaps = juce::jlimit (kMinTaps, kNumTaps, proc.getActiveTapCount());
+    if (fromIndex < 0 || fromIndex >= activeTaps)
+        return;
+
+    int targetIdx = fromIndex;
+    float bestDist = 1.0e9f;
+    for (int i = 0; i < activeTaps; ++i)
+    {
+        if (const auto* strip = tapStrips[static_cast<size_t> (i)].get())
+        {
+            const auto b = strip->getBounds().toFloat();
+            const float d = stackVertical ? std::abs (posInTapContainer.y - b.getCentreY())
+                                          : std::abs (posInTapContainer.x - b.getCentreX());
+            if (d < bestDist)
+            {
+                bestDist = d;
+                targetIdx = i;
+            }
+        }
+    }
+
+    if (dragReorderFromIndex != fromIndex || dragReorderTargetIndex != targetIdx)
+    {
+        dragReorderFromIndex = fromIndex;
+        dragReorderTargetIndex = targetIdx;
+        for (int i = 0; i < activeTaps; ++i)
+            if (auto* strip = tapStrips[static_cast<size_t> (i)].get())
+                strip->repaint();
+    }
+}
+
+void MegaDelayEditor::commitTapStripDragReorder()
+{
+    const int fromIdx = dragReorderFromIndex;
+    const int toIdx = dragReorderTargetIndex;
+    cancelTapStripDragReorder();
+
+    const int activeTaps = proc.getActiveTapCount();
+    if (fromIdx >= 0 && toIdx >= 0 && fromIdx != toIdx && fromIdx < activeTaps && toIdx < activeTaps)
+    {
+        proc.moveTapStrip (fromIdx, toIdx);
+        refreshAfterPresetLoaded();
+    }
+}
+
+void MegaDelayEditor::cancelTapStripDragReorder()
+{
+    const bool hadDrag = (dragReorderFromIndex >= 0 || dragReorderTargetIndex >= 0);
+    dragReorderFromIndex = -1;
+    dragReorderTargetIndex = -1;
+    if (hadDrag)
+    {
+        const int activeTaps = juce::jlimit (kMinTaps, kNumTaps, proc.getActiveTapCount());
+        for (int i = 0; i < activeTaps; ++i)
+            if (auto* strip = tapStrips[static_cast<size_t> (i)].get())
+                strip->repaint();
+    }
+}
+
 void MegaDelayEditor::applyDynamicWindowLimits (bool snapToIdealSize)
 {
     if (updatingWindowLimits)
@@ -899,7 +960,7 @@ void MegaDelayEditor::layoutTaps()
         const int colW = juce::jlimit (kMinColW, kMaxColW, naturalColW);
         const int totalW = activeTaps * colW + gap * (activeTaps - 1);
         const int scrollH = totalW > availW ? tapViewport.getScrollBarThickness() : 0;
-        const int minContentH = numFxExpanded > 0 ? 492 : 356;
+        const int minContentH = numFxExpanded > 0 ? 512 : 356;
         const int contentH = juce::jmax (minContentH, vpBounds.getHeight() - scrollH);
 
         tapContainer.setSize (totalW, contentH);

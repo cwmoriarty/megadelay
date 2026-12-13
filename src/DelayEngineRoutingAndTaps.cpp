@@ -1076,7 +1076,8 @@ void Layer3TapStrip::processBlock (juce::AudioBuffer<float>& stereoBuffer,
                                    int tapModTarget,
                                    int tapModWave,
                                    float tapModRateHz,
-                                   float tapModDepth)
+                                   float tapModDepth,
+                                   float slotMix)
 {
     const int n = stereoBuffer.getNumSamples();
     if (n <= 0)
@@ -1159,7 +1160,7 @@ void Layer3TapStrip::processBlock (juce::AudioBuffer<float>& stereoBuffer,
         modGain = juce::jlimit (0.0f, 2.0f, gain * juce::jlimit (0.05f, 1.75f, 1.0f + tapModVal * 0.72f));
 
     const bool hasPlugin = slot.hasInstance();
-    const float targetSlotWet = (hasPlugin && ! hostBypass) ? 1.0f : 0.0f;
+    const float targetSlotWet = (hasPlugin && ! hostBypass) ? juce::jlimit (0.0f, 1.0f, slotMix) : 0.0f;
     const float targetGain = muted ? 0.0f : modGain;
     const float targetPan = juce::jlimit (-1.0f, 1.0f, modPan);
 

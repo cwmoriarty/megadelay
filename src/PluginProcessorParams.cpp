@@ -928,6 +928,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
         layout.add (std::make_unique<juce::AudioParameterFloat> (
             juce::ParameterID { tapParamId (i, "modDepth"), 1 }, tapParamName (i, "Mod Depth"),
             juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
+
+        layout.add (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { tapParamId (i, "vstMix"), 1 }, tapParamName (i, "Plugin Mix"),
+            juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 1.0f));
     }
 
     return layout;

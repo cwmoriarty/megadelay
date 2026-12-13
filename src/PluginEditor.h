@@ -333,6 +333,7 @@ private:
         void mouseMove (const juce::MouseEvent& e) override;
         void mouseExit (const juce::MouseEvent& e) override;
         void mouseDown (const juce::MouseEvent& e) override;
+        void mouseDrag (const juce::MouseEvent& e) override;
         void mouseUp (const juce::MouseEvent& e) override;
         void mouseDoubleClick (const juce::MouseEvent& e) override;
 
@@ -421,6 +422,8 @@ private:
         juce::Slider dispSlider;
         juce::Label atkLabel { {}, "ATK" };
         juce::Slider atkSlider;
+        juce::Label vstMixLabel { {}, "MIX" };
+        juce::Slider vstMixSlider;
 
         std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> subdivAtt;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> bypassAtt;
@@ -441,6 +444,7 @@ private:
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> resAtt;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> dispAtt;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> atkAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> vstMixAtt;
 
         bool constructing = true;
         bool rowMode = true;
@@ -449,6 +453,8 @@ private:
         bool badgeHovered = false;
         bool sleepingState = false;
         bool mutedState = false;
+        bool reorderDragCandidate = false;
+        bool reorderDragging = false;
         float fxDividerY = 0.0f;
         juce::Rectangle<float> badgeBounds;
         int badgeClickToken = 0;
@@ -462,6 +468,9 @@ private:
     int getTopBarHeight() const noexcept;
     int getVoiceDrawerHeight() const noexcept;
     void onTapFxExpansionChanged();
+    void updateTapStripDragReorder (int fromIndex, juce::Point<float> posInTapContainer);
+    void commitTapStripDragReorder();
+    void cancelTapStripDragReorder();
     void applyDynamicWindowLimits (bool snapToIdealSize);
     void layoutTaps();
     void refreshAfterPresetLoaded();
@@ -541,6 +550,8 @@ private:
     bool voiceDrawerOpen = false;
     bool rigViewOpen = false;
     int lastDisplayedTaps = -1;
+    int dragReorderFromIndex = -1;
+    int dragReorderTargetIndex = -1;
     bool updatingWindowLimits = false;
     bool constructing = true;
 

@@ -545,7 +545,8 @@ public:
                        int tapModTarget = 0,
                        int tapModWave = 0,
                        float tapModRateHz = 1.2f,
-                       float tapModDepth = 0.0f);
+                       float tapModDepth = 0.0f,
+                       float slotMix = 1.0f);
 
     HostedSlot& getSlot() noexcept { return slot; }
     const HostedSlot& getSlot() const noexcept { return slot; }

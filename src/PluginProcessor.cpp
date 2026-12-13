@@ -375,6 +375,7 @@ MegaDelayProcessor::MegaDelayProcessor()
         rt.modWave   = apvts.getRawParameterValue (tapParamId (i, "modWave"));
         rt.modRate   = apvts.getRawParameterValue (tapParamId (i, "modRate"));
         rt.modDepth  = apvts.getRawParameterValue (tapParamId (i, "modDepth"));
+        rt.vstMix    = apvts.getRawParameterValue (tapParamId (i, "vstMix"));
     }
 
     juce::addDefaultFormatsToManager (formatManager);
@@ -1748,6 +1749,7 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
         const int tModWav = (rp.modWave != nullptr) ? juce::roundToInt (rp.modWave->load (std::memory_order_relaxed)) : 0;
         const float tModRt = (rp.modRate != nullptr) ? rp.modRate->load (std::memory_order_relaxed) : 1.2f;
         const float tModDep = (rp.modDepth != nullptr) ? rp.modDepth->load (std::memory_order_relaxed) : 0.0f;
+        const float slotMix = (rp.vstMix != nullptr) ? rp.vstMix->load (std::memory_order_relaxed) : 1.0f;
 
         tap.processBlock (tapView, scratchMidi, activePlayHead, hostBypass,
                           loCutHz, hiCutHz, phaseFlip, pan, taperedGain, muted, autoSleep,
@@ -1756,7 +1758,7 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
                           detuneCt, transRev, envTarget, envDepth, (i % 2 == 0) ? -1.0f : 1.0f,
                           directLoopTopo ? &preVstView : nullptr,
                           playheadPitchMode,
-                          tModTgt, tModWav, tModRt, tModDep);
+                          tModTgt, tModWav, tModRt, tModDep, slotMix);
 
         // Zone C (#29): Unified Note/Scale-Quantized 5-Mode Per-Tap Pitch Bank (with Polyphonic/MPE chord voicing)
         if (tapPitchResMode > 0 && tapPitchResMix > 0.0005f)
@@ -2255,10 +2257,11 @@ bool MegaDelayProcessor::hasActiveTapZoneBEffects (int tapIndex) const noexcept
     const bool tRev  = rp.transRev != nullptr && rp.transRev->load (std::memory_order_relaxed) > 0.5f;
     const int modTgt = rp.modTarget != nullptr ? juce::roundToInt (rp.modTarget->load (std::memory_order_relaxed)) : 0;
     const float modD = rp.modDepth != nullptr ? rp.modDepth->load (std::memory_order_relaxed) : 0.0f;
+    const float vMix = rp.vstMix != nullptr ? rp.vstMix->load (std::memory_order_relaxed) : 1.0f;
 
     return rev || (pitch != 3) || (flt != 0) || (disp > 0.01f) || (atk > 0.01f)
         || (band != 0) || (msMode != 0) || (sDeg != 0) || (std::abs (det) > 0.1f)
-        || (clkR != 3) || tRev || (modTgt > 0 && modD > 0.005f)
+        || (clkR != 3) || tRev || (modTgt > 0 && modD > 0.005f) || (vMix < 0.995f)
         || (getTapMacroParamIndex (tapIndex) >= 0)
         || (getTapMacroMin (tapIndex) > 0.005f) || (getTapMacroMax (tapIndex) < 0.995f);
 }

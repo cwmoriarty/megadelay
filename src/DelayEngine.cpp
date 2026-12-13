@@ -1782,7 +1782,7 @@ void Layer1Clock::readTapBlockStereo (int numSamples,
         const float clampedL = juce::jlimit (0.0f, maxDelaySamp, delaySamplesL[s] + modL);
         const float clampedR = juce::jlimit (0.0f, maxDelaySamp, delaySamplesR[s] + modR);
 
-        if (clampedL == clampedR && clampedL >= minFbDelay)
+        if (std::abs (clampedL - clampedR) < 1.0e-5f && clampedL >= minFbDelay)
         {
             // Fast path: identical L & R delay and dry == fb delay -> 1 Lagrange index/coeff calc instead of 4!
             int i0, i1, i2, i3;
@@ -1798,7 +1798,7 @@ void Layer1Clock::readTapBlockStereo (int numSamples,
             const float fbDelayL = juce::jlimit (minFbDelay, maxDelaySamp, clampedL);
             const float fbDelayR = juce::jlimit (minFbDelay, maxDelaySamp, clampedR);
 
-            if (clampedL == fbDelayL)
+            if (clampedL >= minFbDelay)
             {
                 int i0, i1, i2, i3;
                 float c1, c2, c3, c4, dFrac;
@@ -1811,7 +1811,7 @@ void Layer1Clock::readTapBlockStereo (int numSamples,
                 outL[s] = readLagrange (dL, sz, w, clampedL) + readLagrange (fL, sz, w, fbDelayL);
             }
 
-            if (clampedR == fbDelayR)
+            if (clampedR >= minFbDelay)
             {
                 int i0, i1, i2, i3;
                 float c1, c2, c3, c4, dFrac;

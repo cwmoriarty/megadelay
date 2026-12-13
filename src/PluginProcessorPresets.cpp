@@ -1692,11 +1692,12 @@ bool MegaDelayProcessor::performRedo()
 //==============================================================================
 namespace
 {
-constexpr std::array<const char*, 31> kAllTapParamSuffixes {{
+constexpr std::array<const char*, 32> kAllTapParamSuffixes {{
     "subdiv", "freeTime", "freeRatio", "bypass", "loCut", "hiCut", "pan", "phase",
     "mute", "solo", "gain", "autoSleep", "serial", "reverse", "pitch", "fltMode",
     "res", "disp", "attack", "band", "msMode", "macroMin", "macroMax", "scaleDeg",
-    "detune", "clkRate", "transRev", "modTarget", "modWave", "modRate", "modDepth"
+    "detune", "clkRate", "transRev", "modTarget", "modWave", "modRate", "modDepth",
+    "vstMix"
 }};
 } // namespace
 

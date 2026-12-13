@@ -937,6 +937,15 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
     configurePercentSliderFormatting (atkSlider);
     atkSlider.updateText();
 
+    configureSmallLabel (vstMixLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
+    addChildComponent (vstMixLabel);
+    configureLinearSlider (vstMixSlider, juce::Slider::LinearHorizontal, 42, 18);
+    vstMixSlider.setTooltip ("Hosted plugin wet mix");
+    addChildComponent (vstMixSlider);
+    vstMixAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramId ("vstMix"), vstMixSlider);
+    configurePercentSliderFormatting (vstMixSlider);
+    vstMixSlider.updateText();
+
     setRowMode (true);
     constructing = false;
 }
@@ -1320,11 +1329,46 @@ void MegaDelayEditor::TapStrip::mouseDown (const juce::MouseEvent& e)
                                 else if (id == 5) safeStrip->showTapVoiceCallout();
                                 else if (id == 6) { p.resetTapStrip (idx); safeStrip->editor.refreshAfterPresetLoaded(); }
                             });
+        return;
+    }
+
+    if (e.mods.isLeftButtonDown() && nameEditor == nullptr && delayEditor == nullptr)
+    {
+        reorderDragCandidate = true;
+        reorderDragging = false;
+    }
+}
+
+void MegaDelayEditor::TapStrip::mouseDrag (const juce::MouseEvent& e)
+{
+    if (! reorderDragCandidate)
+        return;
+
+    if (! reorderDragging && e.getDistanceFromDragStart() >= 7)
+    {
+        reorderDragging = true;
+        ++badgeClickToken; // cancel any pending badge load/clear click
+        setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+    }
+
+    if (reorderDragging)
+    {
+        const auto posInContainer = e.getEventRelativeTo (&editor.tapContainer).position;
+        editor.updateTapStripDragReorder (index, posInContainer);
     }
 }
 
 void MegaDelayEditor::TapStrip::mouseUp (const juce::MouseEvent& e)
 {
+    if (reorderDragging)
+    {
+        reorderDragging = false;
+        reorderDragCandidate = false;
+        setMouseCursor (juce::MouseCursor::NormalCursor);
+        editor.commitTapStripDragReorder();
+        return;
+    }
+    reorderDragCandidate = false;
     if (! e.mouseWasDraggedSinceMouseDown() && e.getNumberOfClicks() == 1)
     {
         if (badgeBounds.expanded (2.0f).contains (e.position))
@@ -1426,6 +1470,8 @@ void MegaDelayEditor::TapStrip::setFxExpanded (bool expanded)
     dispSlider.setVisible (fxExpanded);
     atkLabel.setVisible (fxExpanded);
     atkSlider.setVisible (fxExpanded);
+    vstMixLabel.setVisible (fxExpanded);
+    vstMixSlider.setVisible (fxExpanded);
 
     dspBtn.getProperties().set ("chickletLedOn", fxExpanded || proc.hasActiveTapZoneBEffects (index));
     dspBtn.repaint();
@@ -1464,6 +1510,7 @@ void MegaDelayEditor::TapStrip::setRowMode (bool isRowMode)
         gainSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 46, 18);
         dispSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 42, 18);
         atkSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 42, 18);
+        vstMixSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 42, 18);
         delayReadoutLabel.setJustificationType (juce::Justification::centredRight);
     }
     else
@@ -1488,6 +1535,7 @@ void MegaDelayEditor::TapStrip::setRowMode (bool isRowMode)
         gainSlider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 48, 15);
         dispSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 38, 16);
         atkSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 38, 16);
+        vstMixSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 38, 16);
         delayReadoutLabel.setJustificationType (juce::Justification::centred);
     }
 
@@ -1509,6 +1557,28 @@ void MegaDelayEditor::TapStrip::paint (juce::Graphics& g)
     g.fillRoundedRectangle (face, 1.5f);
     g.setColour (juce::Colour (kBorderHair));
     g.drawRoundedRectangle (face.reduced (0.5f), 1.5f, 1.0f);
+
+    if (editor.dragReorderFromIndex == index)
+    {
+        g.setColour (juce::Colour (kAccentGreen).withAlpha (0.72f));
+        g.drawRoundedRectangle (face.reduced (1.0f), 1.5f, 1.5f);
+    }
+    else if (editor.dragReorderTargetIndex == index && editor.dragReorderFromIndex >= 0
+             && editor.dragReorderFromIndex != index)
+    {
+        g.setColour (juce::Colour (kAccentGreen));
+        const bool movingEarlier = editor.dragReorderTargetIndex < editor.dragReorderFromIndex;
+        if (rowMode)
+        {
+            const float barY = movingEarlier ? (face.getY() + 1.0f) : (face.getBottom() - 4.0f);
+            g.fillRoundedRectangle (face.getX() + 4.0f, barY, face.getWidth() - 8.0f, 3.0f, 1.5f);
+        }
+        else
+        {
+            const float barX = movingEarlier ? (face.getX() + 1.0f) : (face.getRight() - 4.0f);
+            g.fillRoundedRectangle (barX, face.getY() + 4.0f, 3.0f, face.getHeight() - 8.0f, 1.5f);
+        }
+    }
 
     if (fxExpanded && fxDividerY > 0.0f)
     {
@@ -1685,13 +1755,17 @@ void MegaDelayEditor::TapStrip::resized()
             tapModBtn.setBounds (placeFx (fxRow.removeFromLeft (40)));
             fxRow.removeFromLeft (8);
 
-            constexpr int kFxLabelsAndGaps = 32 + 10 + 28;
-            const int fxSlidersW = juce::jmax (160, fxRow.getWidth() - kFxLabelsAndGaps);
-            const int sFxW = fxSlidersW / 2;
+            constexpr int kFxLabelsAndGaps = 24 + 8 + 32 + 8 + 28;
+            const int fxSlidersW = juce::jmax (180, fxRow.getWidth() - kFxLabelsAndGaps);
+            const int sFxW = fxSlidersW / 3;
+
+            vstMixLabel.setBounds (fxRow.removeFromLeft (24));
+            vstMixSlider.setBounds (fxRow.removeFromLeft (sFxW));
+            fxRow.removeFromLeft (8);
 
             dispLabel.setBounds (fxRow.removeFromLeft (32));
             dispSlider.setBounds (fxRow.removeFromLeft (sFxW));
-            fxRow.removeFromLeft (10);
+            fxRow.removeFromLeft (8);
 
             atkLabel.setBounds (fxRow.removeFromLeft (28));
             atkSlider.setBounds (fxRow);
@@ -1801,6 +1875,11 @@ void MegaDelayEditor::TapStrip::resized()
         auto atkRow = r.removeFromTop (18);
         atkLabel.setBounds (atkRow.removeFromLeft (28));
         atkSlider.setBounds (atkRow);
+
+        r.removeFromTop (2);
+        auto mixRow = r.removeFromTop (18);
+        vstMixLabel.setBounds (mixRow.removeFromLeft (28));
+        vstMixSlider.setBounds (mixRow);
     }
 
     stageArrowPos[1] = static_cast<float> (r.removeFromTop (7).getCentreY());
@@ -1879,6 +1958,12 @@ void MegaDelayEditor::TapStrip::refreshDynamicState (bool guiWindowOpen)
     guiBtn.setEnabled (hasPlugin);
     guiBtn.setToggleState (guiWindowOpen, juce::dontSendNotification);
     bypassBtn.setEnabled (hasPlugin);
+    const float mixAlpha = hasPlugin ? 1.0f : 0.52f;
+    if (std::abs (vstMixSlider.getAlpha() - mixAlpha) > 0.01f)
+    {
+        vstMixSlider.setAlpha (mixAlpha);
+        vstMixLabel.setAlpha (mixAlpha);
+    }
 
     const bool dspLit = fxExpanded || proc.hasActiveTapZoneBEffects (index);
     if (static_cast<bool> (dspBtn.getProperties()["chickletLedOn"]) != dspLit)

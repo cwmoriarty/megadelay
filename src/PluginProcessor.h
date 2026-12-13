@@ -569,6 +569,7 @@ private:
         std::atomic<float>* modWave = nullptr;
         std::atomic<float>* modRate = nullptr;
         std::atomic<float>* modDepth = nullptr;
+        std::atomic<float>* vstMix = nullptr;
     };
 
     struct PendingTapRestore
