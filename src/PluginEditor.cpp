@@ -41,25 +41,22 @@ private:
 //==============================================================================
 // MegaDelayEditor
 //==============================================================================
+MegaDelayEditor::ThemeInitGuard::ThemeInitGuard (bool light) noexcept
+{
+    setUiLightTheme (light);
+}
+
 MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
     : AudioProcessorEditor (ownerProcessor),
       proc (ownerProcessor),
+      themeInitGuard (ownerProcessor.isLightThemeEnabled()),
       voiceDrawer (*this, ownerProcessor),
       timeline (ownerProcessor),
       routingDiagram (ownerProcessor),
       rigFaceplate (*this, ownerProcessor)
 {
-    auto scheme = juce::LookAndFeel_V4::getDarkColourScheme();
-    scheme.setUIColour (juce::LookAndFeel_V4::ColourScheme::windowBackground, juce::Colour (kBgWindow));
-    scheme.setUIColour (juce::LookAndFeel_V4::ColourScheme::widgetBackground, juce::Colour (kBgSurface));
-    scheme.setUIColour (juce::LookAndFeel_V4::ColourScheme::menuBackground, juce::Colour (kBgSurface));
-    scheme.setUIColour (juce::LookAndFeel_V4::ColourScheme::outline, juce::Colour (kBorderHair));
-    scheme.setUIColour (juce::LookAndFeel_V4::ColourScheme::defaultText, juce::Colour (kTextPrimary));
-    scheme.setUIColour (juce::LookAndFeel_V4::ColourScheme::defaultFill, juce::Colour (kBgControl));
-    scheme.setUIColour (juce::LookAndFeel_V4::ColourScheme::highlightedText, juce::Colour (kAccentInk));
-    scheme.setUIColour (juce::LookAndFeel_V4::ColourScheme::highlightedFill, juce::Colour (kAccentGreen));
-    scheme.setUIColour (juce::LookAndFeel_V4::ColourScheme::menuText, juce::Colour (kTextPrimary));
-    lookAndFeel.setColourScheme (scheme);
+    uiZoomFactor = proc.getUiZoomFactor();
+    updateLookAndFeelColourScheme();
     lookAndFeel.setDefaultSansSerifTypefaceName ("Google Sans");
     setLookAndFeel (&lookAndFeel);
     setWantsKeyboardFocus (true);
@@ -328,8 +325,61 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
     constructing = false;
     setResizable (true, true);
     applyDynamicWindowLimits (true);
+    if (std::abs (uiZoomFactor - 1.0f) > 0.01f)
+        AudioProcessorEditor::setScaleFactor (hostScaleFactor * uiZoomFactor);
     startTimerHz (30);
     timerCallback();
+}
+
+void MegaDelayEditor::updateLookAndFeelColourScheme()
+{
+    auto scheme = isUiLightTheme() ? juce::LookAndFeel_V4::getLightColourScheme()
+                                   : juce::LookAndFeel_V4::getDarkColourScheme();
+    scheme.setUIColour (juce::LookAndFeel_V4::ColourScheme::windowBackground, juce::Colour (kBgWindow));
+    scheme.setUIColour (juce::LookAndFeel_V4::ColourScheme::widgetBackground, juce::Colour (kBgSurface));
+    scheme.setUIColour (juce::LookAndFeel_V4::ColourScheme::menuBackground, juce::Colour (kBgSurface));
+    scheme.setUIColour (juce::LookAndFeel_V4::ColourScheme::outline, juce::Colour (kBorderHair));
+    scheme.setUIColour (juce::LookAndFeel_V4::ColourScheme::defaultText, juce::Colour (kTextPrimary));
+    scheme.setUIColour (juce::LookAndFeel_V4::ColourScheme::defaultFill, juce::Colour (kBgControl));
+    scheme.setUIColour (juce::LookAndFeel_V4::ColourScheme::highlightedText, juce::Colour (kAccentInk));
+    scheme.setUIColour (juce::LookAndFeel_V4::ColourScheme::highlightedFill, juce::Colour (kAccentGreen));
+    scheme.setUIColour (juce::LookAndFeel_V4::ColourScheme::menuText, juce::Colour (kTextPrimary));
+    lookAndFeel.setColourScheme (scheme);
+}
+
+void MegaDelayEditor::setScaleFactor (float newScale)
+{
+    hostScaleFactor = (std::isfinite (newScale) && newScale > 0.1f) ? newScale : 1.0f;
+    AudioProcessorEditor::setScaleFactor (hostScaleFactor * uiZoomFactor);
+}
+
+void MegaDelayEditor::applyUiZoom (float zoom, bool persist)
+{
+    const float clamped = std::isfinite (zoom) ? juce::jlimit (0.75f, 1.5f, zoom) : 1.0f;
+    uiZoomFactor = clamped;
+    proc.setUiZoomFactor (clamped, persist);
+    AudioProcessorEditor::setScaleFactor (hostScaleFactor * uiZoomFactor);
+    repaint();
+}
+
+void MegaDelayEditor::applyUiTheme (bool lightTheme, bool persist)
+{
+    setUiLightTheme (lightTheme);
+    proc.setLightThemeEnabled (lightTheme, persist);
+    updateLookAndFeelColourScheme();
+    refreshThemeColoursRecursive (*this);
+    sendLookAndFeelChange();
+    rigFaceplate.enforceLabelMetrics();
+    const int activeTaps = proc.getActiveTapCount();
+    for (int i = 0; i < activeTaps; ++i)
+        if (auto* strip = tapStrips[static_cast<size_t> (i)].get())
+            strip->refreshDynamicState (hostWindows[static_cast<size_t> (i)] != nullptr);
+    repaint();
+}
+
+bool MegaDelayEditor::isUiLightThemeActive() const noexcept
+{
+    return isUiLightTheme();
 }
 
 MegaDelayEditor::~MegaDelayEditor()
@@ -1237,7 +1287,20 @@ void MegaDelayEditor::showPresetMenu()
     }
     menu.addSubMenu ("Pedal Rigs (" + juce::String (totalRigs) + ")", rigMenu);
     menu.addItem (3500, "Rig View (Stompbox)", true, rigViewOpen);
+    menu.addItem (3503, "Edit Rig Macros...");
     menu.addItem (3501, "Lock Time / Mix / Taps", true, proc.isPresetLockCoreEnabled());
+
+    juce::PopupMenu viewMenu;
+    viewMenu.addSectionHeader ("UI Zoom");
+    viewMenu.addItem (3601, "75%",  true, std::abs (uiZoomFactor - 0.75f) < 0.03f);
+    viewMenu.addItem (3602, "100%", true, std::abs (uiZoomFactor - 1.00f) < 0.03f);
+    viewMenu.addItem (3603, "125%", true, std::abs (uiZoomFactor - 1.25f) < 0.03f);
+    viewMenu.addItem (3604, "150%", true, std::abs (uiZoomFactor - 1.50f) < 0.03f);
+    viewMenu.addSeparator();
+    viewMenu.addSectionHeader ("Theme");
+    viewMenu.addItem (3610, "Dark Studio", true, ! isUiLightTheme());
+    viewMenu.addItem (3611, "Braun Light", true, isUiLightTheme());
+    menu.addSubMenu ("View", viewMenu);
 
     menu.addSeparator();
     menu.addSectionHeader ("Factory Presets");
@@ -1299,12 +1362,25 @@ void MegaDelayEditor::showPresetMenu()
             return;
         }
 
+        if (chosenId == 3503)
+        {
+            safeEd->showRigMacroEditorCallout();
+            return;
+        }
+
         if (chosenId == 3501)
         {
             safeEd->proc.setPresetLockCore (! safeEd->proc.isPresetLockCoreEnabled());
             safeEd->rigFaceplate.syncFromProcessor();
             return;
         }
+
+        if (chosenId == 3601) { safeEd->applyUiZoom (0.75f, true); return; }
+        if (chosenId == 3602) { safeEd->applyUiZoom (1.00f, true); return; }
+        if (chosenId == 3603) { safeEd->applyUiZoom (1.25f, true); return; }
+        if (chosenId == 3604) { safeEd->applyUiZoom (1.50f, true); return; }
+        if (chosenId == 3610) { safeEd->applyUiTheme (false, true); return; }
+        if (chosenId == 3611) { safeEd->applyUiTheme (true, true); return; }
 
         if (chosenId >= 1 && chosenId <= count)
         {

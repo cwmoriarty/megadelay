@@ -228,16 +228,16 @@ private:
                             : ((row % 2 == 0) ? juce::Colour (kBgVfdScreen) : juce::Colour (0xff101513)));
 
         g.setFont (juce::FontOptions ("Google Sans", 11.5f, juce::Font::plain));
-        g.setColour (juce::Colour (kAccentGreen));
+        g.setColour (juce::Colour (kVfdAccent));
         const juce::String ccStr = "CC " + juce::String (m.ccNumber)
                                  + (m.channel > 0 ? (" Ch " + juce::String (m.channel)) : " Omni");
         g.drawText (ccStr, 8, 0, 108, height, juce::Justification::centredLeft, true);
 
-        g.setColour (juce::Colour (kTextPrimary));
+        g.setColour (juce::Colour (kVfdText));
         g.drawText (MegaDelayProcessor::getMidiTargetDisplayName (m.targetId),
                     120, 0, width - 256, height, juce::Justification::centredLeft, true);
 
-        g.setColour (juce::Colour (kTextSecond));
+        g.setColour (juce::Colour (kVfdTextSecond));
         const juce::String rng = juce::String (juce::roundToInt (m.minVal * 100.0f)) + "%.."
                                + juce::String (juce::roundToInt (m.maxVal * 100.0f)) + "%"
                                + (m.invert ? " INV" : "");

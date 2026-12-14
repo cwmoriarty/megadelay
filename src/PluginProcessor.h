@@ -198,6 +198,7 @@ public:
     RigDefinition getActiveRigDefinition() const;
     int getActiveRigIndex() const noexcept { return activeRigIndex.load (std::memory_order_acquire); }
     bool hasActiveRig() const;
+    bool isCustomRigProfileActive() const;
     void loadPedalRig (int rigIndex);
     void setCustomRigProfile (const RigDefinition& profile);
     void clearActiveRig();
@@ -279,6 +280,11 @@ public:
 
     bool getStackVerticalPref() const noexcept { return stackVerticalPref.load (std::memory_order_acquire); }
     void setStackVerticalPref (bool vertical) noexcept { stackVerticalPref.store (vertical, std::memory_order_release); }
+
+    float getUiZoomFactor() const noexcept { return uiZoomFactor.load (std::memory_order_acquire); }
+    void setUiZoomFactor (float zoom, bool persist = true);
+    bool isLightThemeEnabled() const noexcept { return uiLightTheme.load (std::memory_order_acquire); }
+    void setLightThemeEnabled (bool light, bool persist = true);
 
     juce::String getTapCustomName (int tapIndex) const;
     void setTapCustomName (int tapIndex, const juce::String& newName);
@@ -850,6 +856,9 @@ private:
 
     mutable juce::CriticalSection favoritePresetsLock;
     juce::StringArray favoritePresetKeys;
+
+    std::atomic<float> uiZoomFactor { 1.0f };
+    std::atomic<bool> uiLightTheme { false };
 
     JUCE_DECLARE_WEAK_REFERENCEABLE (MegaDelayProcessor)
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MegaDelayProcessor)

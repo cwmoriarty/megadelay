@@ -4,30 +4,86 @@
 #include <functional>
 #include <memory>
 
-constexpr juce::uint32 kBgWindow      = 0xff121315;
-constexpr juce::uint32 kBgSurface     = 0xff1a1c1f;
-constexpr juce::uint32 kBgVfdScreen   = 0xff0a0e0c;
-constexpr juce::uint32 kVfdBezel      = 0xff2b332f;
-constexpr juce::uint32 kBgControl     = 0xff25282c;
-constexpr juce::uint32 kBgControlHi   = 0xff2f3339;
-constexpr juce::uint32 kBorderHair    = 0x24e6e8eb;
-constexpr juce::uint32 kSilkPinstripe = 0x38e6e8eb;
-constexpr juce::uint32 kChassisSeam   = 0xff0a0b0d;
-constexpr juce::uint32 kLedCollar     = 0xff090a0c;
-constexpr juce::uint32 kTextPrimary   = 0xffe6e8eb;
-constexpr juce::uint32 kTextSecond    = 0xff9aa0a6;
-constexpr juce::uint32 kTextMuted     = 0xff686e75;
-constexpr juce::uint32 kAccentGreen   = 0xff74c69d;
-constexpr juce::uint32 kAccentInk     = 0xff0c1f17;
-constexpr juce::uint32 kDangerRed     = 0xffde4f4f;
-constexpr juce::uint32 kSoloAmber     = 0xffe5a93c;
+struct UiThemePalette
+{
+    juce::uint32 bgWindow;
+    juce::uint32 bgSurface;
+    juce::uint32 bgVfdScreen;
+    juce::uint32 vfdBezel;
+    juce::uint32 bgControl;
+    juce::uint32 bgControlHi;
+    juce::uint32 borderHair;
+    juce::uint32 silkPinstripe;
+    juce::uint32 chassisSeam;
+    juce::uint32 ledCollar;
+    juce::uint32 textPrimary;
+    juce::uint32 textSecond;
+    juce::uint32 textMuted;
+    juce::uint32 accentGreen;
+    juce::uint32 accentHover;
+    juce::uint32 accentInk;
+    juce::uint32 dangerRed;
+    juce::uint32 soloAmber;
+
+    // Constant high-contrast phosphor readouts inside dark VFD glass
+    juce::uint32 vfdAccent;
+    juce::uint32 vfdText;
+    juce::uint32 vfdTextSecond;
+    juce::uint32 vfdTextMuted;
+
+    // Hardware fader, rotary, and LED bezel tones
+    juce::uint32 slotWell;
+    juce::uint32 slotRim;
+    juce::uint32 capFill;
+    juce::uint32 capRim;
+    juce::uint32 ledUnlit;
+    juce::uint32 ledCollarRim;
+    juce::uint32 topHighlight;
+    juce::uint32 chickletLedOff;
+};
+
+const UiThemePalette& getUiPalette() noexcept;
+bool isUiLightTheme() noexcept;
+void setUiLightTheme (bool light) noexcept;
+void refreshThemeColoursRecursive (juce::Component& root);
+
+#define kBgWindow        (getUiPalette().bgWindow)
+#define kBgSurface       (getUiPalette().bgSurface)
+#define kBgVfdScreen     (getUiPalette().bgVfdScreen)
+#define kVfdBezel        (getUiPalette().vfdBezel)
+#define kBgControl       (getUiPalette().bgControl)
+#define kBgControlHi     (getUiPalette().bgControlHi)
+#define kBorderHair      (getUiPalette().borderHair)
+#define kSilkPinstripe   (getUiPalette().silkPinstripe)
+#define kChassisSeam     (getUiPalette().chassisSeam)
+#define kLedCollar       (getUiPalette().ledCollar)
+#define kTextPrimary     (getUiPalette().textPrimary)
+#define kTextSecond      (getUiPalette().textSecond)
+#define kTextMuted       (getUiPalette().textMuted)
+#define kAccentGreen     (getUiPalette().accentGreen)
+#define kAccentHover     (getUiPalette().accentHover)
+#define kAccentInk       (getUiPalette().accentInk)
+#define kDangerRed       (getUiPalette().dangerRed)
+#define kSoloAmber       (getUiPalette().soloAmber)
+#define kVfdAccent       (getUiPalette().vfdAccent)
+#define kVfdText         (getUiPalette().vfdText)
+#define kVfdTextSecond   (getUiPalette().vfdTextSecond)
+#define kVfdTextMuted    (getUiPalette().vfdTextMuted)
+#define kSlotWell        (getUiPalette().slotWell)
+#define kSlotRim         (getUiPalette().slotRim)
+#define kCapFill         (getUiPalette().capFill)
+#define kCapRim          (getUiPalette().capRim)
+#define kLedUnlit        (getUiPalette().ledUnlit)
+#define kLedCollarRim    (getUiPalette().ledCollarRim)
+#define kTopHighlight    (getUiPalette().topHighlight)
+#define kChickletLedOff  (getUiPalette().chickletLedOff)
 
 void drawHardwareLed (juce::Graphics& g,
                       juce::Point<float> centre,
                       float outerRadius,
                       bool lit,
                       juce::Colour litColour,
-                      juce::Colour unlitLensColour = juce::Colour (0xff262a2f));
+                      juce::Colour unlitLensColour = juce::Colour (kLedUnlit));
 void drawSilkscreenArrowRight (juce::Graphics& g, float cx, float cy);
 void drawSilkscreenArrowDown (juce::Graphics& g, float cx, float cy);
 

@@ -20,7 +20,7 @@ public:
         filterBox.setIndents (6, 5);
         filterBox.setBorder (juce::BorderSize<int> (1));
         filterBox.setColour (juce::TextEditor::backgroundColourId, juce::Colour (kBgVfdScreen));
-        filterBox.setColour (juce::TextEditor::textColourId, juce::Colour (kAccentGreen));
+        filterBox.setColour (juce::TextEditor::textColourId, juce::Colour (kVfdAccent));
         filterBox.setColour (juce::TextEditor::highlightColourId, juce::Colour (0x4474c69d));
         filterBox.setColour (juce::TextEditor::highlightedTextColourId, juce::Colour (0xffffffff));
         filterBox.setColour (juce::TextEditor::outlineColourId, juce::Colour (kVfdBezel));
@@ -205,20 +205,20 @@ public:
         const int mfgW = (width - 134) * 32 / 100;
 
         g.setFont (juce::FontOptions ("Google Sans", 11.5f, juce::Font::bold));
-        g.setColour (juce::Colour (kTextPrimary).withAlpha (alpha));
+        g.setColour (juce::Colour (kVfdText).withAlpha (alpha));
         g.drawFittedText (desc.name, 38, 0, nameW - 6, height, juce::Justification::centredLeft, 1, 1.0f);
 
         g.setFont (juce::FontOptions ("Google Sans", 11.0f, juce::Font::plain));
-        g.setColour (juce::Colour (kTextSecond).withAlpha (alpha));
+        g.setColour (juce::Colour (kVfdTextSecond).withAlpha (alpha));
         g.drawFittedText (desc.manufacturerName, 38 + nameW, 0, mfgW - 6, height, juce::Justification::centredLeft, 1, 1.0f);
 
-        g.setColour (juce::Colour (kTextMuted).withAlpha (alpha));
+        g.setColour (juce::Colour (kVfdTextMuted).withAlpha (alpha));
         g.drawFittedText (desc.category, 38 + nameW + mfgW, 0, width - 134 - nameW - mfgW, height, juce::Justification::centredLeft, 1, 1.0f);
 
         const auto fmtShort = desc.pluginFormatName.containsIgnoreCase ("AudioUnit") ? juce::String ("AU")
                                                                                      : desc.pluginFormatName;
         g.setFont (juce::FontOptions ("Google Sans", 10.5f, juce::Font::bold));
-        g.setColour (juce::Colour (kAccentGreen).withAlpha (alpha));
+        g.setColour (juce::Colour (kVfdAccent).withAlpha (alpha));
         g.drawText (fmtShort, width - 88, 0, 78, height, juce::Justification::centredRight, false);
     }
 

@@ -70,6 +70,11 @@ MegaDelayEditor::RigFaceplateView::RigFaceplateView (MegaDelayEditor& ownerEdito
     browseRigsBtn.onClick = [this] { editor.showPresetBrowserCallout(); };
     addAndMakeVisible (browseRigsBtn);
 
+    configureActionButton (editRigBtn);
+    editRigBtn.setTooltip ("Edit rig macros");
+    editRigBtn.onClick = [this] { editor.showRigMacroEditorCallout(); };
+    addAndMakeVisible (editRigBtn);
+
     configureSmallLabel (subtitleLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
     subtitleLabel.setMinimumHorizontalScale (1.0f);
     addAndMakeVisible (subtitleLabel);
@@ -241,13 +246,18 @@ void MegaDelayEditor::RigFaceplateView::releaseMomentarySwitches()
 
 void MegaDelayEditor::RigFaceplateView::syncFromProcessor()
 {
-    const int rigIdx = proc.getActiveRigIndex();
+    const bool isCustom = proc.isCustomRigProfileActive();
+    const int rigIdx = isCustom ? -1 : proc.getActiveRigIndex();
     const auto def = proc.getActiveRigDefinition();
 
-    if (rigIdx != syncedRigIndex || def.name != syncedRigName)
+    juce::String sig = def.name + "|" + def.subtitle;
+    for (int m = 0; m < MegaDelayProcessor::kNumRigMacros; ++m)
+        sig += "|" + def.macros[static_cast<size_t> (m)].name + ":" + def.macros[static_cast<size_t> (m)].unit;
+
+    if (rigIdx != syncedRigIndex || sig != syncedRigSignature)
     {
         syncedRigIndex = rigIdx;
-        syncedRigName = def.name;
+        syncedRigSignature = sig;
 
         suppressingCombo = true;
         auto repopulateSelector = [this] (const juce::String& customName)
@@ -367,22 +377,23 @@ void MegaDelayEditor::RigFaceplateView::paint (juce::Graphics& g)
         return;
 
     // Soft drop shadow + Dieter Rams anodized stompbox housing
-    g.setColour (juce::Colour (0x66000000));
+    const bool lightTheme = isUiLightTheme();
+    g.setColour (juce::Colour (lightTheme ? 0x2a000000 : 0x66000000));
     g.fillRoundedRectangle (enc.translated (0.0f, 3.0f), 8.0f);
 
-    juce::ColourGradient bodyGrad (juce::Colour (0xff202428), enc.getX(), enc.getY(),
-                                   juce::Colour (0xff15181b), enc.getX(), enc.getBottom(), false);
+    juce::ColourGradient bodyGrad (juce::Colour (lightTheme ? 0xfff3f4ef : 0xff202428), enc.getX(), enc.getY(),
+                                   juce::Colour (lightTheme ? 0xffe2e5de : 0xff15181b), enc.getX(), enc.getBottom(), false);
     g.setGradientFill (bodyGrad);
     g.fillRoundedRectangle (enc, 8.0f);
 
     // Top specular highlight + precision outer bevel
-    g.setColour (juce::Colour (0x24e6e8eb));
+    g.setColour (juce::Colour (lightTheme ? 0xb0ffffff : 0x24e6e8eb));
     g.drawLine (enc.getX() + 10.0f, enc.getY() + 1.0f, enc.getRight() - 10.0f, enc.getY() + 1.0f, 1.0f);
-    g.setColour (juce::Colour (0xff32383e));
+    g.setColour (juce::Colour (lightTheme ? 0xffadb2aa : 0xff32383e));
     g.drawRoundedRectangle (enc.reduced (0.5f), 8.0f, 1.2f);
 
     // Thin milkweed.app green hardware accent bar along upper faceplate margin
-    g.setColour (juce::Colour (kAccentGreen).withAlpha (0.72f));
+    g.setColour (juce::Colour (kAccentGreen).withAlpha (lightTheme ? 0.88f : 0.72f));
     g.fillRoundedRectangle (enc.getX() + 20.0f, enc.getY() + 7.0f, enc.getWidth() - 40.0f, 2.0f, 1.0f);
 
     // 4 slotted machined chassis corner screws
@@ -390,9 +401,9 @@ void MegaDelayEditor::RigFaceplateView::paint (juce::Graphics& g)
     {
         for (float sy : { enc.getY() + 14.0f, enc.getBottom() - 12.0f })
         {
-            g.setColour (juce::Colour (0xff0c0e10));
+            g.setColour (juce::Colour (lightTheme ? 0xffc8ccc4 : 0xff0c0e10));
             g.fillEllipse (sx - 3.2f, sy - 3.2f, 6.4f, 6.4f);
-            g.setColour (juce::Colour (0xff3c434a));
+            g.setColour (juce::Colour (lightTheme ? 0xff7b837d : 0xff3c434a));
             g.drawEllipse (sx - 3.2f, sy - 3.2f, 6.4f, 6.4f, 0.9f);
             g.drawLine (sx - 1.9f, sy - 1.3f, sx + 1.9f, sy + 1.3f, 0.8f);
         }
@@ -445,7 +456,7 @@ void MegaDelayEditor::RigFaceplateView::paint (juce::Graphics& g)
                                   + kRouteNames[static_cast<size_t> (rMode)];
 
         g.setFont (juce::FontOptions ("Google Sans", 9.8f, juce::Font::bold));
-        g.setColour (juce::Colour (kAccentGreen));
+        g.setColour (juce::Colour (kVfdAccent));
         g.drawFittedText (status, vfdRect.reduced (10.0f, 0.0f).toNearestInt(), juce::Justification::centred, 1, 1.0f);
     }
 
@@ -460,12 +471,12 @@ void MegaDelayEditor::RigFaceplateView::paint (juce::Graphics& g)
         const juce::Point<float> tapLedPt (static_cast<float> (tapTempoBtn.getBounds().getCentreX()),
                                            static_cast<float> (tapTempoBtn.getY()) - 10.0f);
         drawHardwareLed (g, tapLedPt, 4.8f, tapFlashEnv > 0.15f,
-                         juce::Colour (kAccentGreen), juce::Colour (0xff19261f));
+                         juce::Colour (kAccentGreen), lightTheme ? juce::Colour (kLedUnlit) : juce::Colour (0xff19261f));
 
         const juce::Point<float> warpLedPt (static_cast<float> (warpFootBtn.getBounds().getCentreX()),
                                             static_cast<float> (warpFootBtn.getY()) - 10.0f);
         drawHardwareLed (g, warpLedPt, 4.8f, proc.isMomentaryWarp(),
-                         juce::Colour (kSoloAmber), juce::Colour (0xff2a2216));
+                         juce::Colour (kSoloAmber), lightTheme ? juce::Colour (kLedUnlit) : juce::Colour (0xff2a2216));
 
         // Center faceplate emblem between footswitches + hosted plugin count indicator
         int hostedCount = 0;
@@ -509,6 +520,8 @@ void MegaDelayEditor::RigFaceplateView::resized()
     nextRigBtn.setBounds (header.removeFromLeft (28));
     header.removeFromLeft (4);
     browseRigsBtn.setBounds (header.removeFromLeft (60));
+    header.removeFromLeft (4);
+    editRigBtn.setBounds (header.removeFromLeft (44));
 
     diveInBtn.setBounds (header.removeFromRight (84));
     header.removeFromRight (8);
@@ -583,5 +596,449 @@ void MegaDelayEditor::RigFaceplateView::resized()
     }
 
     enforceLabelMetrics();
+}
+
+//==============================================================================
+// RigMacroEditorCallout (Custom Rig Macro Editor & .mdpreset Export)
+//==============================================================================
+namespace
+{
+struct RigMacroTargetOption
+{
+    juce::String paramId;
+    juce::String label;
+    float rangeMin = 0.0f;
+    float rangeMax = 1.0f;
+    juce::String unit { "%" };
+};
+
+std::vector<RigMacroTargetOption> buildBaseRigMacroTargets()
+{
+    return {
+        { "clockModDepth",       "Mod Depth",          0.0f,    1.0f,     "%"       },
+        { "clockModRate",        "Mod Rate",           0.05f,   12.0f,    "%"       },
+        { "clockModStereoPhase", "Stereo Phase",       0.0f,    180.0f,   "deg"     },
+        { "clockModShape",       "Mod Shape",          0.0f,    1.0f,     "%"       },
+        { "clockModRand",        "Mod Drift",          0.0f,    1.0f,     "%"       },
+        { "tap*hiCut",           "All Taps LPF",       400.0f,  20000.0f, "%"       },
+        { "tap*hiCutDarken",     "Progressive Darken", 400.0f,  20000.0f, "%"       },
+        { "tap*loCut",           "All Taps HPF",       20.0f,   2000.0f,  "%"       },
+        { "tap*res",             "Tap Resonance",      0.0f,    0.90f,    "%"       },
+        { "tap*disp",            "Tap Dispersion",     0.0f,    1.0f,     "%"       },
+        { "tap*attack",          "Tap Swell Attack",   0.0f,    1.0f,     "%"       },
+        { "tap*detuneAlt",       "Alt Tap Detune",     0.0f,    35.0f,    "%"       },
+        { "tap*panAlt",          "Stereo Pan Spread",  0.0f,    1.0f,     "%"       },
+        { "tap*revGrad",         "Reverse Tap Ratio",  0.0f,    1.0f,     "%"       },
+        { "tap*vstMix",          "All Plugin Mix",     0.0f,    1.0f,     "%"       },
+        { "preampDrive",         "Preamp Drive",       0.0f,    1.0f,     "%"       },
+        { "tapeAge",             "Tape Age",           0.0f,    1.0f,     "%"       },
+        { "overdubWear",         "Overdub Wear",       0.0f,    1.0f,     "%"       },
+        { "tapeDropouts",        "Tape Dropouts",      0.0f,    1.0f,     "%"       },
+        { "echoDensity",         "Echo Diffusion",     0.0f,    1.0f,     "%"       },
+        { "crossFeedback",       "Cross Feedback",     0.0f,    1.0f,     "%"       },
+        { "stereoWidth",         "Stereo Width",       0.0f,    2.0f,     "%"       },
+        { "tiltEqDb",            "Tilt Tone EQ",       -12.0f,  12.0f,    "bipolar" },
+        { "taper",               "Tap Taper",          -1.0f,   1.0f,     "bipolar" },
+        { "duck",                "Ducking Depth",      0.0f,    1.0f,     "%"       },
+        { "octUp1Mix",           "Shimmer +1 Oct",     0.0f,    1.0f,     "%"       },
+        { "springAmt",           "Spring Tank Mix",    0.0f,    1.0f,     "%"       },
+        { "vstMacro",            "Hosted Plugin Macro",0.0f,    1.0f,     "%"       }
+    };
+}
+
+class RigMacroEditorCallout : public EditorOwnedCallout
+{
+public:
+    RigMacroEditorCallout (MegaDelayProcessor& processor,
+                           std::function<void()> onAppliedCb,
+                           std::function<void (const juce::String& suggestedName)> onExportCb)
+        : proc (&processor),
+          onApplied (std::move (onAppliedCb)),
+          onExport (std::move (onExportCb)),
+          baseDef (processor.getActiveRigDefinition())
+    {
+        headerLabel.setText ("RIG MACRO EDITOR", juce::dontSendNotification);
+        configureSmallLabel (headerLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
+        headerLabel.setFont (juce::FontOptions ("Google Sans", 10.5f, juce::Font::bold));
+        addAndMakeVisible (headerLabel);
+
+        configureActionButton (applyBtn);
+        applyBtn.setName ("rigMacroApplyBtn");
+        applyBtn.setTooltip ("Apply rig edits");
+        applyBtn.onClick = [this] { applyEdits (true); };
+        addAndMakeVisible (applyBtn);
+
+        configureActionButton (exportBtn);
+        exportBtn.setName ("rigMacroExportBtn");
+        exportBtn.setTooltip ("Export rig preset");
+        exportBtn.onClick = [this]
+        {
+            const auto name = applyEdits (true);
+            if (onExport != nullptr)
+                onExport (name);
+        };
+        addAndMakeVisible (exportBtn);
+
+        auto setupVfdTextEditor = [this] (juce::TextEditor& ed, const juce::String& compName,
+                                          const juce::String& initial, const juce::String& tip, int maxChars)
+        {
+            ed.setName (compName);
+            ed.setFont (juce::FontOptions ("Google Sans", 11.0f, juce::Font::plain));
+            ed.setJustification (juce::Justification::centredLeft);
+            ed.setInputRestrictions (maxChars);
+            ed.setColour (juce::TextEditor::backgroundColourId, juce::Colour (kBgVfdScreen));
+            ed.setColour (juce::TextEditor::textColourId, juce::Colour (kVfdAccent));
+            ed.setColour (juce::TextEditor::highlightColourId, juce::Colour (0x4474c69d));
+            ed.setColour (juce::TextEditor::highlightedTextColourId, juce::Colour (0xffffffff));
+            ed.setColour (juce::TextEditor::outlineColourId, juce::Colour (kVfdBezel));
+            ed.setColour (juce::TextEditor::focusedOutlineColourId, juce::Colour (kAccentGreen));
+            ed.setText (initial, false);
+            ed.setTooltip (tip);
+            addAndMakeVisible (ed);
+        };
+
+        configureSmallLabel (nameLbl, juce::Justification::centredLeft, 10.0f, juce::Colour (kTextSecond));
+        addAndMakeVisible (nameLbl);
+        setupVfdTextEditor (nameEditor, "rigNameEditor", baseDef.name, "Custom rig name", 48);
+
+        configureSmallLabel (subtitleLbl, juce::Justification::centredLeft, 10.0f, juce::Colour (kTextSecond));
+        addAndMakeVisible (subtitleLbl);
+        setupVfdTextEditor (subtitleEditor, "rigSubtitleEditor", baseDef.subtitle, "Custom rig subtitle", 96);
+
+        configureSmallLabel (colIdxLbl,    juce::Justification::centred,     9.5f, juce::Colour (kTextMuted));
+        configureSmallLabel (colKnobLbl,   juce::Justification::centredLeft, 9.5f, juce::Colour (kTextMuted));
+        configureSmallLabel (colTargetLbl, juce::Justification::centredLeft, 9.5f, juce::Colour (kTextMuted));
+        configureSmallLabel (colMinLbl,    juce::Justification::centredLeft, 9.5f, juce::Colour (kTextMuted));
+        configureSmallLabel (colMaxLbl,    juce::Justification::centredLeft, 9.5f, juce::Colour (kTextMuted));
+        addAndMakeVisible (colIdxLbl);
+        addAndMakeVisible (colKnobLbl);
+        addAndMakeVisible (colTargetLbl);
+        addAndMakeVisible (colMinLbl);
+        addAndMakeVisible (colMaxLbl);
+
+        auto& apvts = processor.getAPVTS();
+        for (int m = 0; m < MegaDelayProcessor::kNumRigMacros; ++m)
+        {
+            auto& row = rows[static_cast<size_t> (m)];
+            const auto& mac = baseDef.macros[static_cast<size_t> (m)];
+            row.options = buildBaseRigMacroTargets();
+
+            juce::String primaryId = mac.targets.empty() ? juce::String ("clockModDepth") : mac.targets.front().paramId;
+            int foundIdx = -1;
+            for (int i = 0; i < static_cast<int> (row.options.size()); ++i)
+            {
+                if (row.options[static_cast<size_t> (i)].paramId == primaryId)
+                {
+                    foundIdx = i;
+                    break;
+                }
+            }
+            if (foundIdx < 0)
+            {
+                RigMacroTargetOption customOpt;
+                customOpt.paramId = primaryId;
+                customOpt.label = primaryId;
+                customOpt.rangeMin = 0.0f;
+                customOpt.rangeMax = 1.0f;
+                customOpt.unit = mac.unit.isNotEmpty() ? mac.unit : "%";
+                if (auto* p = apvts.getParameter (primaryId))
+                {
+                    const auto r = p->getNormalisableRange();
+                    customOpt.rangeMin = r.start;
+                    customOpt.rangeMax = r.end;
+                    if (p->getName (32).isNotEmpty())
+                        customOpt.label = p->getName (32);
+                }
+                else if (! mac.targets.empty())
+                {
+                    const float lo = juce::jmin (mac.targets.front().minVal, mac.targets.front().maxVal);
+                    const float hi = juce::jmax (mac.targets.front().minVal, mac.targets.front().maxVal);
+                    if (hi > lo + 1.0e-4f)
+                    {
+                        customOpt.rangeMin = lo;
+                        customOpt.rangeMax = hi;
+                    }
+                }
+                foundIdx = static_cast<int> (row.options.size());
+                row.options.push_back (std::move (customOpt));
+            }
+
+            row.idxLabel.setText ("M" + juce::String (m + 1), juce::dontSendNotification);
+            configureSmallLabel (row.idxLabel, juce::Justification::centred, 10.5f, juce::Colour (kAccentGreen));
+            row.idxLabel.setFont (juce::FontOptions ("Google Sans", 10.5f, juce::Font::bold));
+            addAndMakeVisible (row.idxLabel);
+
+            setupVfdTextEditor (row.nameEditor, "rigMacroName" + juce::String (m), mac.name, "Macro knob label", 18);
+
+            juce::StringArray itemLabels;
+            for (const auto& opt : row.options)
+                itemLabels.add (opt.label);
+            configureVfdComboBox (row.targetBox, itemLabels, "Macro target parameter");
+            row.targetBox.setName ("rigMacroTarget" + juce::String (m));
+            row.targetBox.setSelectedId (foundIdx + 1, juce::dontSendNotification);
+            addAndMakeVisible (row.targetBox);
+
+            const auto& chosenOpt = row.options[static_cast<size_t> (foundIdx)];
+            const float span = juce::jmax (1.0e-5f, chosenOpt.rangeMax - chosenOpt.rangeMin);
+            float initMinPct = 0.0f;
+            float initMaxPct = 1.0f;
+            if (! mac.targets.empty())
+            {
+                initMinPct = juce::jlimit (0.0f, 1.0f, (mac.targets.front().minVal - chosenOpt.rangeMin) / span);
+                initMaxPct = juce::jlimit (0.0f, 1.0f, (mac.targets.front().maxVal - chosenOpt.rangeMin) / span);
+            }
+            row.origParamId = primaryId;
+            row.origMinPct = initMinPct;
+            row.origMaxPct = initMaxPct;
+
+            configureLinearSlider (row.minSlider, juce::Slider::LinearHorizontal, 40, 20);
+            row.minSlider.setName ("rigMacroMin" + juce::String (m));
+            row.minSlider.setRange (0.0, 1.0, 0.01);
+            configurePercentSliderFormatting (row.minSlider);
+            row.minSlider.setValue (static_cast<double> (initMinPct), juce::dontSendNotification);
+            row.minSlider.setTooltip ("Macro minimum value");
+            row.minSlider.updateText();
+            addAndMakeVisible (row.minSlider);
+
+            configureLinearSlider (row.maxSlider, juce::Slider::LinearHorizontal, 40, 20);
+            row.maxSlider.setName ("rigMacroMax" + juce::String (m));
+            row.maxSlider.setRange (0.0, 1.0, 0.01);
+            configurePercentSliderFormatting (row.maxSlider);
+            row.maxSlider.setValue (static_cast<double> (initMaxPct), juce::dontSendNotification);
+            row.maxSlider.setTooltip ("Macro maximum value");
+            row.maxSlider.updateText();
+            addAndMakeVisible (row.maxSlider);
+        }
+
+        configureSmallLabel (hintLabel, juce::Justification::centredLeft, 9.5f, juce::Colour (kTextMuted));
+        addAndMakeVisible (hintLabel);
+
+        setSize (520, 304);
+    }
+
+    ~RigMacroEditorCallout() override
+    {
+        detachFromProcessor();
+    }
+
+    void detachFromProcessor() override
+    {
+        onApplied = nullptr;
+        onExport = nullptr;
+        proc = nullptr;
+        setLookAndFeel (nullptr);
+    }
+
+    juce::String applyEdits (bool triggerCallback)
+    {
+        if (proc == nullptr)
+            return {};
+
+        RigDefinition edited = baseDef;
+        const auto nm = nameEditor.getText().trim();
+        edited.name = nm.isNotEmpty() ? nm.substring (0, 48) : juce::String ("Custom Rig");
+        edited.subtitle = subtitleEditor.getText().trim().substring (0, 96);
+
+        for (int m = 0; m < MegaDelayProcessor::kNumRigMacros; ++m)
+        {
+            const auto& row = rows[static_cast<size_t> (m)];
+            auto& mac = edited.macros[static_cast<size_t> (m)];
+            const auto kName = row.nameEditor.getText().trim();
+            mac.name = kName.isNotEmpty() ? kName.substring (0, 18) : ("Macro " + juce::String (m + 1));
+
+            const int sel = juce::jlimit (0, static_cast<int> (row.options.size()) - 1, row.targetBox.getSelectedId() - 1);
+            const auto& opt = row.options[static_cast<size_t> (sel)];
+            const float minPct = static_cast<float> (row.minSlider.getValue());
+            const float maxPct = static_cast<float> (row.maxSlider.getValue());
+            const float plainMin = opt.rangeMin + (opt.rangeMax - opt.rangeMin) * minPct;
+            const float plainMax = opt.rangeMin + (opt.rangeMax - opt.rangeMin) * maxPct;
+
+            if (opt.paramId == row.origParamId && ! mac.targets.empty())
+            {
+                if (std::abs (minPct - row.origMinPct) > 0.005f || std::abs (maxPct - row.origMaxPct) > 0.005f)
+                {
+                    mac.targets.front().minVal = plainMin;
+                    mac.targets.front().maxVal = plainMax;
+                }
+            }
+            else
+            {
+                mac.unit = opt.unit;
+                mac.targets.clear();
+                RigMacroTarget t;
+                t.paramId = opt.paramId;
+                t.minVal = plainMin;
+                t.maxVal = plainMax;
+                t.curveExp = 1.0f;
+                t.alternateSign = false;
+                mac.targets.push_back (std::move (t));
+            }
+        }
+
+        proc->recordUndoCheckpointNow();
+        proc->setCustomRigProfile (edited);
+        proc->applyRigMacros();
+        baseDef = edited;
+
+        if (triggerCallback && onApplied != nullptr)
+            onApplied();
+
+        return edited.name;
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colour (kBgSurface));
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (10);
+
+        auto hdr = r.removeFromTop (24);
+        exportBtn.setBounds (hdr.removeFromRight (76));
+        hdr.removeFromRight (6);
+        applyBtn.setBounds (hdr.removeFromRight (66));
+        hdr.removeFromRight (8);
+        headerLabel.setBounds (hdr);
+
+        r.removeFromTop (8);
+        auto nameRow = r.removeFromTop (24);
+        nameLbl.setBounds (nameRow.removeFromLeft (60));
+        nameEditor.setBounds (nameRow);
+
+        r.removeFromTop (4);
+        auto subRow = r.removeFromTop (24);
+        subtitleLbl.setBounds (subRow.removeFromLeft (60));
+        subtitleEditor.setBounds (subRow);
+
+        r.removeFromTop (10);
+        auto colHdr = r.removeFromTop (16);
+        colIdxLbl.setBounds (colHdr.removeFromLeft (24));
+        colHdr.removeFromLeft (4);
+        colKnobLbl.setBounds (colHdr.removeFromLeft (86));
+        colHdr.removeFromLeft (6);
+        colTargetLbl.setBounds (colHdr.removeFromLeft (164));
+        colHdr.removeFromLeft (6);
+        const int halfRem = (colHdr.getWidth() - 6) / 2;
+        colMinLbl.setBounds (colHdr.removeFromLeft (halfRem));
+        colHdr.removeFromLeft (6);
+        colMaxLbl.setBounds (colHdr);
+
+        r.removeFromTop (4);
+        for (int m = 0; m < MegaDelayProcessor::kNumRigMacros; ++m)
+        {
+            auto& row = rows[static_cast<size_t> (m)];
+            auto line = r.removeFromTop (28);
+            row.idxLabel.setBounds (line.removeFromLeft (24));
+            line.removeFromLeft (4);
+            row.nameEditor.setBounds (line.removeFromLeft (86));
+            line.removeFromLeft (6);
+            row.targetBox.setBounds (line.removeFromLeft (164));
+            line.removeFromLeft (6);
+            const int slW = (line.getWidth() - 6) / 2;
+            row.minSlider.setBounds (line.removeFromLeft (slW));
+            line.removeFromLeft (6);
+            row.maxSlider.setBounds (line);
+            r.removeFromTop (6);
+        }
+
+        hintLabel.setBounds (r.removeFromBottom (18));
+    }
+
+private:
+    struct MacroRow
+    {
+        juce::Label idxLabel;
+        juce::TextEditor nameEditor;
+        juce::ComboBox targetBox;
+        juce::Slider minSlider;
+        juce::Slider maxSlider;
+        std::vector<RigMacroTargetOption> options;
+        juce::String origParamId;
+        float origMinPct = 0.0f;
+        float origMaxPct = 1.0f;
+    };
+
+    juce::WeakReference<MegaDelayProcessor> proc;
+    std::function<void()> onApplied;
+    std::function<void (const juce::String&)> onExport;
+    RigDefinition baseDef;
+
+    juce::Label headerLabel;
+    juce::TextButton applyBtn { "Apply" };
+    juce::TextButton exportBtn { "Export..." };
+    juce::Label nameLbl { {}, "NAME" };
+    juce::TextEditor nameEditor;
+    juce::Label subtitleLbl { {}, "SUBTITLE" };
+    juce::TextEditor subtitleEditor;
+
+    juce::Label colIdxLbl { {}, "#" };
+    juce::Label colKnobLbl { {}, "KNOB" };
+    juce::Label colTargetLbl { {}, "TARGET" };
+    juce::Label colMinLbl { {}, "MIN" };
+    juce::Label colMaxLbl { {}, "MAX" };
+
+    std::array<MacroRow, MegaDelayProcessor::kNumRigMacros> rows;
+    juce::Label hintLabel { {}, "Supports inverted ranges (Min > Max). Saved inside presets and DAW state." };
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RigMacroEditorCallout)
+};
+} // namespace
+
+void MegaDelayEditor::showRigMacroEditorCallout()
+{
+    if (! proc.hasActiveRig())
+        proc.loadPedalRig (0);
+
+    juce::Component::SafePointer<MegaDelayEditor> safeEd (this);
+    auto content = std::make_unique<RigMacroEditorCallout> (
+        proc,
+        [safeEd]
+        {
+            if (safeEd != nullptr)
+                safeEd->refreshAfterPresetLoaded();
+        },
+        [safeEd] (const juce::String& suggestedName)
+        {
+            if (safeEd == nullptr)
+                return;
+            const auto startDir = safeEd->proc.getUserPresetsDirectory();
+            const auto cleanName = juce::File::createLegalFileName (suggestedName.isNotEmpty() ? suggestedName : "Custom Rig");
+            const auto suggested = startDir.getChildFile (cleanName + ".mdpreset");
+            safeEd->activeFileChooser = std::make_unique<juce::FileChooser> (
+                "Export Custom Rig Preset", suggested, "*.mdpreset");
+            constexpr int flags = juce::FileBrowserComponent::saveMode
+                                | juce::FileBrowserComponent::canSelectFiles
+                                | juce::FileBrowserComponent::warnAboutOverwriting;
+            safeEd->activeFileChooser->launchAsync (flags, [safeEd] (const juce::FileChooser& fc)
+            {
+                if (safeEd == nullptr)
+                    return;
+                auto dest = fc.getResult();
+                if (dest != juce::File())
+                {
+                    if (! dest.hasFileExtension (".mdpreset"))
+                        dest = dest.withFileExtension (".mdpreset");
+                    if (safeEd->proc.saveUserPresetToFile (dest))
+                        safeEd->refreshAfterPresetLoaded();
+                }
+            });
+        });
+
+    auto anchor = rigViewOpen ? getLocalArea (&rigFaceplate, rigFaceplate.getLocalBounds().withHeight (44))
+                              : presetBtn.getBounds();
+    launchStyledCallout (*this, lookAndFeel, std::move (content), anchor);
+}
+
+std::unique_ptr<juce::Component> MegaDelayEditor::createRigMacroEditorCalloutForTest()
+{
+    if (! proc.hasActiveRig())
+        proc.loadPedalRig (0);
+
+    auto content = std::make_unique<RigMacroEditorCallout> (proc, nullptr, nullptr);
+    content->setLookAndFeel (&lookAndFeel);
+    applyCalloutLabelMetrics (*content);
+    return content;
 }
 

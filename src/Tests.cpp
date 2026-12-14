@@ -6165,6 +6165,224 @@ void testV182ModVisualizersAndPolyMpe()
     }
 }
 
+void testV190WorkflowZoomTheme()
+{
+    constexpr double kSr = 48000.0;
+
+    // 1. Per-tap hosted plugin Wet/Dry Mix (tap{i}vstMix): param, copy/paste/reset, VOX UI audit, 0 RT allocs
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (kSr, 128);
+        p.setActiveTapCount (4);
+        EXPECT_NEAR (p.getAPVTS().getRawParameterValue ("tap0vstMix")->load(), 1.0f, 1.0e-4f);
+        EXPECT_TRUE (! p.hasActiveTapZoneBEffects (0));
+
+        setFloatParam (p, "tap0vstMix", 0.35f);
+        EXPECT_NEAR (p.getAPVTS().getRawParameterValue ("tap0vstMix")->load(), 0.35f, 1.0e-3f);
+        EXPECT_TRUE (p.hasActiveTapZoneBEffects (0));
+
+        // Copy / paste preserves vstMix, reset restores to 1.0
+        p.copyTapStrip (0);
+        p.pasteTapStrip (2, false);
+        EXPECT_NEAR (p.getAPVTS().getRawParameterValue ("tap2vstMix")->load(), 0.35f, 1.0e-3f);
+        p.resetTapStrip (2);
+        EXPECT_NEAR (p.getAPVTS().getRawParameterValue ("tap2vstMix")->load(), 1.0f, 1.0e-4f);
+
+        // Zero RT heap allocations when processing with partial vstMix
+        juce::AudioBuffer<float> buf (2, 128);
+        juce::MidiBuffer midi;
+        gRtHeapAllocCount = 0;
+        gTrackRtHeapAllocs = true;
+        for (int b = 0; b < 16; ++b)
+        {
+            buf.clear();
+            buf.setSample (0, 0, b == 0 ? 0.8f : 0.0f);
+            buf.setSample (1, 0, b == 0 ? 0.8f : 0.0f);
+            p.processBlock (buf, midi);
+            for (int s = 0; s < 128; ++s)
+                EXPECT_TRUE (std::isfinite (buf.getSample (0, s)) && std::isfinite (buf.getSample (1, s)));
+        }
+        gTrackRtHeapAllocs = false;
+        EXPECT_TRUE (gRtHeapAllocCount == 0);
+
+        // Expanded VOX strip shows MIX control cleanly in both Row and Column modes
+        MegaDelayEditor ed (p);
+        auto expandTap0Vox = [&ed]
+        {
+            for (int i = 0; i < ed.getNumChildComponents(); ++i)
+                if (auto* vp = dynamic_cast<juce::Viewport*> (ed.getChildComponent (i)))
+                    if (auto* cont = vp->getViewedComponent())
+                        if (cont->getNumChildComponents() > 0)
+                        {
+                            auto* s0 = cont->getChildComponent (0);
+                            for (int c = 0; c < s0->getNumChildComponents(); ++c)
+                                if (auto* b = dynamic_cast<juce::TextButton*> (s0->getChildComponent (c)))
+                                    if (b->getButtonText() == "FX" && b->onClick)
+                                        b->onClick();
+                            for (int c = 0; c < s0->getNumChildComponents(); ++c)
+                                if (auto* b = dynamic_cast<juce::TextButton*> (s0->getChildComponent (c)))
+                                    if (b->getButtonText() == "VOX" && b->onClick)
+                                        b->onClick();
+                        }
+        };
+        expandTap0Vox();
+        ed.resized();
+        juce::StringArray rowLbls, rowBtns;
+        collectLabelsAndCheckControlsRecursive (ed, true, rowLbls, rowBtns);
+        EXPECT_TRUE (rowLbls.contains ("MIX"));
+
+        p.setStackVerticalPref (false);
+        ed.refreshUiForTest();
+        ed.resized();
+        juce::StringArray colLbls, colBtns;
+        collectLabelsAndCheckControlsRecursive (ed, true, colLbls, colBtns);
+        EXPECT_TRUE (colLbls.contains ("MIX"));
+    }
+
+    // 2. Tap strip move / reorder preserves custom name + vstMix + params and is undoable
+    {
+        MegaDelayProcessor p;
+        p.setActiveTapCount (4);
+        p.setTapCustomName (0, "Lead Echo");
+        p.setTapCustomName (2, "Pad Wash");
+        setFloatParam (p, "tap0vstMix", 0.42f);
+        setFloatParam (p, "tap0pan", -0.75f);
+        p.recordUndoCheckpointNow();
+
+        p.moveTapStrip (0, 2);
+        EXPECT_TRUE (p.getTapCustomName (2) == "Lead Echo");
+        EXPECT_NEAR (p.getAPVTS().getRawParameterValue ("tap2vstMix")->load(), 0.42f, 1.0e-3f);
+        EXPECT_NEAR (p.getAPVTS().getRawParameterValue ("tap2pan")->load(), -0.75f, 1.0e-3f);
+
+        EXPECT_TRUE (p.performUndo());
+        EXPECT_TRUE (p.getTapCustomName (0) == "Lead Echo");
+        EXPECT_NEAR (p.getAPVTS().getRawParameterValue ("tap0vstMix")->load(), 0.42f, 1.0e-3f);
+    }
+
+    // 3. Custom Rig Macro Editor UI audit, live macro remapping, and state round-trip
+    {
+        MegaDelayProcessor p;
+        p.loadPedalRig (0);
+        MegaDelayEditor ed (p);
+        ed.setRigViewVisible (true);
+        ed.resized();
+
+        auto callout = ed.createRigMacroEditorCalloutForTest();
+        EXPECT_TRUE (callout != nullptr);
+        callout->resized();
+        juce::StringArray lbls, btns;
+        collectLabelsAndCheckControlsRecursive (*callout, true, lbls, btns);
+        EXPECT_TRUE (lbls.contains ("RIG MACRO EDITOR"));
+        EXPECT_TRUE (btns.contains ("Apply"));
+        EXPECT_TRUE (btns.contains ("Export..."));
+
+        auto findByName = [&] (const juce::String& name) -> juce::Component*
+        {
+            for (int i = 0; i < callout->getNumChildComponents(); ++i)
+                if (auto* c = callout->getChildComponent (i))
+                    if (c->getName() == name)
+                        return c;
+            return nullptr;
+        };
+
+        auto* nameEd  = dynamic_cast<juce::TextEditor*> (findByName ("rigNameEditor"));
+        auto* subEd   = dynamic_cast<juce::TextEditor*> (findByName ("rigSubtitleEditor"));
+        auto* m0Name  = dynamic_cast<juce::TextEditor*> (findByName ("rigMacroName0"));
+        auto* m0Tgt   = dynamic_cast<juce::ComboBox*> (findByName ("rigMacroTarget0"));
+        auto* m0Min   = dynamic_cast<juce::Slider*> (findByName ("rigMacroMin0"));
+        auto* m0Max   = dynamic_cast<juce::Slider*> (findByName ("rigMacroMax0"));
+        auto* applyB  = dynamic_cast<juce::TextButton*> (findByName ("rigMacroApplyBtn"));
+        EXPECT_TRUE (nameEd != nullptr && subEd != nullptr && m0Name != nullptr
+                     && m0Tgt != nullptr && m0Min != nullptr && m0Max != nullptr && applyB != nullptr);
+
+        if (nameEd && subEd && m0Name && m0Tgt && m0Min && m0Max && applyB)
+        {
+            nameEd->setText ("Custom Studio BBD", false);
+            subEd->setText ("User 4-macro rig profile", false);
+            m0Name->setText ("FILTER", false);
+            // Select "All Taps LPF" (tap*hiCut)
+            int lpfItemId = -1;
+            for (int i = 0; i < m0Tgt->getNumItems(); ++i)
+                if (m0Tgt->getItemText (i) == "All Taps LPF")
+                    lpfItemId = m0Tgt->getItemId (i);
+            EXPECT_TRUE (lpfItemId > 0);
+            m0Tgt->setSelectedId (lpfItemId, juce::dontSendNotification);
+            m0Min->setValue (0.10, juce::dontSendNotification);
+            m0Max->setValue (0.90, juce::dontSendNotification);
+            if (applyB->onClick)
+                applyB->onClick();
+
+            EXPECT_TRUE (p.isCustomRigProfileActive());
+            const auto activeDef = p.getActiveRigDefinition();
+            EXPECT_TRUE (activeDef.name == "Custom Studio BBD");
+            EXPECT_TRUE (activeDef.macros[0].name == "FILTER");
+            EXPECT_TRUE (! activeDef.macros[0].targets.empty());
+            EXPECT_TRUE (activeDef.macros[0].targets[0].paramId == "tap*hiCut");
+
+            setFloatParam (p, "rigMacro0", 0.0f);
+            p.pollRigMacroAutomation();
+            const float loHiCut = p.getAPVTS().getRawParameterValue ("tap0hiCut")->load();
+
+            setFloatParam (p, "rigMacro0", 1.0f);
+            p.pollRigMacroAutomation();
+            const float hiHiCut = p.getAPVTS().getRawParameterValue ("tap0hiCut")->load();
+            EXPECT_TRUE (hiHiCut > loHiCut + 8000.0f);
+
+            // State round-trip preserves edited custom rig
+            juce::MemoryBlock state;
+            p.getStateInformation (state);
+            MegaDelayProcessor p2;
+            p2.setStateInformation (state.getData(), static_cast<int> (state.getSize()));
+            EXPECT_TRUE (p2.isCustomRigProfileActive());
+            EXPECT_TRUE (p2.getActiveRigDefinition().name == "Custom Studio BBD");
+            EXPECT_TRUE (p2.getActiveRigDefinition().macros[0].name == "FILTER");
+        }
+    }
+
+    // 4. DAW-safe UI Zoom (75%-150% + host DPI composition) & Braun Light Aluminum theme
+    {
+        MegaDelayProcessor p;
+        p.loadPedalRig (0);
+        MegaDelayEditor ed (p);
+
+        ed.applyUiZoom (1.25f, false);
+        EXPECT_NEAR (ed.getUiZoom(), 1.25f, 1.0e-4f);
+        EXPECT_NEAR (ed.getTransform().mat00, 1.25f, 1.0e-3f);
+
+        // Host DPI scale composes multiplicatively with user zoom
+        ed.setScaleFactor (2.0f);
+        EXPECT_NEAR (ed.getTransform().mat00, 2.50f, 1.0e-3f);
+
+        ed.setScaleFactor (1.0f);
+        ed.applyUiZoom (0.75f, false);
+        EXPECT_NEAR (ed.getTransform().mat00, 0.75f, 1.0e-3f);
+        ed.applyUiZoom (1.0f, false);
+
+        // Braun Light Aluminum theme switches cleanly and passes full Rack + Rig UI audits
+        ed.applyUiTheme (true, false);
+        EXPECT_TRUE (ed.isUiLightThemeActive());
+        EXPECT_TRUE (p.isLightThemeEnabled());
+        ed.resized();
+        {
+            juce::StringArray rackLbls, rackBtns;
+            collectLabelsAndCheckControlsRecursive (ed, true, rackLbls, rackBtns);
+            EXPECT_TRUE (rackBtns.contains ("Preset"));
+        }
+        ed.setRigViewVisible (true);
+        ed.resized();
+        {
+            juce::StringArray rigLbls, rigBtns;
+            collectLabelsAndCheckControlsRecursive (ed, false, rigLbls, rigBtns);
+            EXPECT_TRUE (rigBtns.contains ("Edit"));
+            EXPECT_TRUE (rigBtns.contains ("Browse"));
+        }
+
+        // Restore default dark theme cleanly
+        ed.applyUiTheme (false, false);
+        EXPECT_TRUE (! ed.isUiLightThemeActive());
+    }
+}
+
 int main (int argc, char** argv)
 {
 #if defined(_WIN32)
@@ -6482,6 +6700,7 @@ int main (int argc, char** argv)
     runTest ("testMidiLearnAndExpressionMapping", testMidiLearnAndExpressionMapping);
     runTest ("testPresetBrowserAndFavorites", testPresetBrowserAndFavorites);
     runTest ("testV182ModVisualizersAndPolyMpe", testV182ModVisualizersAndPolyMpe);
+    runTest ("testV190WorkflowZoomTheme", testV190WorkflowZoomTheme);
     gCurrentTest = "shutdown";
 
     if (argc >= 3 && juce::String (argv[1]) == "--snapshots")
@@ -6777,6 +6996,41 @@ int main (int argc, char** argv)
                 if (auto s = tvFile.createOutputStream())
                     png.writeImageToStream (imgTv, *s);
             }
+        }
+
+        // Custom Rig Macro Editor snapshot
+        {
+            if (auto macroSnap = edRig.createRigMacroEditorCalloutForTest())
+            {
+                macroSnap->resized();
+                auto imgMacro = macroSnap->createComponentSnapshot (macroSnap->getLocalBounds(), true, 2.0f);
+                const auto macroFile = outDir.getChildFile ("rig_macro_editor.png");
+                macroFile.deleteFile();
+                if (auto s = macroFile.createOutputStream())
+                    png.writeImageToStream (imgMacro, *s);
+            }
+        }
+
+        // Braun Light Aluminum theme snapshots (Rack + Voice + VOX expanded, and Stompbox Rig)
+        {
+            edVoice.applyUiTheme (true, false);
+            edVoice.resized();
+            auto imgLightRack = edVoice.createComponentSnapshot (edVoice.getLocalBounds(), true, 2.0f);
+            const auto lightRackFile = outDir.getChildFile ("editor_light_theme.png");
+            lightRackFile.deleteFile();
+            if (auto s = lightRackFile.createOutputStream())
+                png.writeImageToStream (imgLightRack, *s);
+
+            edRig.applyUiTheme (true, false);
+            edRig.resized();
+            auto imgLightRig = edRig.createComponentSnapshot (edRig.getLocalBounds(), true, 2.0f);
+            const auto lightRigFile = outDir.getChildFile ("rig_light_theme.png");
+            lightRigFile.deleteFile();
+            if (auto s = lightRigFile.createOutputStream())
+                png.writeImageToStream (imgLightRig, *s);
+
+            edVoice.applyUiTheme (false, false);
+            edRig.applyUiTheme (false, false);
         }
     }
 

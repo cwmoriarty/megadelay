@@ -18,6 +18,12 @@ public:
     void paint (juce::Graphics& g) override;
     void resized() override;
     bool keyPressed (const juce::KeyPress& key) override;
+    void setScaleFactor (float newScale) override;
+
+    void applyUiZoom (float zoom, bool persist = true);
+    float getUiZoom() const noexcept { return uiZoomFactor; }
+    void applyUiTheme (bool lightTheme, bool persist = true);
+    bool isUiLightThemeActive() const noexcept;
 
     bool isRoutingViewVisible() const noexcept { return routingViewOpen; }
     bool isRoutingCircularMode() const noexcept { return routingCircularMode; }
@@ -33,8 +39,10 @@ public:
     std::unique_ptr<juce::Component> createMidiMapCalloutForTest();
     std::unique_ptr<juce::Component> createPresetBrowserCalloutForTest();
     std::unique_ptr<juce::Component> createTapVoiceCalloutForTest (int tapIndex = 0);
+    std::unique_ptr<juce::Component> createRigMacroEditorCalloutForTest();
     void showMidiMapCallout();
     void showPresetBrowserCallout();
+    void showRigMacroEditorCallout();
     void showParamMidiLearnMenu (const juce::String& targetId, juce::Component& anchor);
     void registerMidiLearnTarget (juce::Component& comp, const juce::String& targetId);
     juce::DialogWindow* getScannerDialogWindow() const noexcept { return scannerWindow.getComponent(); }
@@ -80,6 +88,7 @@ private:
 
     private:
         std::unique_ptr<juce::Drawable> badgeSvg;
+        std::unique_ptr<juce::Drawable> lightBadgeSvg;
         juce::Label buildTimeLabel { {}, "" };
     };
 
@@ -283,6 +292,7 @@ private:
         juce::ComboBox rigSelectorBox;
         juce::TextButton nextRigBtn { ">" };
         juce::TextButton browseRigsBtn { "Browse" };
+        juce::TextButton editRigBtn { "Edit" };
         juce::Label subtitleLabel;
 
         juce::TextButton routeParBtn  { "Par" };
@@ -314,7 +324,7 @@ private:
         float coreDividerX = 0.0f;
         float tapFlashEnv = 0.0f;
         int syncedRigIndex = -99;
-        juce::String syncedRigName;
+        juce::String syncedRigSignature;
         bool suppressingCombo = false;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RigFaceplateView)
@@ -471,6 +481,7 @@ private:
     void updateTapStripDragReorder (int fromIndex, juce::Point<float> posInTapContainer);
     void commitTapStripDragReorder();
     void cancelTapStripDragReorder();
+    void updateLookAndFeelColourScheme();
     void applyDynamicWindowLimits (bool snapToIdealSize);
     void layoutTaps();
     void refreshAfterPresetLoaded();
@@ -484,6 +495,10 @@ private:
     void launchFileChooserForTap (int tapIndex);
 
     MegaDelayProcessor& proc;
+    struct ThemeInitGuard
+    {
+        explicit ThemeInitGuard (bool light) noexcept;
+    } themeInitGuard;
     struct MidiLearnMouseListener : public juce::MouseListener
     {
         MegaDelayEditor& owner;
@@ -552,6 +567,8 @@ private:
     int lastDisplayedTaps = -1;
     int dragReorderFromIndex = -1;
     int dragReorderTargetIndex = -1;
+    float hostScaleFactor = 1.0f;
+    float uiZoomFactor = 1.0f;
     bool updatingWindowLimits = false;
     bool constructing = true;
 

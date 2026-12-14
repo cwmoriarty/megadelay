@@ -25,7 +25,7 @@ public:
         searchBox.setIndents (6, 4);
         searchBox.setBorder (juce::BorderSize<int> (1));
         searchBox.setColour (juce::TextEditor::backgroundColourId, juce::Colour (kBgVfdScreen));
-        searchBox.setColour (juce::TextEditor::textColourId, juce::Colour (kAccentGreen));
+        searchBox.setColour (juce::TextEditor::textColourId, juce::Colour (kVfdAccent));
         searchBox.setColour (juce::TextEditor::highlightColourId, juce::Colour (0x4474c69d));
         searchBox.setColour (juce::TextEditor::highlightedTextColourId, juce::Colour (0xffffffff));
         searchBox.setColour (juce::TextEditor::outlineColourId, juce::Colour (kVfdBezel));
@@ -171,20 +171,20 @@ public:
                                                                                      : desc.pluginFormatName;
         const float badgeW = 38.0f;
         const juce::Rectangle<float> fmtBox (static_cast<float> (width) - badgeW - 6.0f, 4.0f, badgeW, static_cast<float> (height) - 8.0f);
-        g.setColour (rowIsSelected ? juce::Colour (0x26000000) : juce::Colour (kBgControl));
+        g.setColour (rowIsSelected ? juce::Colour (0x26000000) : juce::Colour (0xff202624));
         g.fillRoundedRectangle (fmtBox, 2.0f);
         g.setFont (juce::FontOptions ("Google Sans", 9.5f, juce::Font::bold));
-        g.setColour (rowIsSelected ? juce::Colour (kAccentInk) : juce::Colour (kAccentGreen));
+        g.setColour (rowIsSelected ? juce::Colour (kAccentInk) : juce::Colour (kVfdAccent));
         g.drawText (fmtShort, fmtBox, juce::Justification::centred, false);
 
         const int textAvailW = juce::jmax (40, width - static_cast<int> (badgeW) - 18);
         const int nameW = (textAvailW * 62) / 100;
         g.setFont (juce::FontOptions ("Google Sans", 11.5f, juce::Font::bold));
-        g.setColour (rowIsSelected ? juce::Colour (kAccentInk) : juce::Colour (kTextPrimary));
+        g.setColour (rowIsSelected ? juce::Colour (kAccentInk) : juce::Colour (kVfdText));
         g.drawFittedText (desc.name, 8, 0, nameW, height, juce::Justification::centredLeft, 1, 1.0f);
 
         g.setFont (juce::FontOptions ("Google Sans", 10.5f, juce::Font::plain));
-        g.setColour (rowIsSelected ? juce::Colour (kAccentInk).withAlpha (0.8f) : juce::Colour (kTextSecond));
+        g.setColour (rowIsSelected ? juce::Colour (kAccentInk).withAlpha (0.8f) : juce::Colour (kVfdTextSecond));
         g.drawFittedText (desc.manufacturerName, 8 + nameW + 6, 0, textAvailW - nameW - 6, height, juce::Justification::centredRight, 1, 1.0f);
     }
 
@@ -276,7 +276,7 @@ public:
         searchBox.setIndents (6, 4);
         searchBox.setBorder (juce::BorderSize<int> (1));
         searchBox.setColour (juce::TextEditor::backgroundColourId, juce::Colour (kBgVfdScreen));
-        searchBox.setColour (juce::TextEditor::textColourId, juce::Colour (kAccentGreen));
+        searchBox.setColour (juce::TextEditor::textColourId, juce::Colour (kVfdAccent));
         searchBox.setColour (juce::TextEditor::highlightColourId, juce::Colour (0x4474c69d));
         searchBox.setColour (juce::TextEditor::highlightedTextColourId, juce::Colour (0xffffffff));
         searchBox.setColour (juce::TextEditor::outlineColourId, juce::Colour (kVfdBezel));
@@ -417,12 +417,12 @@ public:
         }
         else if (rowIsSelected)
         {
-            g.setColour (juce::Colour (kBgControlHi));
+            g.setColour (juce::Colour (0xff232c28));
             g.fillRect (rowRect.reduced (1.0f, 0.5f));
         }
 
         g.setFont (juce::FontOptions ("Google Sans", 11.5f, isActiveTarget ? juce::Font::bold : juce::Font::plain));
-        g.setColour (isActiveTarget ? juce::Colour (kAccentInk) : juce::Colour (kTextPrimary));
+        g.setColour (isActiveTarget ? juce::Colour (kAccentInk) : juce::Colour (kVfdText));
         g.drawFittedText (item.name, 8, 0, juce::jmax (24, width - 16), height, juce::Justification::centredLeft, 1, 1.0f);
     }
 
@@ -721,7 +721,7 @@ public:
         nameBox.setIndents (6, 4);
         nameBox.setBorder (juce::BorderSize<int> (1));
         nameBox.setColour (juce::TextEditor::backgroundColourId, juce::Colour (kBgVfdScreen));
-        nameBox.setColour (juce::TextEditor::textColourId, juce::Colour (kAccentGreen));
+        nameBox.setColour (juce::TextEditor::textColourId, juce::Colour (kVfdAccent));
         nameBox.setColour (juce::TextEditor::highlightColourId, juce::Colour (0x4474c69d));
         nameBox.setColour (juce::TextEditor::highlightedTextColourId, juce::Colour (0xffffffff));
         nameBox.setColour (juce::TextEditor::outlineColourId, juce::Colour (kVfdBezel));
@@ -1179,11 +1179,11 @@ public:
         if (lastVel > 0.0f)
         {
             const float barH = b.getHeight() * lastVel;
-            g.setColour (juce::Colour (kAccentGreen).withAlpha (0.20f + 0.25f * lastFlash));
+            g.setColour (juce::Colour (kVfdAccent).withAlpha (0.20f + 0.25f * lastFlash));
             g.fillRoundedRectangle (b.getX() + 2.0f, b.getBottom() - barH, b.getWidth() - 4.0f, barH - 2.0f, 2.0f);
         }
 
-        g.setColour (juce::Colour (kAccentGreen));
+        g.setColour (juce::Colour (kVfdAccent));
         g.setFont (juce::FontOptions ("Google Sans", 10.5f, juce::Font::bold));
         const auto txt = (hitCount > 0)
                              ? ("TAPO PAD - " + juce::String (hitCount) + " HITS (TOP=LOUD)")
@@ -2922,7 +2922,7 @@ public:
         const float midY = plot.getY() + plot.getHeight() * 0.52f; // 0 dB line
 
         // Subtle log-frequency grid lines (100 Hz, 1 kHz, 10 kHz) and 0 dB line
-        g.setColour (juce::Colour (kBorderHair));
+        g.setColour (juce::Colour (0x24e6e8eb));
         g.drawHorizontalLine (juce::roundToInt (midY), plot.getX(), plot.getRight());
         auto freqToX = [&] (float hz) -> float
         {
@@ -2996,15 +2996,15 @@ public:
         fillPath.lineTo (plot.getRight(), plot.getBottom());
         fillPath.lineTo (plot.getX(), plot.getBottom());
         fillPath.closeSubPath();
-        g.setColour (juce::Colour (kAccentGreen).withAlpha (0.14f));
+        g.setColour (juce::Colour (kVfdAccent).withAlpha (0.14f));
         g.fillPath (fillPath);
 
-        g.setColour (juce::Colour (kAccentGreen));
+        g.setColour (juce::Colour (kVfdAccent));
         g.strokePath (curve, juce::PathStrokeType (1.6f));
 
         // Tiny frequency tags
         g.setFont (juce::FontOptions ("Google Sans", 8.5f, juce::Font::plain));
-        g.setColour (juce::Colour (kTextMuted));
+        g.setColour (juce::Colour (kVfdTextMuted));
         g.drawText ("100", juce::roundToInt (freqToX (100.0f)) - 12, juce::roundToInt (plot.getBottom()) - 11, 24, 11, juce::Justification::centred, false);
         g.drawText ("1K",  juce::roundToInt (freqToX (1000.0f)) - 10, juce::roundToInt (plot.getBottom()) - 11, 20, 11, juce::Justification::centred, false);
         g.drawText ("10K", juce::roundToInt (freqToX (10000.0f)) - 12, juce::roundToInt (plot.getBottom()) - 11, 24, 11, juce::Justification::centred, false);

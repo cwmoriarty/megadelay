@@ -469,6 +469,12 @@ bool MegaDelayProcessor::hasActiveRig() const
     return hasCustomRigProfile;
 }
 
+bool MegaDelayProcessor::isCustomRigProfileActive() const
+{
+    const juce::ScopedLock sl (rigLock);
+    return hasCustomRigProfile;
+}
+
 void MegaDelayProcessor::clearActiveRig()
 {
     activeRigIndex.store (-1, std::memory_order_release);

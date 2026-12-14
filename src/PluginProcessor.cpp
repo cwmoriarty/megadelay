@@ -405,6 +405,12 @@ MegaDelayProcessor::MegaDelayProcessor()
             favoritePresetKeys.trim();
             favoritePresetKeys.removeEmptyStrings();
         }
+
+        const double savedZoom = scannerProps->getDoubleValue ("uiZoom", 1.0);
+        if (std::isfinite (savedZoom) && savedZoom >= 0.74 && savedZoom <= 1.51)
+            uiZoomFactor.store (juce::jlimit (0.75f, 1.5f, static_cast<float> (savedZoom)), std::memory_order_release);
+
+        uiLightTheme.store (scannerProps->getBoolValue ("uiLightTheme", false), std::memory_order_release);
     }
 
     appDataDir = propOpts.getDefaultFile().getParentDirectory();
@@ -3667,6 +3673,27 @@ juce::StringArray MegaDelayProcessor::getFavoritePresetKeys() const
 {
     const juce::ScopedLock sl (favoritePresetsLock);
     return favoritePresetKeys;
+}
+
+void MegaDelayProcessor::setUiZoomFactor (float zoom, bool persist)
+{
+    const float clamped = std::isfinite (zoom) ? juce::jlimit (0.75f, 1.5f, zoom) : 1.0f;
+    uiZoomFactor.store (clamped, std::memory_order_release);
+    if (persist && scannerProps != nullptr)
+    {
+        scannerProps->setValue ("uiZoom", static_cast<double> (clamped));
+        scannerProps->saveIfNeeded();
+    }
+}
+
+void MegaDelayProcessor::setLightThemeEnabled (bool light, bool persist)
+{
+    uiLightTheme.store (light, std::memory_order_release);
+    if (persist && scannerProps != nullptr)
+    {
+        scannerProps->setValue ("uiLightTheme", light);
+        scannerProps->saveIfNeeded();
+    }
 }
 
 //==============================================================================

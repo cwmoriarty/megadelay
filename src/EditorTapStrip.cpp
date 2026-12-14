@@ -757,7 +757,7 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
     for (int i = 0; i < kNumSubdivs; ++i)
         subdivBox.addItem (kSubdivTable[static_cast<size_t> (i)].label, i + 1);
     subdivBox.setColour (juce::ComboBox::backgroundColourId, juce::Colour (kBgVfdScreen));
-    subdivBox.setColour (juce::ComboBox::textColourId, juce::Colour (kAccentGreen));
+    subdivBox.setColour (juce::ComboBox::textColourId, juce::Colour (kVfdAccent));
     subdivBox.setColour (juce::ComboBox::outlineColourId, juce::Colour (kVfdBezel));
     subdivBox.setTooltip ("Tap delay subdivision");
     addAndMakeVisible (subdivBox);
@@ -1024,7 +1024,7 @@ void MegaDelayEditor::TapStrip::beginDelayEdit()
     ed->setIndents (4, 1);
     ed->setBorder (juce::BorderSize<int> (1));
     ed->setColour (juce::TextEditor::backgroundColourId, juce::Colour (kBgVfdScreen));
-    ed->setColour (juce::TextEditor::textColourId, juce::Colour (kAccentGreen));
+    ed->setColour (juce::TextEditor::textColourId, juce::Colour (kVfdAccent));
     ed->setColour (juce::TextEditor::highlightColourId, juce::Colour (0x4474c69d));
     ed->setColour (juce::TextEditor::highlightedTextColourId, juce::Colour (0xffffffff));
     ed->setColour (juce::TextEditor::outlineColourId, juce::Colour (kAccentGreen));
@@ -1154,7 +1154,7 @@ void MegaDelayEditor::TapStrip::beginNameEdit()
     ed->setIndents (4, 1);
     ed->setBorder (juce::BorderSize<int> (1));
     ed->setColour (juce::TextEditor::backgroundColourId, juce::Colour (kBgVfdScreen));
-    ed->setColour (juce::TextEditor::textColourId, juce::Colour (kAccentGreen));
+    ed->setColour (juce::TextEditor::textColourId, juce::Colour (kVfdAccent));
     ed->setColour (juce::TextEditor::highlightColourId, juce::Colour (0x4474c69d));
     ed->setColour (juce::TextEditor::highlightedTextColourId, juce::Colour (0xffffffff));
     ed->setColour (juce::TextEditor::outlineColourId, juce::Colour (kAccentGreen));
@@ -1588,10 +1588,10 @@ void MegaDelayEditor::TapStrip::paint (juce::Graphics& g)
 
     // Hardware 3mm status LED in dark recessed collar
     const bool activeLed = ! sleepingState && ! mutedState;
-    drawHardwareLed (g, ledCentre, 4.6f, activeLed, juce::Colour (kAccentGreen), juce::Colour (0xff19231f));
+    drawHardwareLed (g, ledCentre, 4.6f, activeLed, juce::Colour (kAccentGreen), isUiLightTheme() ? juce::Colour (kLedUnlit) : juce::Colour (0xff19231f));
 
     // Inverted silkscreen numbered block badge ("01" .. "16") - click to Load or Clear plugin
-    const auto badgeCol = badgeHovered ? juce::Colour (0xff8fd4b2)
+    const auto badgeCol = badgeHovered ? juce::Colour (kAccentHover)
                                        : (activeLed ? juce::Colour (kAccentGreen) : juce::Colour (kTextMuted));
     g.setColour (badgeCol);
     g.fillRoundedRectangle (badgeBounds, 1.5f);

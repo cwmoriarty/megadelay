@@ -1,4 +1,5 @@
 #include "RoutingDiagram.h"
+#include "EditorUiHelpers.h"
 #include <algorithm>
 #include <cmath>
 #include <numeric>
@@ -6,8 +7,6 @@
 
 namespace
 {
-constexpr juce::uint32 kRdChassisSeam = 0xff0a0b0d;
-constexpr juce::uint32 kRdBezel       = 0xff1a1c1f;
 constexpr juce::uint32 kRdScreen      = 0xff080c0a;
 constexpr juce::uint32 kRdRim         = 0xff2b332f;
 constexpr juce::uint32 kRdNodeBg      = 0xff151b18;
@@ -1563,9 +1562,9 @@ void RoutingDiagram::paint (juce::Graphics& g)
         return;
 
     // Recessed VFD / schematic screen bezel (unlabeled)
-    g.setColour (juce::Colour (kRdChassisSeam));
+    g.setColour (juce::Colour (kChassisSeam));
     g.fillRoundedRectangle (bounds, 2.0f);
-    g.setColour (juce::Colour (kRdBezel));
+    g.setColour (juce::Colour (kBgSurface));
     g.fillRoundedRectangle (bounds.reduced (1.0f), 1.5f);
 
     const auto glass = bounds.reduced (3.0f);

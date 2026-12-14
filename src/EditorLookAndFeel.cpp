@@ -6,7 +6,165 @@
 #ifndef MEGADELAY_BUILD_TIME
  #define MEGADELAY_BUILD_TIME "dev"
 #endif
+#include <atomic>
 #include <cmath>
+
+namespace
+{
+constexpr UiThemePalette kDarkPalette
+{
+    0xff121315, // bgWindow
+    0xff1a1c1f, // bgSurface
+    0xff0a0e0c, // bgVfdScreen
+    0xff2b332f, // vfdBezel
+    0xff25282c, // bgControl
+    0xff2f3339, // bgControlHi
+    0x24e6e8eb, // borderHair
+    0x38e6e8eb, // silkPinstripe
+    0xff0a0b0d, // chassisSeam
+    0xff090a0c, // ledCollar
+    0xffe6e8eb, // textPrimary
+    0xff9aa0a6, // textSecond
+    0xff686e75, // textMuted
+    0xff74c69d, // accentGreen (milkweed dark)
+    0xff8fd4b2, // accentHover
+    0xff0c1f17, // accentInk
+    0xffde4f4f, // dangerRed
+    0xffe5a93c, // soloAmber
+    0xff74c69d, // vfdAccent
+    0xffe6e8eb, // vfdText
+    0xff9aa0a6, // vfdTextSecond
+    0xff687b70, // vfdTextMuted
+    0xff07090a, // slotWell
+    0xff262b30, // slotRim
+    0xff2d3239, // capFill
+    0xff414852, // capRim
+    0xff262a2f, // ledUnlit
+    0xff2b2f35, // ledCollarRim
+    0x18ffffff, // topHighlight
+    0xff191e1c  // chickletLedOff
+};
+
+constexpr UiThemePalette kLightPalette
+{
+    0xffd8dbd5, // bgWindow (Braun matte aluminum surround)
+    0xffedeee9, // bgSurface (anodized faceplate)
+    0xff0c130f, // bgVfdScreen (dark recessed phosphor glass)
+    0xff8a928d, // vfdBezel
+    0xffd7dad4, // bgControl (light chicklet cap)
+    0xffc7cbc4, // bgControlHi
+    0x281c2220, // borderHair
+    0x441c2220, // silkPinstripe
+    0xffadb2aa, // chassisSeam
+    0xff49504c, // ledCollar
+    0xff171c19, // textPrimary (Braun charcoal ink)
+    0xff46504b, // textSecond
+    0xff66706b, // textMuted
+    0xff2d6a4f, // accentGreen (milkweed light)
+    0xff23533d, // accentHover
+    0xffffffff, // accentInk
+    0xffc43838, // dangerRed
+    0xffbd7c11, // soloAmber
+    0xff74c69d, // vfdAccent (phosphor green inside dark VFD)
+    0xffe6e8eb, // vfdText
+    0xff9aa0a6, // vfdTextSecond
+    0xff6c8276, // vfdTextMuted
+    0xff262c29, // slotWell
+    0xff9ca39d, // slotRim
+    0xffe6e8e2, // capFill
+    0xff979e98, // capRim
+    0xffadb4ae, // ledUnlit
+    0xff7d8580, // ledCollarRim
+    0x88ffffff, // topHighlight
+    0xff8c948e  // chickletLedOff
+};
+
+std::atomic<bool> gUiLightTheme { false };
+
+juce::uint32 remapTokenColour (juce::uint32 argb) noexcept
+{
+    const auto& dst = getUiPalette();
+    if (argb == kDarkPalette.textPrimary || argb == kLightPalette.textPrimary) return dst.textPrimary;
+    if (argb == kDarkPalette.textSecond  || argb == kLightPalette.textSecond)  return dst.textSecond;
+    if (argb == kDarkPalette.textMuted   || argb == kLightPalette.textMuted)   return dst.textMuted;
+    if (argb == kDarkPalette.accentGreen || argb == kLightPalette.accentGreen) return dst.accentGreen;
+    if (argb == kDarkPalette.dangerRed   || argb == kLightPalette.dangerRed)   return dst.dangerRed;
+    if (argb == kDarkPalette.soloAmber   || argb == kLightPalette.soloAmber)   return dst.soloAmber;
+    return argb;
+}
+} // namespace
+
+const UiThemePalette& getUiPalette() noexcept
+{
+    return gUiLightTheme.load (std::memory_order_acquire) ? kLightPalette : kDarkPalette;
+}
+
+bool isUiLightTheme() noexcept
+{
+    return gUiLightTheme.load (std::memory_order_acquire);
+}
+
+void setUiLightTheme (bool light) noexcept
+{
+    gUiLightTheme.store (light, std::memory_order_release);
+}
+
+void refreshThemeColoursRecursive (juce::Component& root)
+{
+    for (int i = 0; i < root.getNumChildComponents(); ++i)
+    {
+        auto* c = root.getChildComponent (i);
+        if (c == nullptr)
+            continue;
+
+        if (auto* tb = dynamic_cast<juce::TextButton*> (c))
+        {
+            const bool hasLed = static_cast<bool> (tb->getProperties()["chickletHasLed"]);
+            tb->setColour (juce::TextButton::buttonColourId, juce::Colour (kBgControl));
+            tb->setColour (juce::TextButton::buttonOnColourId, juce::Colour (hasLed ? kBgControl : kBgControlHi));
+            tb->setColour (juce::TextButton::textColourOffId,
+                           juce::Colour (remapTokenColour (tb->findColour (juce::TextButton::textColourOffId).getARGB())));
+            tb->setColour (juce::TextButton::textColourOnId, juce::Colour (kTextPrimary));
+            if (tb->getProperties().contains ("chickletLedColour"))
+            {
+                const auto oldLed = static_cast<juce::uint32> (static_cast<int> (tb->getProperties()["chickletLedColour"]));
+                tb->getProperties().set ("chickletLedColour", static_cast<int> (remapTokenColour (oldLed)));
+            }
+        }
+        else if (auto* s = dynamic_cast<juce::Slider*> (c))
+        {
+            s->setColour (juce::Slider::trackColourId, juce::Colour (kAccentGreen));
+            s->setColour (juce::Slider::backgroundColourId, juce::Colour (kBgVfdScreen));
+            s->setColour (juce::Slider::thumbColourId, juce::Colour (kTextPrimary));
+            s->setColour (juce::Slider::textBoxTextColourId, juce::Colour (kVfdAccent));
+            s->setColour (juce::Slider::textBoxBackgroundColourId, juce::Colour (kBgVfdScreen));
+            s->setColour (juce::Slider::textBoxOutlineColourId, juce::Colour (kVfdBezel));
+        }
+        else if (auto* cb = dynamic_cast<juce::ComboBox*> (c))
+        {
+            cb->setColour (juce::ComboBox::backgroundColourId, juce::Colour (kBgVfdScreen));
+            cb->setColour (juce::ComboBox::textColourId, juce::Colour (kVfdAccent));
+            cb->setColour (juce::ComboBox::outlineColourId, juce::Colour (kVfdBezel));
+        }
+        else if (auto* l = dynamic_cast<juce::Label*> (c))
+        {
+            const auto bg = l->findColour (juce::Label::backgroundColourId);
+            if (! bg.isTransparent())
+            {
+                l->setColour (juce::Label::backgroundColourId, juce::Colour (kBgVfdScreen));
+                l->setColour (juce::Label::outlineColourId, juce::Colour (kVfdBezel));
+                l->setColour (juce::Label::textColourId, juce::Colour (kVfdAccent));
+            }
+            else
+            {
+                const auto cur = l->findColour (juce::Label::textColourId).getARGB();
+                l->setColour (juce::Label::textColourId, juce::Colour (remapTokenColour (cur)));
+            }
+        }
+
+        refreshThemeColoursRecursive (*c);
+    }
+}
 
 void drawHardwareLed (juce::Graphics& g,
                       juce::Point<float> centre,
@@ -19,7 +177,7 @@ void drawHardwareLed (juce::Graphics& g,
                                          outerRadius * 2.0f, outerRadius * 2.0f);
     g.setColour (juce::Colour (kLedCollar));
     g.fillEllipse (collar);
-    g.setColour (juce::Colour (0xff2b2f35));
+    g.setColour (juce::Colour (kLedCollarRim));
     g.drawEllipse (collar.reduced (0.5f), 1.0f);
 
     const float lensR = juce::jmax (1.5f, outerRadius - 2.0f);
@@ -86,7 +244,7 @@ void configureLinearSlider (juce::Slider& s, juce::Slider::SliderStyle style, in
     s.setColour (juce::Slider::trackColourId, juce::Colour (kAccentGreen));
     s.setColour (juce::Slider::backgroundColourId, juce::Colour (kBgVfdScreen));
     s.setColour (juce::Slider::thumbColourId, juce::Colour (kTextPrimary));
-    s.setColour (juce::Slider::textBoxTextColourId, juce::Colour (kAccentGreen));
+    s.setColour (juce::Slider::textBoxTextColourId, juce::Colour (kVfdAccent));
     s.setColour (juce::Slider::textBoxBackgroundColourId, juce::Colour (kBgVfdScreen));
     s.setColour (juce::Slider::textBoxOutlineColourId, juce::Colour (kVfdBezel));
 }
@@ -99,7 +257,7 @@ void configureVfdLabel (juce::Label& l, juce::Justification just, float height)
     l.setBorderSize (juce::BorderSize<int> (0, 2, 0, 2));
     l.setColour (juce::Label::backgroundColourId, juce::Colour (kBgVfdScreen));
     l.setColour (juce::Label::outlineColourId, juce::Colour (kVfdBezel));
-    l.setColour (juce::Label::textColourId, juce::Colour (kAccentGreen));
+    l.setColour (juce::Label::textColourId, juce::Colour (kVfdAccent));
 }
 
 void configureFreqSliderFormatting (juce::Slider& s)
@@ -165,7 +323,7 @@ void configureVfdComboBox (juce::ComboBox& box, const juce::StringArray& items, 
     for (int i = 0; i < items.size(); ++i)
         box.addItem (items[i], i + 1);
     box.setColour (juce::ComboBox::backgroundColourId, juce::Colour (kBgVfdScreen));
-    box.setColour (juce::ComboBox::textColourId, juce::Colour (kAccentGreen));
+    box.setColour (juce::ComboBox::textColourId, juce::Colour (kVfdAccent));
     box.setColour (juce::ComboBox::outlineColourId, juce::Colour (kVfdBezel));
     box.setTooltip (tooltip);
 }
@@ -237,7 +395,7 @@ void MegaDelayEditor::MegaDelayLookAndFeel::drawButtonBackground (juce::Graphics
     g.setColour (capCol);
     g.fillRoundedRectangle (cap, 1.5f);
 
-    g.setColour (juce::Colour (0x18ffffff));
+    g.setColour (juce::Colour (kTopHighlight));
     g.drawHorizontalLine (juce::roundToInt (cap.getY()), cap.getX() + 1.0f, cap.getRight() - 1.0f);
 
     if (button.getButtonText() == "Panic")
@@ -265,7 +423,7 @@ void MegaDelayEditor::MegaDelayLookAndFeel::drawButtonBackground (juce::Graphics
         }
         else
         {
-            g.setColour (juce::Colour (0xff191e1c));
+            g.setColour (juce::Colour (kChickletLedOff));
             g.fillRoundedRectangle (lens, 0.8f);
         }
     }
@@ -410,18 +568,18 @@ void MegaDelayEditor::MegaDelayLookAndFeel::drawLinearSlider (juce::Graphics& g,
         }
 
         const juce::Rectangle<float> slot (cx - 2.0f, topY - 2.0f, 4.0f, len + 4.0f);
-        g.setColour (juce::Colour (0xff07090a));
+        g.setColour (juce::Colour (kSlotWell));
         g.fillRoundedRectangle (slot, 1.0f);
-        g.setColour (juce::Colour (0xff262b30));
+        g.setColour (juce::Colour (kSlotRim));
         g.drawRoundedRectangle (slot, 1.0f, 1.0f);
 
         const float cy = juce::jlimit (topY, botY, sliderPos);
         const juce::Rectangle<float> cap (cx - 8.5f, cy - 5.0f, 17.0f, 10.0f);
         g.setColour (juce::Colour (kChassisSeam));
         g.fillRoundedRectangle (cap.expanded (1.0f), 1.5f);
-        g.setColour (juce::Colour (0xff2d3239));
+        g.setColour (juce::Colour (kCapFill));
         g.fillRoundedRectangle (cap, 1.2f);
-        g.setColour (juce::Colour (0xff414852));
+        g.setColour (juce::Colour (kCapRim));
         g.drawHorizontalLine (juce::roundToInt (cap.getY() + 1.0f), cap.getX() + 1.0f, cap.getRight() - 1.0f);
         g.drawHorizontalLine (juce::roundToInt (cap.getBottom() - 2.0f), cap.getX() + 1.0f, cap.getRight() - 1.0f);
 
@@ -446,18 +604,18 @@ void MegaDelayEditor::MegaDelayLookAndFeel::drawLinearSlider (juce::Graphics& g,
     }
 
     const juce::Rectangle<float> slot (leftX - 2.0f, cy - 2.0f, len + 4.0f, 4.0f);
-    g.setColour (juce::Colour (0xff07090a));
+    g.setColour (juce::Colour (kSlotWell));
     g.fillRoundedRectangle (slot, 1.0f);
-    g.setColour (juce::Colour (0xff262b30));
+    g.setColour (juce::Colour (kSlotRim));
     g.drawRoundedRectangle (slot, 1.0f, 1.0f);
 
     const float cx = juce::jlimit (leftX, rightX, sliderPos);
     const juce::Rectangle<float> cap (cx - 5.0f, cy - 7.5f, 10.0f, 15.0f);
     g.setColour (juce::Colour (kChassisSeam));
     g.fillRoundedRectangle (cap.expanded (1.0f), 1.5f);
-    g.setColour (juce::Colour (0xff2d3239));
+    g.setColour (juce::Colour (kCapFill));
     g.fillRoundedRectangle (cap, 1.2f);
-    g.setColour (juce::Colour (0xff414852));
+    g.setColour (juce::Colour (kCapRim));
     g.drawVerticalLine (juce::roundToInt (cap.getX() + 1.0f), cap.getY() + 1.0f, cap.getBottom() - 1.0f);
     g.drawVerticalLine (juce::roundToInt (cap.getRight() - 2.0f), cap.getY() + 1.0f, cap.getBottom() - 1.0f);
 
@@ -492,7 +650,7 @@ void MegaDelayEditor::MegaDelayLookAndFeel::drawRotarySlider (juce::Graphics& g,
     // Active phosphor arc
     juce::Path trackArc;
     trackArc.addCentredArc (cx, cy, radius + 0.5f, radius + 0.5f, 0.0f, rotaryStartAngle, rotaryEndAngle, true);
-    g.setColour (juce::Colour (0xff07090a));
+    g.setColour (juce::Colour (kSlotWell).withAlpha (isUiLightTheme() ? 0.35f : 1.0f));
     g.strokePath (trackArc, juce::PathStrokeType (2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
     const float originAng = bipolar ? (0.5f * (rotaryStartAngle + rotaryEndAngle)) : rotaryStartAngle;
@@ -509,12 +667,12 @@ void MegaDelayEditor::MegaDelayLookAndFeel::drawRotarySlider (juce::Graphics& g,
     const float capR = juce::jmax (6.0f, radius - 2.2f);
     g.setColour (juce::Colour (kChassisSeam));
     g.fillEllipse (cx - capR - 1.2f, cy - capR - 1.2f, (capR + 1.2f) * 2.0f, (capR + 1.2f) * 2.0f);
-    g.setColour (juce::Colour (0xff2b3037));
+    g.setColour (juce::Colour (kCapFill));
     g.fillEllipse (cx - capR, cy - capR, capR * 2.0f, capR * 2.0f);
-    g.setColour (juce::Colour (0xff414852));
+    g.setColour (juce::Colour (kCapRim));
     g.drawEllipse (cx - capR + 0.6f, cy - capR + 0.6f, (capR - 0.6f) * 2.0f, (capR - 0.6f) * 2.0f, 1.0f);
 
-    // Crisp phosphor pointer line
+    // Crisp pointer line
     const float pa = angle - juce::MathConstants<float>::halfPi;
     g.setColour (juce::Colour (kAccentGreen));
     g.drawLine (cx + std::cos (pa) * (capR * 0.25f), cy + std::sin (pa) * (capR * 0.25f),
@@ -542,7 +700,7 @@ void MegaDelayEditor::MegaDelayLookAndFeel::drawComboBox (juce::Graphics& g, int
     caret.lineTo (cx, cy + 1.5f);
     caret.lineTo (cx + 2.75f, cy - 1.5f);
 
-    g.setColour (juce::Colour (kAccentGreen).withAlpha (box.isEnabled() ? 0.9f : 0.4f));
+    g.setColour (juce::Colour (kVfdAccent).withAlpha (box.isEnabled() ? 0.9f : 0.4f));
     g.strokePath (caret, juce::PathStrokeType (1.25f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 }
 
@@ -628,6 +786,11 @@ MegaDelayEditor::BrandBadge::BrandBadge()
 
     badgeSvg = juce::Drawable::createFromImageData (kBadgeSvgXml, std::strlen (kBadgeSvgXml));
 
+    const auto lightXml = juce::String (kBadgeSvgXml)
+                              .replace ("#74c69d", "#2d6a4f")
+                              .replace ("#e6e8eb", "#171c19");
+    lightBadgeSvg = juce::Drawable::createFromImageData (lightXml.toRawUTF8(), static_cast<size_t> (lightXml.getNumBytesAsUTF8()));
+
     configureSmallLabel (buildTimeLabel, juce::Justification::bottomLeft, 8.5f, juce::Colour (kTextMuted));
     buildTimeLabel.setBorderSize (juce::BorderSize<int> (0));
     buildTimeLabel.setText (juce::String (MEGADELAY_BUILD_TIME), juce::dontSendNotification);
@@ -657,8 +820,9 @@ void MegaDelayEditor::BrandBadge::mouseUp (const juce::MouseEvent& e)
 
 void MegaDelayEditor::BrandBadge::paint (juce::Graphics& g)
 {
-    if (badgeSvg != nullptr)
-        badgeSvg->drawWithin (g, getLocalBounds().toFloat().reduced (4.0f, 3.0f), juce::RectanglePlacement::xLeft | juce::RectanglePlacement::yMid, 1.0f);
+    auto* svg = isUiLightTheme() ? lightBadgeSvg.get() : badgeSvg.get();
+    if (svg != nullptr)
+        svg->drawWithin (g, getLocalBounds().toFloat().reduced (4.0f, 3.0f), juce::RectanglePlacement::xLeft | juce::RectanglePlacement::yMid, 1.0f);
 }
 
 //==============================================================================
@@ -692,7 +856,7 @@ void MegaDelayEditor::LayoutModeButton::paintButton (juce::Graphics& g, bool hig
     const auto cap = b.reduced (1.0f);
     g.setColour (juce::Colour ((highlighted || down) ? kBgControlHi : kBgControl));
     g.fillRoundedRectangle (cap, 1.5f);
-    g.setColour (juce::Colour (0x18ffffff));
+    g.setColour (juce::Colour (kTopHighlight));
     g.drawHorizontalLine (juce::roundToInt (cap.getY()), cap.getX() + 1.0f, cap.getRight() - 1.0f);
 
     g.setColour (juce::Colour (kAccentGreen));
@@ -769,7 +933,7 @@ void MegaDelayEditor::LimiterLed::paint (juce::Graphics& g)
 
     // Hardware 3mm panel-mounted LED in dark recessed plastic bezel collar
     const juce::Point<float> ledPos (b.getX() + 6.5f, b.getCentreY());
-    drawHardwareLed (g, ledPos, 5.2f, engaged, litCol, juce::Colour (0xff2a1416));
+    drawHardwareLed (g, ledPos, 5.2f, engaged, litCol, isUiLightTheme() ? juce::Colour (0xff9b7d7f) : juce::Colour (0xff2a1416));
 
     g.setFont (juce::FontOptions ("Google Sans", 10.5f, juce::Font::bold));
     g.setColour (engaged ? juce::Colour (kTextPrimary) : juce::Colour (kTextSecond));
@@ -831,7 +995,7 @@ void MegaDelayEditor::TapResourceMeter::paint (juce::Graphics& g)
     g.drawFittedText (cpuText, topHalf.toNearestInt(), juce::Justification::centred, 1, 1.0f);
 
     g.setFont (juce::FontOptions ("Google Sans", 8.0f, juce::Font::bold));
-    g.setColour (juce::Colour (kTextPrimary));
+    g.setColour (juce::Colour (kVfdText));
     g.drawFittedText (ramText, botHalf.toNearestInt(), juce::Justification::centred, 1, 1.0f);
 }
 

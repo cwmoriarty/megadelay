@@ -65,7 +65,7 @@ public:
         searchBox.setIndents (6, 5);
         searchBox.setBorder (juce::BorderSize<int> (1));
         searchBox.setColour (juce::TextEditor::backgroundColourId, juce::Colour (kBgVfdScreen));
-        searchBox.setColour (juce::TextEditor::textColourId, juce::Colour (kAccentGreen));
+        searchBox.setColour (juce::TextEditor::textColourId, juce::Colour (kVfdAccent));
         searchBox.setColour (juce::TextEditor::highlightColourId, juce::Colour (0x4474c69d));
         searchBox.setColour (juce::TextEditor::highlightedTextColourId, juce::Colour (0xffffffff));
         searchBox.setColour (juce::TextEditor::outlineColourId, juce::Colour (kVfdBezel));
@@ -371,7 +371,7 @@ private:
 
         // Star icon column (0..26 px)
         g.setFont (juce::FontOptions ("Google Sans", 13.0f, juce::Font::bold));
-        g.setColour (fav ? juce::Colour (kSoloAmber) : juce::Colour (kTextMuted).withAlpha (0.55f));
+        g.setColour (fav ? juce::Colour (0xffe5a93c) : juce::Colour (kVfdTextMuted).withAlpha (0.65f));
         g.drawText (fav ? juce::String::fromUTF8 ("\xe2\x98\x85") : juce::String::fromUTF8 ("\xe2\x98\x86"),
                     2, 0, 24, height, juce::Justification::centred, false);
 
@@ -379,22 +379,22 @@ private:
         const int pillW = 148;
         const juce::Rectangle<float> pill (static_cast<float> (width - pillW - 8), 7.0f,
                                            static_cast<float> (pillW), static_cast<float> (height - 14));
-        g.setColour (juce::Colour (kBgControl));
+        g.setColour (juce::Colour (0xff1d2420));
         g.fillRoundedRectangle (pill, 4.0f);
-        g.setColour (juce::Colour (kBorderHair));
+        g.setColour (juce::Colour (0x24e6e8eb));
         g.drawRoundedRectangle (pill, 4.0f, 1.0f);
         g.setFont (juce::FontOptions ("Google Sans", 9.5f, juce::Font::plain));
-        g.setColour (juce::Colour (kTextSecond));
+        g.setColour (juce::Colour (kVfdTextSecond));
         g.drawText (e.category, pill.toNearestInt().reduced (4, 0), juce::Justification::centred, true);
 
         // Title + Subtitle
         const int textW = juce::jmax (80, width - pillW - 44);
         g.setFont (juce::FontOptions ("Google Sans", 11.5f, active ? juce::Font::bold : juce::Font::plain));
-        g.setColour (active ? juce::Colour (kAccentGreen) : juce::Colour (kTextPrimary));
+        g.setColour (active ? juce::Colour (kVfdAccent) : juce::Colour (kVfdText));
         g.drawText (e.name, 28, 2, textW, 16, juce::Justification::centredLeft, true);
 
         g.setFont (juce::FontOptions ("Google Sans", 9.5f, juce::Font::plain));
-        g.setColour (juce::Colour (kTextMuted));
+        g.setColour (juce::Colour (kVfdTextMuted));
         g.drawText (e.subtitle, 28, 17, textW, 14, juce::Justification::centredLeft, true);
     }
 

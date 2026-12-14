@@ -1,9 +1,9 @@
 #include "MultitapTimeline.h"
+#include "EditorUiHelpers.h"
 #include <cmath>
 
 namespace
 {
-constexpr juce::uint32 kTlBezelOuter  = 0xff1a1c1f;
 constexpr juce::uint32 kTlVfdScreen   = 0xff080c0a;
 constexpr juce::uint32 kTlVfdRim      = 0xff2b332f;
 constexpr juce::uint32 kTlControl     = 0xff1d2421;
@@ -412,9 +412,9 @@ void MultitapTimeline::paint (juce::Graphics& g)
     const auto bounds = getLocalBounds().toFloat();
 
     // Recessed 80s Japanese VFD / oscilloscope bezel + dark green-black display glass
-    g.setColour (juce::Colour (0xff0a0b0d));
+    g.setColour (juce::Colour (kChassisSeam));
     g.fillRoundedRectangle (bounds, 2.0f);
-    g.setColour (juce::Colour (kTlBezelOuter));
+    g.setColour (juce::Colour (kBgSurface));
     g.fillRoundedRectangle (bounds.reduced (1.0f), 1.5f);
 
     const auto glass = bounds.reduced (3.0f);
