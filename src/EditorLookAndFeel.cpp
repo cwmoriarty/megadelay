@@ -960,7 +960,8 @@ void MegaDelayEditor::TapResourceMeter::updateMetrics (int /*tapIndex*/, float n
     cpuPct = clampedCpu;
     ramUsed = newRamBytes;
 
-    setTooltip ("CPU " + juce::String (nextCpuWhole) + "% RAM " + formatWholeRamMb (ramUsed));
+    if (changed || getTooltip().isEmpty())
+        setTooltip ("CPU " + juce::String (nextCpuWhole) + "% RAM " + formatWholeRamMb (ramUsed));
 
     if (changed)
         repaint();
@@ -1033,6 +1034,10 @@ void MegaDelayEditor::MomentaryChickletButton::setHeld (bool shouldBeHeld)
 
 void MegaDelayEditor::MomentaryChickletButton::mouseDown (const juce::MouseEvent& e)
 {
+    // Ignore right-clicks / popup menu triggers so MIDI Learn context menu never sticks WARP/Rubber/Brake ON.
+    if (e.mods.isPopupMenu() || ! e.mods.isLeftButtonDown())
+        return;
+
     juce::TextButton::mouseDown (e);
     if (isEnabled())
         setHeld (true);
@@ -1040,6 +1045,12 @@ void MegaDelayEditor::MomentaryChickletButton::mouseDown (const juce::MouseEvent
 
 void MegaDelayEditor::MomentaryChickletButton::mouseUp (const juce::MouseEvent& e)
 {
+    if (e.mods.isPopupMenu())
+    {
+        setHeld (false);
+        return;
+    }
+
     juce::TextButton::mouseUp (e);
     setHeld (false);
 }
@@ -1093,7 +1104,6 @@ juce::CallOutBox& launchStyledCallout (juce::Component& parent,
 {
     auto* rawContent = content.get();
     rawContent->setLookAndFeel (&lf);
-    applyCalloutLabelMetrics (*rawContent);
     auto& box = juce::CallOutBox::launchAsynchronously (std::move (content), targetInParent, &parent);
     box.setLookAndFeel (&lf);
     box.setDismissalMouseClicksAreAlwaysConsumed (true);

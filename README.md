@@ -51,6 +51,7 @@ GFI System Solis Ventus
 Glou-Glou Loupé
 Hologram Electronics Microcosm
 Industrialectric Echo Degrader
+Joyo / Wave-X D-SEED
 Keeley Electronics Halo
 Korg SDD-3000
 Lexicon Prime Time / PCM 70 / 224 / 480L

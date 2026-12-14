@@ -9,7 +9,7 @@ struct MidiTargetOption
     const char* label;
 };
 
-constexpr std::array<MidiTargetOption, 19> kMidiTargetOptions {{
+constexpr std::array<MidiTargetOption, 21> kMidiTargetOptions {{
     { "timeMs",        "Time (ms)" },
     { "feedback",      "Feedback" },
     { "mix",           "Mix" },
@@ -20,6 +20,8 @@ constexpr std::array<MidiTargetOption, 19> kMidiTargetOptions {{
     { "__warp",        "WARP (Hold)" },
     { "__rubber",      "Rubber (Hold)" },
     { "__brake",       "Brake (Hold)" },
+    { "__abToggle",    "A/B Channel Switch" },
+    { "__tapTempo",    "Tap Tempo" },
     { "vstMacro",      "VST Macro" },
     { "abMorph",       "A/B Morph" },
     { "duck",          "Duck" },
@@ -161,11 +163,20 @@ public:
         startTimerHz (15);
     }
 
-    ~MidiMapCallout() override { stopTimer(); }
+    ~MidiMapCallout() override
+    {
+        stopTimer();
+        listBox.setModel (nullptr);
+        setLookAndFeel (nullptr);
+        onChanged = nullptr;
+    }
 
     void detachFromProcessor() override
     {
         stopTimer();
+        listBox.setModel (nullptr);
+        setLookAndFeel (nullptr);
+        onChanged = nullptr;
         if (proc != nullptr)
             proc->cancelMidiLearn();
         proc = nullptr;
@@ -331,13 +342,18 @@ private:
         learnBtn.repaint();
 
         const int lastCc = proc->getLastReceivedMidiCc();
+        lastMidiMapVersion = proc->getMidiMapVersion();
+        lastLearningState = learning;
+        lastShownCc = lastCc;
         if (lastCc >= 0)
         {
             const int pct = juce::roundToInt (proc->getLastReceivedMidiCcValue() * 100.0f);
+            lastShownPct = pct;
             lastCcLabel.setText ("LAST: CC" + juce::String (lastCc) + " (" + juce::String (pct) + "%)", juce::dontSendNotification);
         }
         else
         {
+            lastShownPct = -1;
             lastCcLabel.setText ("LAST CC: --", juce::dontSendNotification);
         }
     }
@@ -346,25 +362,34 @@ private:
     {
         if (proc == nullptr)
             return;
-        const auto fresh = proc->getMidiMappings();
+        const uint64_t mapVer = proc->getMidiMapVersion();
         const bool learning = proc->isMidiLearning();
         const int lastCc = proc->getLastReceivedMidiCc();
-        const int pct = juce::roundToInt (proc->getLastReceivedMidiCcValue() * 100.0f);
+        const int pct = (lastCc >= 0) ? juce::roundToInt (proc->getLastReceivedMidiCcValue() * 100.0f) : -1;
 
-        if (fresh.size() != cachedMappings.size() || learning != lastLearningState)
+        if (mapVer != lastMidiMapVersion || learning != lastLearningState)
         {
-            lastLearningState = learning;
             refreshFromProcessor();
             if (onChanged != nullptr) onChanged();
             return;
         }
-        if (lastCc >= 0)
-            lastCcLabel.setText ("LAST: CC" + juce::String (lastCc) + " (" + juce::String (pct) + "%)", juce::dontSendNotification);
+        if (lastCc != lastShownCc || pct != lastShownPct)
+        {
+            lastShownCc = lastCc;
+            lastShownPct = pct;
+            if (lastCc >= 0)
+                lastCcLabel.setText ("LAST: CC" + juce::String (lastCc) + " (" + juce::String (pct) + "%)", juce::dontSendNotification);
+            else
+                lastCcLabel.setText ("LAST CC: --", juce::dontSendNotification);
+        }
     }
 
-    MegaDelayProcessor* proc = nullptr;
+    juce::WeakReference<MegaDelayProcessor> proc;
     std::function<void()> onChanged;
     std::vector<MegaDelayProcessor::MidiCcMapping> cachedMappings;
+    uint64_t lastMidiMapVersion = 0;
+    int lastShownCc = -2;
+    int lastShownPct = -2;
     bool lastLearningState = false;
     bool suppressSliderWrite = false;
 
@@ -411,6 +436,7 @@ std::unique_ptr<juce::Component> MegaDelayEditor::createMidiMapCalloutForTest()
 void MegaDelayEditor::showParamMidiLearnMenu (const juce::String& targetId, juce::Component& anchor)
 {
     juce::PopupMenu menu;
+    menu.setLookAndFeel (&lookAndFeel);
     const auto name = MegaDelayProcessor::getMidiTargetDisplayName (targetId);
     const bool learningThis = proc.isMidiLearning() && proc.getMidiLearnTargetId() == targetId;
     menu.addItem (1, learningThis ? ("Cancel MIDI Learn (" + name + ")") : ("MIDI Learn: " + name));

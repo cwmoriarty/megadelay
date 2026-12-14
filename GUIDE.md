@@ -1,6 +1,6 @@
 # MegaDelay MD-1 — User Guide
 
-Quick reference for controls, routing, and shortcuts in **MegaDelay MD-1** (`VST3`, `AU`, `CLAP`, `Standalone`) — covering all Zone A, B, and C engines, 70 categorized Pedal Rigs, the Stompbox faceplate, and the Copicat tape-loop deck.
+Quick reference for controls, routing, and shortcuts in **MegaDelay MD-1** (`VST3`, `AU`, `CLAP`, `Standalone`) — covering all Zone A, B, and C engines, 71 categorized Pedal Rigs, the Stompbox faceplate, and the Copicat tape-loop deck.
 
 ## Top Bar
 - **Mega Delay MD-1 Badge**: Click to switch between the tap editor and the live **Signal Schematic** / **Circular Tape-Loop** routing view.
@@ -11,10 +11,10 @@ Quick reference for controls, routing, and shortcuts in **MegaDelay MD-1** (`VST
 - **`-` / `Taps` / `+`**: Set active playheads from `2` to `16`.
 - **Voice**: Opens the global voicing and performance drawer. Its indicator stays lit whenever any `Voice` or callout setting is active.
 - **Row / Column Button** (next to `Voice`): Switches between horizontal rack strips and vertical console columns. In the routing view, it toggles between **Schematic** and **Tape Loop**.
-- **Preset**: Open the searchable **Preset & Rig Browser** (`Cmd+K` / `Ctrl+K`) to search, filter by category, star favorites, and audition all 70 built-in **Pedal Rigs**, 10 factory presets, and `.mdpreset` user presets; toggle **Rig View (Stompbox)**; open **Edit Rig Macros...**; adjust **View** (`UI Zoom 75%–150%` and `Dark Studio` / `Braun Light` theme); toggle **Lock Time / Mix / Taps**; or save, load, import, export, and delete presets.
+- **Preset**: Open the searchable **Preset & Rig Browser** (`Cmd+K` / `Ctrl+K`) to search, filter by category, star favorites, and audition all 71 built-in **Pedal Rigs**, 10 factory presets, and `.mdpreset` user presets; toggle **Rig View (Stompbox)**; open **Edit Rig Macros...**; adjust **View** (`UI Zoom 75%–150%` and `Dark Studio` / `Braun Light` theme); toggle **Lock Time / Mix / Taps**; or save, load, import, export, and delete presets.
 - **Undo / Redo (`<` / `>`)**: Step backward (`Cmd+Z` / `Ctrl+Z`) and forward (`Cmd+Shift+Z` / `Ctrl+Y`) through parameter edits, tap edits, and preset/rig loads without unloading hosted plugins.
-- **A/B Compare (`A` / `B` & `A>B` / `B>A`)**: Instant full-state comparison between two parameter/rig slots while keeping hosted tap plugins loaded.
-- **MIDI**: Open the **MIDI CC & Expression Map** to learn MIDI CCs, bind expression pedal (`CC 11`), or assign momentary switches (`WARP`, `Rubber`, `Brake`). Right-click `Time`, `Feedback`, `Mix`, or any Stompbox knob/WARP switch for quick MIDI Learn.
+- **A/B Compare (`A` / `B` & `A>B` / `B>A`)**: Instant full-state comparison between two parameter/rig slots while keeping hosted tap plugins loaded. Right-click `A` / `B` to MIDI-learn a footswitch (`A/B Channel Switch`).
+- **MIDI**: Open the **MIDI CC & Expression Map** to learn MIDI CCs, bind expression pedal (`CC 11`), or assign momentary and footswitch targets (`WARP`, `Rubber`, `Brake`, `A/B Channel Switch`, `Tap Tempo`). Right-click `Time`, `Feedback`, `Mix`, `A/B`, or any Stompbox knob, `TAP`, or `WARP` switch for quick MIDI Learn.
 - **Plugins**: Scan `VST3` / `AudioUnit` folders and toggle which plugins appear in tap `Load` menus.
 - **LIM & Panic**: `LIM` lights when the `-0.3 dBFS` brickwall limiter catches hot feedback. `Panic` clears all delay buffers immediately.
 
@@ -26,13 +26,13 @@ Quick reference for controls, routing, and shortcuts in **MegaDelay MD-1** (`VST
   - **Drag any card** up or down to adjust its level, or single-click the card to rename the tap.
 
 ## Pedal Rigs & Stompbox Faceplate (`Preset -> Pedal Rigs`)
-Seventy built-in circuit profiles (grouped under `Analog & BBD`, `Tape & Drum`, `Digital & Studio Rack`, `Ambient, Pitch & Multi-Tap`, `Modulation & Chaos`, and `Experimental & Lab`) voice MegaDelay MD-1 after every platform in `README.md` plus key Eurorack delay rigs while keeping any hosted VST3/AU plugins on your taps intact. Featured dual-channel and oil-can starter rigs include:
+Seventy-one built-in circuit profiles (grouped under `Analog & BBD`, `Tape & Drum`, `Digital & Studio Rack`, `Ambient, Pitch & Multi-Tap`, `Modulation & Chaos`, and `Experimental & Lab`) voice MegaDelay MD-1 after every platform in `README.md` plus key Eurorack delay rigs while keeping any hosted VST3/AU plugins on your taps intact. Featured dual-channel and oil-can starter rigs include:
 1. **Dual MN3005 BBD** *(Walrus Meraki-inspired)* — Dual stereo analog BBD (`DMM` preamp, `BBD` DAC, compander, 120° stereo `Morph` mod). Macros: `Swirl`, `Phase`, `Tone`, `Drive`.
 2. **Cross-BBD Chaos** *(Flower Dahlia-inspired)* — Cross-routed dual stereo BBD (`CrissX`, 180° `CrossLFO`, cross-feedback, self-FM). Macros: `Cross`, `Mod`, `Chaos`, `Tone`.
 3. **Dual Series Halo** *(Keeley Halo-inspired)* — Dual series `2xN` Memory Man cascade (`Past` era, `SLURM`, `DENS` diffusion, stereo spread). Macros: `Halo`, `Mod`, `Tone`, `Drive`.
 4. **Dark Oil Can** *(OBNE Black Fountain-inspired)* — Dark `OilCan` DAC and flywheel vibrato/tremolo with wah sweep filter and tube drive. Macros: `Fluid`, `Wah`, `Grit`, `Tone`.
 5. **Multi-Tap Hazarai** *(EHX Hazarai-inspired)* — 6-tap golden-ratio `18-Bit` `Dim-W` delay with detune and progressive reverse. Macros: `Decay`, `Mod`, `Reverse`, `Filter`.
-6. **65 Additional Platform & Eurorack Rigs** — Covers every `README.md` hardware/software platform (Binson Echorec, Watkins Copicat, Roland Dimension D, Space Echo, Cooper Time Cube, Abbey Road ADT, Eltro, Publison, Satin, BD-80S, Habit/MOOD, Loupé, SL-20, Stretch Weaver, Microcosm, Count to 5, Thyme+, Echo Dream 2, Cosmos, SST-282, Supermassive, Taps & Portals) plus Eurorack Karplus Comb, Raw 512-Stage BBD, Spring Tank, Data Bender, and Morphagene rigs.
+6. **66 Additional Platform & Eurorack Rigs** — Covers every `README.md` hardware/software platform (including `Dual Channel Digital` after the Joyo / Wave-X D-SEED, Binson Echorec, Watkins Copicat, Roland Dimension D, Space Echo, Cooper Time Cube, Abbey Road ADT, Eltro, Publison, Satin, BD-80S, Habit/MOOD, Loupé, SL-20, Stretch Weaver, Microcosm, Count to 5, Thyme+, Echo Dream 2, Cosmos, SST-282, Supermassive, Taps & Portals) plus Eurorack Karplus Comb, Raw 512-Stage BBD, Spring Tank, Data Bender, and Morphagene rigs.
 
 - **Lock Time / Mix / Taps**: Turn on from the `Preset` menu or the faceplate `Lock` switch to keep your delay time, sync mode, mix, `Kill Dry`, and tap count while swapping rigs or presets.
 - **Automatable Rig Macros (`rigMacro0`–`rigMacro3`)**: Each rig maps 4 host-automatable macro parameters to multi-parameter curves (including active-tap wildcards). Automation runs headless even with the editor closed.

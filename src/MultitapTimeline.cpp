@@ -54,6 +54,21 @@ public:
 MultitapTimeline::MultitapTimeline (MegaDelayProcessor& processor)
     : proc (processor)
 {
+    auto& apvts = proc.getAPVTS();
+    rawFreeze   = apvts.getRawParameterValue ("freeze");
+    rawFeedback = apvts.getRawParameterValue ("feedback");
+    for (int i = 0; i < kNumTaps; ++i)
+    {
+        auto& tr = tapRaw[static_cast<size_t> (i)];
+        tr.pan     = apvts.getRawParameterValue (tapId (i, "pan"));
+        tr.mute    = apvts.getRawParameterValue (tapId (i, "mute"));
+        tr.solo    = apvts.getRawParameterValue (tapId (i, "solo"));
+        tr.attack  = apvts.getRawParameterValue (tapId (i, "attack"));
+        tr.disp    = apvts.getRawParameterValue (tapId (i, "disp"));
+        tr.reverse = apvts.getRawParameterValue (tapId (i, "reverse"));
+        tr.pitch   = apvts.getRawParameterValue (tapId (i, "pitch"));
+        tr.subdiv  = apvts.getRawParameterValue (tapId (i, "subdiv"));
+    }
 }
 
 MultitapTimeline::~MultitapTimeline()
@@ -251,7 +266,7 @@ bool MultitapTimeline::advanceMeters (float deltaSeconds) noexcept
     bool anySolo = false;
     for (int i = 0; i < active; ++i)
     {
-        if (const auto* s = proc.getAPVTS().getRawParameterValue (tapId (i, "solo")))
+        if (const auto* s = tapRaw[static_cast<size_t> (i)].solo)
         {
             if (s->load (std::memory_order_relaxed) > 0.5f)
             {
@@ -301,13 +316,11 @@ float MultitapTimeline::getTapVuLevel (int tapIndex) const noexcept
 
 float MultitapTimeline::getFeedbackVisualLevel() const noexcept
 {
-    const auto& apvts = proc.getAPVTS();
-    if (const auto* freezeRaw = apvts.getRawParameterValue ("freeze"))
-        if (freezeRaw->load (std::memory_order_relaxed) > 0.5f)
-            return 1.0f;
+    if (rawFreeze != nullptr && rawFreeze->load (std::memory_order_relaxed) > 0.5f)
+        return 1.0f;
 
-    if (const auto* fbRaw = apvts.getRawParameterValue ("feedback"))
-        return juce::jlimit (0.0f, 1.2f, fbRaw->load (std::memory_order_relaxed));
+    if (rawFeedback != nullptr)
+        return juce::jlimit (0.0f, 1.2f, rawFeedback->load (std::memory_order_relaxed));
 
     return 0.0f;
 }
@@ -360,17 +373,19 @@ float MultitapTimeline::getTapGain (int tapIndex) const noexcept
 
 float MultitapTimeline::getTapPan (int tapIndex) const noexcept
 {
-    if (const auto* raw = proc.getAPVTS().getRawParameterValue (tapId (tapIndex, "pan")))
-        return juce::jlimit (-1.0f, 1.0f, raw->load (std::memory_order_relaxed));
+    if (tapIndex >= 0 && tapIndex < kNumTaps)
+        if (const auto* raw = tapRaw[static_cast<size_t> (tapIndex)].pan)
+            return juce::jlimit (-1.0f, 1.0f, raw->load (std::memory_order_relaxed));
     return 0.0f;
 }
 
 bool MultitapTimeline::isTapAudible (int tapIndex, bool anySolo) const noexcept
 {
-    const auto* mutePtr = proc.getAPVTS().getRawParameterValue (tapId (tapIndex, "mute"));
-    const auto* soloPtr = proc.getAPVTS().getRawParameterValue (tapId (tapIndex, "solo"));
-    const bool muted = mutePtr != nullptr && mutePtr->load (std::memory_order_relaxed) > 0.5f;
-    const bool soloed = soloPtr != nullptr && soloPtr->load (std::memory_order_relaxed) > 0.5f;
+    if (tapIndex < 0 || tapIndex >= kNumTaps)
+        return false;
+    const auto& tr = tapRaw[static_cast<size_t> (tapIndex)];
+    const bool muted = tr.mute != nullptr && tr.mute->load (std::memory_order_relaxed) > 0.5f;
+    const bool soloed = tr.solo != nullptr && tr.solo->load (std::memory_order_relaxed) > 0.5f;
     const bool sleeping = proc.getTap (tapIndex).isSleeping();
     return ! muted && (! anySolo || soloed) && ! sleeping;
 }
@@ -391,12 +406,18 @@ juce::Point<float> MultitapTimeline::getTapHandlePosition (int tapIndex) const n
 int MultitapTimeline::hitTestTapHandle (juce::Point<float> pt) const noexcept
 {
     const int active = proc.getActiveTapCount();
+    const auto plot = getPlotBounds();
+    const float maxMs = juce::jmax (1.0f, getAxisMaxMs());
     int bestIdx = -1;
     float bestDistSq = 144.0f; // 12px radius
 
     for (int i = active - 1; i >= 0; --i)
     {
-        const auto handle = getTapHandlePosition (i);
+        const float delayMs = juce::jlimit (0.0f, maxMs, proc.getTapEffectiveDelayMs (i));
+        const float normX = delayMs / maxMs;
+        const float normY = juce::jlimit (0.0f, 1.0f, getTapGain (i) * 0.5f);
+        const juce::Point<float> handle (plot.getX() + normX * plot.getWidth(),
+                                         plot.getBottom() - normY * plot.getHeight());
         const float dSq = handle.getDistanceSquaredFrom (pt);
         if (dSq <= bestDistSq)
         {
@@ -426,7 +447,49 @@ void MultitapTimeline::paint (juce::Graphics& g)
     g.drawRoundedRectangle (glass.reduced (0.5f), 1.5f, 1.0f);
 
     const auto plot = getPlotBounds();
-    const float maxMs = getAxisMaxMs();
+    const int active = proc.getActiveTapCount();
+
+    bool anySolo = false;
+    for (int i = 0; i < active; ++i)
+    {
+        if (const auto* s = tapRaw[static_cast<size_t> (i)].solo)
+        {
+            if (s->load (std::memory_order_relaxed) > 0.5f)
+            {
+                anySolo = true;
+                break;
+            }
+        }
+    }
+
+    // Precompute per-tap geometry and visibility once per frame (O(N) instead of O(N^3))
+    std::array<float, kNumTaps> delayMsArr {};
+    std::array<float, kNumTaps> gainArr {};
+    std::array<float, kNumTaps> panArr {};
+    std::array<bool, kNumTaps> audibleArr {};
+    std::array<juce::Point<float>, kNumTaps> handlePos {};
+
+    float maxTapMs = 0.0f;
+    for (int i = 0; i < active; ++i)
+    {
+        const auto ui = static_cast<size_t> (i);
+        delayMsArr[ui] = proc.getTapEffectiveDelayMs (i);
+        gainArr[ui]    = getTapGain (i);
+        panArr[ui]     = getTapPan (i);
+        audibleArr[ui] = isTapAudible (i, anySolo);
+        maxTapMs       = juce::jmax (maxTapMs, delayMsArr[ui]);
+    }
+    const float maxMs = (draggedTap >= 0 && dragLockedAxisMaxMs > 0.0f)
+                            ? dragLockedAxisMaxMs
+                            : juce::jmax (1.0f, maxTapMs * 1.05f);
+    for (int i = 0; i < active; ++i)
+    {
+        const auto ui = static_cast<size_t> (i);
+        const float normX = juce::jlimit (0.0f, maxMs, delayMsArr[ui]) / maxMs;
+        const float normY = juce::jlimit (0.0f, 1.0f, gainArr[ui] * 0.5f);
+        handlePos[ui] = { plot.getX() + normX * plot.getWidth(),
+                          plot.getBottom() - normY * plot.getHeight() };
+    }
 
     // Phosphor graticule baseline + 0 DB unity line + minor horizontal divisions
     g.setColour (juce::Colour (kTlBorder));
@@ -472,20 +535,6 @@ void MultitapTimeline::paint (juce::Graphics& g)
                     false);
     }
 
-    const int active = proc.getActiveTapCount();
-    bool anySolo = false;
-    for (int i = 0; i < active; ++i)
-    {
-        if (const auto* s = proc.getAPVTS().getRawParameterValue (tapId (i, "solo")))
-        {
-            if (s->load (std::memory_order_relaxed) > 0.5f)
-            {
-                anySolo = true;
-                break;
-            }
-        }
-    }
-
     // Faint Feedback Percent visualization behind all taps (recirculation decay envelope + ghost repeat trails)
     const float fbAmt = getFeedbackVisualLevel();
     if (fbAmt > 0.005f)
@@ -496,11 +545,12 @@ void MultitapTimeline::paint (juce::Graphics& g)
         float sumAudibleNormY = 0.0f;
         for (int i = 0; i < active; ++i)
         {
-            if (isTapAudible (i, anySolo))
+            const auto ui = static_cast<size_t> (i);
+            if (audibleArr[ui])
             {
                 lastAudible = i;
                 ++audibleCount;
-                sumAudibleNormY += juce::jlimit (0.0f, 1.0f, getTapGain (i) * 0.5f);
+                sumAudibleNormY += juce::jlimit (0.0f, 1.0f, gainArr[ui] * 0.5f);
             }
         }
 
@@ -509,7 +559,7 @@ void MultitapTimeline::paint (juce::Graphics& g)
             const float overUnity = juce::jlimit (0.0f, 1.0f, (fbAmt - 1.0f) * 5.0f);
             const auto fbTint = juce::Colour (kTlAccentGreen).interpolatedWith (juce::Colour (0xffe5a93c), overUnity * 0.45f);
 
-            const float lastNormY = (lastAudible >= 0) ? juce::jlimit (0.0f, 1.0f, getTapGain (lastAudible) * 0.5f) : 0.375f;
+            const float lastNormY = (lastAudible >= 0) ? juce::jlimit (0.0f, 1.0f, gainArr[static_cast<size_t> (lastAudible)] * 0.5f) : 0.375f;
             const float avgNormY = sumAudibleNormY / static_cast<float> (audibleCount);
             const float densityBoost = fbAll ? juce::jmin (1.35f, 1.0f + 0.08f * static_cast<float> (audibleCount - 1)) : 1.0f;
             const float seedNormY = juce::jlimit (0.05f, 0.90f, (fbAll ? avgNormY : lastNormY) * juce::jmin (1.12f, fbAmt) * densityBoost);
@@ -551,11 +601,12 @@ void MultitapTimeline::paint (juce::Graphics& g)
             const int maxPasses = fbAmt >= 0.75f ? 5 : (fbAmt >= 0.35f ? 4 : 3);
             for (int i = 0; i < active; ++i)
             {
-                if (! isTapAudible (i, anySolo))
+                const auto ui = static_cast<size_t> (i);
+                if (! audibleArr[ui])
                     continue;
 
-                const auto pos = getTapHandlePosition (i);
-                const float tapNormY = juce::jlimit (0.0f, 1.0f, getTapGain (i) * 0.5f);
+                const auto pos = handlePos[ui];
+                const float tapNormY = juce::jlimit (0.0f, 1.0f, gainArr[ui] * 0.5f);
                 if (tapNormY <= 0.01f)
                     continue;
 
@@ -584,22 +635,24 @@ void MultitapTimeline::paint (juce::Graphics& g)
             {
                 for (int i = 0; i < active; ++i)
                 {
-                    if (! isTapAudible (i, anySolo))
+                    const auto ui = static_cast<size_t> (i);
+                    if (! audibleArr[ui])
                         continue;
-                    const float di = proc.getTapEffectiveDelayMs (i);
-                    const float gi = juce::jlimit (0.0f, 1.0f, getTapGain (i) * 0.5f);
+                    const float di = delayMsArr[ui];
+                    const float gi = juce::jlimit (0.0f, 1.0f, gainArr[ui] * 0.5f);
                     if (di <= 0.5f || gi <= 0.02f)
                         continue;
 
                     for (int j = i; j < active; ++j)
                     {
-                        if (! isTapAudible (j, anySolo))
+                        const auto uj = static_cast<size_t> (j);
+                        if (! audibleArr[uj])
                             continue;
-                        const float sumMs = di + proc.getTapEffectiveDelayMs (j);
+                        const float sumMs = di + delayMsArr[uj];
                         if (sumMs <= 0.5f || sumMs >= maxMs * 0.99f)
                             continue;
 
-                        const float gj = juce::jlimit (0.0f, 1.0f, getTapGain (j) * 0.5f);
+                        const float gj = juce::jlimit (0.0f, 1.0f, gainArr[uj] * 0.5f);
                         const float echoNorm = juce::jlimit (0.0f, 0.85f, std::sqrt (gi * gj) * juce::jmin (1.0f, fbAmt) * 0.85f);
                         if (echoNorm < 0.03f)
                             continue;
@@ -620,8 +673,8 @@ void MultitapTimeline::paint (juce::Graphics& g)
         const float sb = proc.getTapSerialBlend (i);
         if (sb >= 0.5f)
         {
-            const auto prevPt = getTapHandlePosition (i - 1);
-            const auto currPt = getTapHandlePosition (i);
+            const auto prevPt = handlePos[static_cast<size_t> (i - 1)];
+            const auto currPt = handlePos[static_cast<size_t> (i)];
             g.setColour (juce::Colour (kTlAccentGreen).withAlpha (0.48f));
             g.drawLine (prevPt.x, prevPt.y, currPt.x, currPt.y, 1.25f);
 
@@ -637,27 +690,20 @@ void MultitapTimeline::paint (juce::Graphics& g)
     // Segmented VFD bar-graph stems, voicing ramps, pan crossbars, square VFD block handles, and plugin indicators
     for (int i = 0; i < active; ++i)
     {
-        const auto pos = getTapHandlePosition (i);
-        const bool audible = isTapAudible (i, anySolo);
+        const auto ui = static_cast<size_t> (i);
+        const auto pos = handlePos[ui];
+        const bool audible = audibleArr[ui];
         const auto stemCol = audible ? juce::Colour (kTlAccentGreen) : juce::Colour (kTlTextMuted);
 
-        const auto& apvts = proc.getAPVTS();
-        float atkAmt = 0.0f;
-        if (const auto* atkRaw = apvts.getRawParameterValue (tapId (i, "attack")))
-            atkAmt = juce::jlimit (0.0f, 1.0f, atkRaw->load (std::memory_order_relaxed));
-
-        float dispAmt = 0.0f;
-        if (const auto* dispRaw = apvts.getRawParameterValue (tapId (i, "disp")))
-            dispAmt = juce::jlimit (0.0f, 1.0f, dispRaw->load (std::memory_order_relaxed));
-
-        bool revOn = false;
-        if (const auto* revRaw = apvts.getRawParameterValue (tapId (i, "reverse")))
-            revOn = revRaw->load (std::memory_order_relaxed) > 0.5f;
+        const auto& tr = tapRaw[ui];
+        const float atkAmt = (tr.attack != nullptr) ? juce::jlimit (0.0f, 1.0f, tr.attack->load (std::memory_order_relaxed)) : 0.0f;
+        const float dispAmt = (tr.disp != nullptr) ? juce::jlimit (0.0f, 1.0f, tr.disp->load (std::memory_order_relaxed)) : 0.0f;
+        const bool revOn = (tr.reverse != nullptr) && (tr.reverse->load (std::memory_order_relaxed) > 0.5f);
 
         int pitchSemi = 0;
-        if (const auto* pitchRaw = apvts.getRawParameterValue (tapId (i, "pitch")))
+        if (tr.pitch != nullptr)
         {
-            const int pIdx = juce::jlimit (0, kNumPitchChoices - 1, juce::roundToInt (pitchRaw->load (std::memory_order_relaxed)));
+            const int pIdx = juce::jlimit (0, kNumPitchChoices - 1, juce::roundToInt (tr.pitch->load (std::memory_order_relaxed)));
             pitchSemi = kPitchSemitoneTable[static_cast<size_t> (pIdx)];
         }
 
@@ -727,7 +773,7 @@ void MultitapTimeline::paint (juce::Graphics& g)
             g.fillRect (pos.x - 1.5f, sy, 3.0f, 2.2f);
 
         // Stereo pan crossbar just below handle
-        const float pan = getTapPan (i);
+        const float pan = panArr[ui];
         const float tickY = juce::jmin (plot.getBottom() - 2.0f, pos.y + 10.0f);
         g.drawLine (pos.x, tickY, pos.x + pan * 8.0f, tickY, 1.6f);
 
@@ -737,7 +783,7 @@ void MultitapTimeline::paint (juce::Graphics& g)
         {
             if (j == i)
                 continue;
-            const float dx = getTapHandlePosition (j).x - pos.x;
+            const float dx = handlePos[static_cast<size_t> (j)].x - pos.x;
             if (dx > 0.0f && dx < minRightDist)
                 minRightDist = dx;
         }
@@ -830,12 +876,12 @@ void MultitapTimeline::paint (juce::Graphics& g)
     // Live tooltip pill during horizontal/vertical tap dragging ("Hold Shift to quantize")
     if (draggedTap >= 0 && dragThresholdMet && draggedTap < active)
     {
-        const auto pos = getTapHandlePosition (draggedTap);
+        const auto pos = handlePos[static_cast<size_t> (draggedTap)];
         juce::String tipText = "Hold Shift to quantize";
         if (dragQuantizingShift)
         {
             int subdivIdx = 0;
-            if (const auto* subdivRaw = proc.getAPVTS().getRawParameterValue (tapId (draggedTap, "subdiv")))
+            if (const auto* subdivRaw = tapRaw[static_cast<size_t> (draggedTap)].subdiv)
                 subdivIdx = juce::jlimit (0, kNumSubdivs - 1, juce::roundToInt (subdivRaw->load (std::memory_order_relaxed)));
             tipText = "Quantize: " + juce::String (kSubdivTable[static_cast<size_t> (subdivIdx)].label);
         }

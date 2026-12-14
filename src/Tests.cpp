@@ -1796,7 +1796,7 @@ public:
 
 void testMacroParameterPickerAndUserPresets()
 {
-    EXPECT_TRUE (juce::String (JucePlugin_VersionString) == "1.9.0");
+    EXPECT_TRUE (juce::String (JucePlugin_VersionString) == "1.10.0");
 
     MegaDelayProcessor proc;
     proc.prepareToPlay (48000.0, 128);
@@ -6383,6 +6383,510 @@ void testV190WorkflowZoomTheme()
     }
 }
 
+class DummyMonoGainPlugin : public juce::AudioPluginInstance
+{
+public:
+    explicit DummyMonoGainPlugin (float g = 0.5f)
+        : AudioPluginInstance (BusesProperties()
+                                   .withInput ("Input", juce::AudioChannelSet::mono(), true)
+                                   .withOutput ("Output", juce::AudioChannelSet::mono(), true)),
+          gain (g)
+    {}
+
+    const juce::String getName() const override { return "DummyMonoGainPlugin"; }
+    bool isBusesLayoutSupported (const BusesLayout& layouts) const override
+    {
+        return layouts.getMainInputChannelSet() == juce::AudioChannelSet::mono()
+            && layouts.getMainOutputChannelSet() == juce::AudioChannelSet::mono();
+    }
+    void fillInPluginDescription (juce::PluginDescription& d) const override
+    {
+        d.name = "DummyMonoGainPlugin";
+        d.pluginFormatName = "Internal";
+        d.manufacturerName = "CWMFX";
+        d.numInputChannels = 1;
+        d.numOutputChannels = 1;
+    }
+    void prepareToPlay (double, int) override {}
+    void releaseResources() override {}
+    void processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer&) override
+    {
+        EXPECT_TRUE (buf.getNumChannels() == 1);
+        buf.applyGain (0, 0, buf.getNumSamples(), gain);
+    }
+    double getTailLengthSeconds() const override { return 0.0; }
+    bool acceptsMidi() const override { return false; }
+    bool producesMidi() const override { return false; }
+    juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+    bool hasEditor() const override { return false; }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+    void getStateInformation (juce::MemoryBlock&) override {}
+    void setStateInformation (const void*, int) override {}
+
+private:
+    float gain = 0.5f;
+};
+
+void testV110AuditFixesAndDSeed()
+{
+    constexpr double kSr = 48000.0;
+    juce::MidiBuffer emptyMidi;
+
+    // 1. Mono 1-in/1-out hosted plugin sums stereo L+R and outputs dual-mono cleanly
+    {
+        HostedSlot slot;
+        slot.prepare (kSr, 128);
+        auto monoPlug = std::make_unique<DummyMonoGainPlugin> (0.5f);
+        juce::PluginDescription desc;
+        monoPlug->fillInPluginDescription (desc);
+        slot.loadPluginInstance (std::move (monoPlug), desc, kSr, 128, nullptr);
+        EXPECT_TRUE (slot.hasInstance());
+
+        juce::AudioBuffer<float> buf (2, 128);
+        for (int s = 0; s < 128; ++s)
+        {
+            buf.setSample (0, s, 0.8f);
+            buf.setSample (1, s, 0.2f);
+        }
+        slot.processAudio (buf, emptyMidi, nullptr);
+        // Mono sum = (0.8 + 0.2) * 0.5 = 0.5 -> * 0.5 gain = 0.25 on both L and R
+        EXPECT_NEAR (buf.getSample (0, 64), 0.25f, 1.0e-4f);
+        EXPECT_NEAR (buf.getSample (1, 64), 0.25f, 1.0e-4f);
+    }
+
+    // 2. HostedSlot::swapWith & swapTapStrips(0, 1) preserve live plugins and keep tap0serial == 0
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (kSr, 128);
+        p.setActiveTapCount (4);
+        p.setTapSerialBlendParam (1, 1.0f);
+
+        auto p0 = std::make_unique<DummyLatencyTestPlugin> (0);
+        juce::PluginDescription d0;
+        p0->fillInPluginDescription (d0);
+        p.getSlot (0).loadPluginInstance (std::move (p0), d0, kSr, 128, &p.getDeletionPool());
+
+        auto p1 = std::make_unique<SignFlipTestPlugin>();
+        juce::PluginDescription d1;
+        p1->fillInPluginDescription (d1);
+        p.getSlot (1).loadPluginInstance (std::move (p1), d1, kSr, 128, &p.getDeletionPool());
+
+        p.swapTapStrips (0, 1);
+        EXPECT_TRUE (p.getSlot (0).getPluginName() == "SignFlip");
+        EXPECT_TRUE (p.getSlot (1).getPluginName() == "DummyLatencyTestPlugin");
+        EXPECT_NEAR (p.getTapSerialBlend (0), 0.0f, 1.0e-4f);
+
+        // populateDefaultMetaSnapshots & populateDefaultSeqSnapshots must preserve hosted plugins
+        p.populateDefaultMetaSnapshots();
+        p.populateDefaultSeqSnapshots();
+        EXPECT_TRUE (p.getSlot (0).hasInstance() && p.getSlot (0).getPluginName() == "SignFlip");
+        EXPECT_TRUE (p.getSlot (1).hasInstance() && p.getSlot (1).getPluginName() == "DummyLatencyTestPlugin");
+    }
+
+    // 3. setRigQuickRoutingMode(2) configures 2xN Series Cascade (not All Serial)
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (kSr, 128);
+        p.setActiveTapCount (4);
+        p.setRigQuickRoutingMode (2);
+        EXPECT_TRUE (p.getTapSerialBlend (0) < 0.5f);
+        EXPECT_TRUE (p.getTapSerialBlend (1) >= 0.5f);
+        EXPECT_TRUE (p.getTapSerialBlend (2) < 0.5f);
+        EXPECT_TRUE (p.getTapSerialBlend (3) >= 0.5f);
+        EXPECT_TRUE (p.getRigQuickRoutingMode() == 2);
+    }
+
+    // 4. loadStateFromXml resets missing params to default & preserves isCustom on same-name edited rig
+    {
+        MegaDelayProcessor p1;
+        p1.loadPedalRig (0);
+        auto def = p1.getActiveRigDefinition();
+        // Keep exact built-in name, but change macro 0 target!
+        def.macros[0].targets.clear();
+        RigMacroTarget t;
+        t.paramId = "tap*loCut";
+        t.minVal = 40.0f;
+        t.maxVal = 800.0f;
+        def.macros[0].targets.push_back (t);
+        p1.setCustomRigProfile (def);
+        EXPECT_TRUE (p1.isCustomRigProfileActive());
+
+        juce::MemoryBlock state;
+        p1.getStateInformation (state);
+
+        // Strip "feedback" from serialized XML to verify missing params reset to defaults
+        auto xml = juce::AudioProcessor::getXmlFromBinary (state.getData(), static_cast<int> (state.getSize()));
+        EXPECT_TRUE (xml != nullptr);
+        if (auto* apvtsXml = xml->getChildByName (p1.getAPVTS().state.getType()))
+        {
+            for (int i = apvtsXml->getNumChildElements() - 1; i >= 0; --i)
+            {
+                if (auto* ch = apvtsXml->getChildElement (i))
+                    if (ch->getStringAttribute ("id") == "feedback")
+                        apvtsXml->removeChildElement (ch, true);
+            }
+        }
+        juce::MemoryBlock patched;
+        juce::AudioProcessor::copyXmlToBinary (*xml, patched);
+
+        MegaDelayProcessor p2;
+        setFloatParam (p2, "feedback", 0.96f);
+        p2.setStateInformation (patched.getData(), static_cast<int> (patched.getSize()));
+        EXPECT_NEAR (getRawParam (p2, "feedback"), 0.35f, 0.02f); // reset to default 35%, not stale 96%
+        EXPECT_TRUE (p2.isCustomRigProfileActive());
+        EXPECT_TRUE (! p2.getActiveRigDefinition().macros[0].targets.empty());
+        EXPECT_TRUE (p2.getActiveRigDefinition().macros[0].targets[0].paramId == "tap*loCut");
+    }
+
+    // 5. DSP regressions: RollingMemory O(1) clear, Master clean pass (<0.90), HPF Q resonance, StretchWeave & 150ms MicroLoop
+    {
+        RollingMemoryScanner mem;
+        mem.setMaxSeconds (2.0f);
+        mem.prepare (kSr);
+        mem.ensureAllocatedOffThread();
+        std::vector<float> inL (2048, 0.5f), inR (2048, -0.5f);
+        std::vector<float> dstL (2048, 0.0f), dstR (2048, 0.0f);
+        mem.processAudioThread (inL.data(), inR.data(), dstL.data(), dstR.data(), 2048, 0.5f, 0.0f, 1.0f);
+        EXPECT_TRUE (mem.getValidSamples() == 2048);
+        EXPECT_NEAR (dstL[2047], 0.5f, 0.05f);
+        EXPECT_NEAR (dstR[2047], -0.5f, 0.05f);
+        mem.clear();
+        EXPECT_TRUE (mem.getValidSamples() == 0);
+        std::fill (inL.begin(), inL.end(), 0.0f);
+        std::fill (inR.begin(), inR.end(), 0.0f);
+        std::fill (dstL.begin(), dstL.end(), 0.0f);
+        std::fill (dstR.begin(), dstR.end(), 0.0f);
+        mem.processAudioThread (inL.data(), inR.data(), dstL.data(), dstR.data(), 64, 0.5f, 0.0f, 1.0f);
+        EXPECT_NEAR (dstL[32], 0.0f, 1.0e-5f);
+
+        // Layer4Safety clean linear pass below soft-knee & limiter threshold (0% THD: exact superposition f(2x) == 2*f(x))
+        Layer4Safety safeA, safeB;
+        safeA.prepare (kSr, 256);
+        safeB.prepare (kSr, 256);
+        juce::AudioBuffer<float> dryA (2, 256), wetA (2, 256), outA (2, 256);
+        juce::AudioBuffer<float> dryB (2, 256), wetB (2, 256), outB (2, 256);
+        for (int s = 0; s < 256; ++s)
+        {
+            const float v = 0.14f * std::sin (2.0f * juce::MathConstants<float>::pi * 440.0f * static_cast<float> (s) / static_cast<float> (kSr));
+            dryA.setSample (0, s, v);        dryA.setSample (1, s, v);
+            wetA.setSample (0, s, v);        wetA.setSample (1, s, v);
+            dryB.setSample (0, s, v * 2.0f); dryB.setSample (1, s, v * 2.0f);
+            wetB.setSample (0, s, v * 2.0f); wetB.setSample (1, s, v * 2.0f);
+        }
+        safeA.processMasterOutput (outA, dryA, wetA, 256, 1.0f, true);
+        safeB.processMasterOutput (outB, dryB, wetB, 256, 1.0f, true);
+        float maxNonlin = 0.0f;
+        for (int s = 0; s < 256; ++s)
+            maxNonlin = std::max (maxNonlin, std::abs (outB.getSample (0, s) - 2.0f * outA.getSample (0, s)));
+        EXPECT_TRUE (maxNonlin < 1.0e-5f);
+
+        // InlineStereoTptSvf HPF resonance when LPF is off (hiCut = 20kHz, loCut = 800Hz)
+        auto measureToneRms = [&] (float resAmt)
+        {
+            MegaDelayProcessor p;
+            p.prepareToPlay (kSr, 128);
+            p.setActiveTapCount (2);
+            setBoolParam (p, "delayOff", true);
+            setFloatParam (p, "feedback", 0.0f);
+            setFloatParam (p, "mix", 1.0f);
+            setBoolParam (p, "killDry", true);
+            setBoolParam (p, "tap1mute", true);
+            setFloatParam (p, "tap0gain", 1.0f);
+            setChoiceParam (p, "tap0fltMode", 0);
+            setFloatParam (p, "tap0hiCut", 20000.0f);
+            setFloatParam (p, "tap0loCut", 800.0f);
+            setFloatParam (p, "tap0res", resAmt);
+
+            double sumSq = 0.0;
+            int cnt = 0;
+            for (int b = 0; b < 32; ++b)
+            {
+                juce::AudioBuffer<float> buf (2, 128);
+                for (int s = 0; s < 128; ++s)
+                {
+                    const float v = 0.1f * std::sin (2.0f * juce::MathConstants<float>::pi * 800.0f * static_cast<float> (b * 128 + s) / static_cast<float> (kSr));
+                    buf.setSample (0, s, v);
+                    buf.setSample (1, s, v);
+                }
+                p.processBlock (buf, emptyMidi);
+                if (b >= 16)
+                {
+                    for (int s = 0; s < 128; ++s)
+                    {
+                        const float x = buf.getSample (0, s);
+                        sumSq += static_cast<double> (x) * x;
+                        ++cnt;
+                    }
+                }
+            }
+            return std::sqrt (sumSq / std::max (1, cnt));
+        };
+        const double rmsFlat = measureToneRms (0.0f);
+        const double rmsRes  = measureToneRms (0.80f);
+        EXPECT_TRUE (rmsRes > rmsFlat * 2.5); // strong resonant peak on HPF when LPF is off
+
+        // MicroLoop 150ms 3-repeat ring buffer & StretchWeave continuity
+        MicroLoopAndSlicerEngine msEng;
+        msEng.prepare (kSr);
+        MicroLoopSlicerConfig mlCfg;
+        mlCfg.microLoopMs = 150.0f;
+        mlCfg.microLoopMix = 1.0f;
+        float mlPeak = 0.0f;
+        for (int b = 0; b < 360; ++b)
+        {
+            juce::AudioBuffer<float> mb (2, 128);
+            for (int s = 0; s < 128; ++s)
+            {
+                const float v = 0.4f * std::sin (2.0f * juce::MathConstants<float>::pi * 300.0f * static_cast<float> (b * 128 + s) / static_cast<float> (kSr));
+                mb.setSample (0, s, v);
+                mb.setSample (1, s, v);
+            }
+            msEng.processWetBlock (mb, 128, mlCfg);
+            for (int s = 0; s < 128; ++s)
+                EXPECT_TRUE (std::isfinite (mb.getSample (0, s)) && std::isfinite (mb.getSample (1, s)));
+            if (b >= 120)
+                mlPeak = std::max (mlPeak, mb.getMagnitude (0, 0, 128));
+        }
+        EXPECT_TRUE (mlPeak > 0.15f);
+    }
+
+    // 6. Exact stable PDC & phase-aligned bypass when trails == false
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (kSr, 128);
+        p.setActiveTapCount (2);
+        setBoolParam (p, "delayOff", true);
+        setBoolParam (p, "trails", false);
+        setFloatParam (p, "mix", 0.5f);
+        setFloatParam (p, "feedback", 0.0f);
+        auto latPlug = std::make_unique<DummyLatencyTestPlugin> (256);
+        juce::PluginDescription ld;
+        latPlug->fillInPluginDescription (ld);
+        p.getSlot (0).loadPluginInstance (std::move (latPlug), ld, kSr, 128, &p.getDeletionPool());
+        p.syncReportedLatencyOnMessageThread();
+        const int reportedLat = p.getLatencySamples();
+        EXPECT_TRUE (reportedLat >= 256);
+
+        // Bypassed block with an impulse at sample 0 must emerge at sample reportedLat (phase-aligned!)
+        std::vector<float> bypOut;
+        for (int b = 0; b < 6; ++b)
+        {
+            juce::AudioBuffer<float> buf (2, 128);
+            buf.clear();
+            if (b == 0)
+            {
+                buf.setSample (0, 0, 1.0f);
+                buf.setSample (1, 0, 1.0f);
+            }
+            p.processBlockBypassed (buf, emptyMidi);
+            for (int s = 0; s < 128; ++s)
+                bypOut.push_back (buf.getSample (0, s));
+        }
+        int peakIdx = -1;
+        float peakVal = 0.0f;
+        for (int i = 0; i < static_cast<int> (bypOut.size()); ++i)
+        {
+            if (std::abs (bypOut[static_cast<size_t> (i)]) > peakVal)
+            {
+                peakVal = std::abs (bypOut[static_cast<size_t> (i)]);
+                peakIdx = i;
+            }
+        }
+        EXPECT_TRUE (peakVal > 0.9f && peakIdx == reportedLat);
+    }
+
+    // 7. D-SEED Parity: Pedal Rig #71 (Dual Channel Digital), __abToggle, __tapTempo, and packed momentary CC
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (kSr, 128);
+        EXPECT_TRUE (p.getNumPedalRigs() >= 71);
+        int dseedIdx = -1;
+        for (int r = 0; r < p.getNumPedalRigs(); ++r)
+            if (p.getPedalRigName (r) == "Dual Channel Digital")
+                dseedIdx = r;
+        EXPECT_TRUE (dseedIdx == 70);
+        const auto dseedDef = p.getPedalRigDefinition (dseedIdx);
+        EXPECT_TRUE (dseedDef.subtitle.containsIgnoreCase ("D-SEED"));
+        p.loadPedalRig (dseedIdx);
+        EXPECT_TRUE (p.getActiveRigIndex() == dseedIdx);
+        EXPECT_TRUE (p.getMidiTargetDisplayName ("__abToggle") == "A/B Channel Switch");
+        EXPECT_TRUE (p.getMidiTargetDisplayName ("__tapTempo") == "Tap Tempo");
+
+        // MIDI CC __abToggle with channel filtering + rising-edge latch
+        MegaDelayProcessor::MidiCcMapping abMap;
+        abMap.ccNumber = 68;
+        abMap.channel = 2;
+        abMap.targetId = "__abToggle";
+        p.addOrUpdateMidiMapping (abMap);
+
+        MegaDelayProcessor::MidiCcMapping warpMap;
+        warpMap.ccNumber = 64;
+        warpMap.channel = 3;
+        warpMap.invert = true;
+        warpMap.targetId = "__warp";
+        p.addOrUpdateMidiMapping (warpMap);
+
+        MegaDelayProcessor::MidiCcMapping tapMap;
+        tapMap.ccNumber = 69;
+        tapMap.channel = 1;
+        tapMap.targetId = "__tapTempo";
+        p.addOrUpdateMidiMapping (tapMap);
+
+        auto sendCc = [&] (int ch, int cc, int val)
+        {
+            juce::AudioBuffer<float> buf (2, 128);
+            buf.clear();
+            juce::MidiBuffer midi;
+            midi.addEvent (juce::MidiMessage::controllerEvent (ch, cc, val), 0);
+            p.processBlock (buf, midi);
+            p.pollMidiMappings();
+        };
+
+        EXPECT_TRUE (p.getActiveCompareSlot() == 0);
+        sendCc (1, 68, 127); // wrong channel -> ignored
+        EXPECT_TRUE (p.getActiveCompareSlot() == 0);
+        sendCc (2, 68, 127); // channel 2 rising edge -> A to B
+        EXPECT_TRUE (p.getActiveCompareSlot() == 1);
+        sendCc (2, 68, 127); // held high -> no double toggle
+        EXPECT_TRUE (p.getActiveCompareSlot() == 1);
+        sendCc (2, 68, 0);   // release
+        EXPECT_TRUE (p.getActiveCompareSlot() == 1);
+        sendCc (2, 68, 127); // second rising edge -> B back to A
+        EXPECT_TRUE (p.getActiveCompareSlot() == 0);
+
+        // Packed momentary CC channel & invert check on __warp
+        sendCc (1, 64, 0);   // wrong channel -> ignored
+        EXPECT_TRUE (! p.isMomentaryWarp());
+        sendCc (3, 64, 0);   // channel 3 + invert -> value 0 engages warp!
+        EXPECT_TRUE (p.isMomentaryWarp());
+        sendCc (3, 64, 127); // inverted release
+        EXPECT_TRUE (! p.isMomentaryWarp());
+
+        // MIDI CC __tapTempo rising-edge timing sets base timeMs
+        setFloatParam (p, "timeMs", 800.0f);
+        p.resetTapTempoHistory();
+        sendCc (1, 69, 127);
+        sendCc (1, 69, 0);
+        juce::Thread::sleep (175);
+        sendCc (1, 69, 127);
+        const float tappedMs = getRawParam (p, "timeMs");
+        EXPECT_TRUE (tappedMs >= 110.0f && tappedMs <= 340.0f);
+    }
+
+    // 8. UI regressions: multi-instance theme sync, callout teardown, unedited delay edit preserves Subdiv, right-click WARP
+    {
+        MegaDelayProcessor p1, p2;
+        p1.loadPedalRig (0);
+        p2.loadPedalRig (1);
+
+        {
+            MegaDelayEditor ed1 (p1);
+            MegaDelayEditor ed2 (p2);
+
+            ed1.applyUiTheme (true, false);
+            EXPECT_TRUE (ed1.isUiLightThemeActive());
+            EXPECT_TRUE (ed2.isUiLightThemeActive());
+            EXPECT_TRUE (p2.isLightThemeEnabled());
+
+            ed1.applyUiTheme (false, false);
+            EXPECT_TRUE (! ed1.isUiLightThemeActive());
+            EXPECT_TRUE (! ed2.isUiLightThemeActive());
+            EXPECT_TRUE (! p2.isLightThemeEnabled());
+
+            // Launch MIDI Map & Preset Browser callouts and destroy editor immediately (no crash / dangling L&F)
+            ed1.showMidiMapCallout();
+            ed1.showPresetBrowserCallout();
+            ed1.refreshUiForTest();
+        }
+
+        // Unedited delay blur on RoutingDiagram & TapStrip preserves Subdivision mode
+        {
+            MegaDelayProcessor pSub;
+            pSub.setActiveTapCount (4);
+            pSub.clearTapFreeTime (0);
+            EXPECT_TRUE (! pSub.isTapUsingFreeTime (0));
+            MegaDelayEditor ed (pSub);
+            ed.setSize (1240, 620);
+            ed.resized();
+
+            // Open TapStrip 0 delay editor via double-click on its VFD delay readout label and commit unchanged
+            if (auto* vp = dynamic_cast<juce::Viewport*> (ed.findChildWithID (""))) {} // dummy no-op
+            for (int i = 0; i < ed.getNumChildComponents(); ++i)
+            {
+                if (auto* vp = dynamic_cast<juce::Viewport*> (ed.getChildComponent (i)))
+                {
+                    if (auto* cont = vp->getViewedComponent())
+                    {
+                        if (auto* strip0 = cont->getChildComponent (0))
+                        {
+                            // Find delayReadoutLabel ("MS" text) and double-click its center
+                            for (int c = 0; c < strip0->getNumChildComponents(); ++c)
+                            {
+                                if (auto* lbl = dynamic_cast<juce::Label*> (strip0->getChildComponent (c)))
+                                {
+                                    if (lbl->getText().contains ("MS"))
+                                    {
+                                        auto pt = lbl->getBounds().getCentre().toFloat();
+                                        auto src = juce::Desktop::getInstance().getMainMouseSource();
+                                        juce::MouseEvent dbl (src, pt, juce::ModifierKeys::leftButtonModifier,
+                                                              0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                                              strip0, strip0, juce::Time::getCurrentTime(),
+                                                              pt, juce::Time::getCurrentTime(), 2, false);
+                                        strip0->mouseDoubleClick (dbl);
+                                        // Press Return without changing text
+                                        for (int k = 0; k < strip0->getNumChildComponents(); ++k)
+                                            if (auto* te = dynamic_cast<juce::TextEditor*> (strip0->getChildComponent (k)))
+                                                te->keyPressed (juce::KeyPress (juce::KeyPress::returnKey));
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            EXPECT_TRUE (! pSub.isTapUsingFreeTime (0));
+
+            // Right-clicking WARP momentary chicklet in Rig View must NOT latch WARP ON
+            ed.setRigViewVisible (true);
+            ed.resized();
+            std::function<juce::Button* (juce::Component&, const juce::String&)> findBtnByText =
+                [&] (juce::Component& root, const juce::String& txt) -> juce::Button*
+                {
+                    for (int i = 0; i < root.getNumChildComponents(); ++i)
+                    {
+                        auto* ch = root.getChildComponent (i);
+                        if (auto* b = dynamic_cast<juce::Button*> (ch))
+                            if (b->getButtonText() == txt)
+                                return b;
+                        if (auto* nested = findBtnByText (*ch, txt))
+                            return nested;
+                    }
+                    return nullptr;
+                };
+            if (auto* warpBtn = findBtnByText (ed, "WARP"))
+            {
+                auto src = juce::Desktop::getInstance().getMainMouseSource();
+                const auto pt = warpBtn->getLocalBounds().getCentre().toFloat();
+                juce::MouseEvent rclick (src, pt, juce::ModifierKeys::rightButtonModifier,
+                                         0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                         warpBtn, warpBtn, juce::Time::getCurrentTime(),
+                                         pt, juce::Time::getCurrentTime(), 1, false);
+                static_cast<juce::Component*> (warpBtn)->mouseDown (rclick);
+                EXPECT_TRUE (! pSub.isMomentaryWarp());
+            }
+            else
+            {
+                EXPECT_TRUE (false);
+            }
+        }
+    }
+}
+
 int main (int argc, char** argv)
 {
 #if defined(_WIN32)
@@ -6701,6 +7205,7 @@ int main (int argc, char** argv)
     runTest ("testPresetBrowserAndFavorites", testPresetBrowserAndFavorites);
     runTest ("testV182ModVisualizersAndPolyMpe", testV182ModVisualizersAndPolyMpe);
     runTest ("testV190WorkflowZoomTheme", testV190WorkflowZoomTheme);
+    runTest ("testV110AuditFixesAndDSeed", testV110AuditFixesAndDSeed);
     gCurrentTest = "shutdown";
 
     if (argc >= 3 && juce::String (argv[1]) == "--snapshots")

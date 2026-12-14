@@ -705,9 +705,18 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
     auto& apvts = proc.getAPVTS();
     auto paramId = [this] (const char* suffix) { return "tap" + juce::String (index) + suffix; };
 
+    rawMute      = apvts.getRawParameterValue (paramId ("mute"));
+    rawScaleDeg  = apvts.getRawParameterValue (paramId ("scaleDeg"));
+    rawDetune    = apvts.getRawParameterValue (paramId ("detune"));
+    rawClkRate   = apvts.getRawParameterValue (paramId ("clkRate"));
+    rawTransRev  = apvts.getRawParameterValue (paramId ("transRev"));
+    rawModTarget = apvts.getRawParameterValue (paramId ("modTarget"));
+    rawModDepth  = apvts.getRawParameterValue (paramId ("modDepth"));
+
     titleLabel.setText ("Empty", juce::dontSendNotification);
     configureSmallLabel (titleLabel, juce::Justification::centredLeft, 11.5f, juce::Colour (kTextSecond));
     titleLabel.setEditable (false, true, false);
+    titleLabel.setTooltip ("Click to rename");
     titleLabel.setInterceptsMouseClicks (false, false);
     addAndMakeVisible (titleLabel);
 
@@ -1029,7 +1038,8 @@ void MegaDelayEditor::TapStrip::beginDelayEdit()
     ed->setColour (juce::TextEditor::highlightedTextColourId, juce::Colour (0xffffffff));
     ed->setColour (juce::TextEditor::outlineColourId, juce::Colour (kAccentGreen));
     ed->setColour (juce::TextEditor::focusedOutlineColourId, juce::Colour (0xff8fd4b2));
-    ed->setText (juce::String (proc.getTapEffectiveDelayMs (index), 1), false);
+    editingDelayInitialText = juce::String (proc.getTapEffectiveDelayMs (index), 1);
+    ed->setText (editingDelayInitialText, false);
     ed->selectAll();
 
     juce::Component::SafePointer<TapStrip> safeThis (this);
@@ -1083,24 +1093,28 @@ void MegaDelayEditor::TapStrip::commitDelayEdit()
     ed->onEscapeKey = nullptr;
     ed->onFocusLost = nullptr;
 
-    const auto upper = ed->getText().toUpperCase().trim();
-    const bool inSeconds = upper.endsWithChar ('S') && ! upper.endsWith ("MS"); // "0.5 s" means seconds
-    const auto cleaned = upper.trimCharactersAtEnd ("MS ").trim();
-    if (cleaned.isNotEmpty() && cleaned.containsAnyOf ("0123456789"))
+    const auto rawText = ed->getText().trim();
+    if (rawText != editingDelayInitialText.trim())
     {
-        const float parsedMs = static_cast<float> (cleaned.getDoubleValue()) * (inSeconds ? 1000.0f : 1.0f);
-        if (std::isfinite (parsedMs) && parsedMs > 0.0f)
+        const auto upper = rawText.toUpperCase();
+        const bool inSeconds = upper.endsWithChar ('S') && ! upper.endsWith ("MS"); // "0.5 s" means seconds
+        const auto cleaned = upper.trimCharactersAtEnd ("MS ").trim();
+        if (cleaned.isNotEmpty() && cleaned.containsAnyOf ("0123456789"))
         {
-            auto& apvtsRef = proc.getAPVTS();
-            auto* ft = apvtsRef.getParameter ("tap" + juce::String (index) + "freeTime");
-            auto* fr = apvtsRef.getParameter ("tap" + juce::String (index) + "freeRatio");
-            if (ft != nullptr) ft->beginChangeGesture();
-            if (fr != nullptr) fr->beginChangeGesture();
-            proc.setTapFreeDelayMs (index, parsedMs);
-            if (fr != nullptr) fr->endChangeGesture();
-            if (ft != nullptr) ft->endChangeGesture();
-            editor.timeline.refresh();
-            editor.routingDiagram.refresh();
+            const float parsedMs = static_cast<float> (cleaned.getDoubleValue()) * (inSeconds ? 1000.0f : 1.0f);
+            if (std::isfinite (parsedMs) && parsedMs > 0.0f)
+            {
+                auto& apvtsRef = proc.getAPVTS();
+                auto* ft = apvtsRef.getParameter ("tap" + juce::String (index) + "freeTime");
+                auto* fr = apvtsRef.getParameter ("tap" + juce::String (index) + "freeRatio");
+                if (ft != nullptr) ft->beginChangeGesture();
+                if (fr != nullptr) fr->beginChangeGesture();
+                proc.setTapFreeDelayMs (index, parsedMs);
+                if (fr != nullptr) fr->endChangeGesture();
+                if (ft != nullptr) ft->endChangeGesture();
+                editor.timeline.refresh();
+                editor.routingDiagram.refresh();
+            }
         }
     }
 
@@ -1303,6 +1317,7 @@ void MegaDelayEditor::TapStrip::mouseDown (const juce::MouseEvent& e)
     if (e.mods.isPopupMenu())
     {
         juce::PopupMenu menu;
+        menu.setLookAndFeel (&editor.lookAndFeel);
         const int activeTaps = proc.getActiveTapCount();
         menu.addSectionHeader ("Tap " + juce::String (index + 1).paddedLeft ('0', 2));
         menu.addItem (1, "Copy Tap Strip");
@@ -1448,6 +1463,7 @@ void MegaDelayEditor::TapStrip::setFxBayActive (bool active)
     if (fxBayActive)
         resourceMeter.updateMetrics (index, proc.getTapCpuPercent (index), proc.getTapMemoryBytes (index));
     updateBayVisibility();
+    refreshDynamicState (editor.hostWindows[static_cast<size_t> (index)] != nullptr);
     resized();
     repaint();
 }
@@ -1475,6 +1491,7 @@ void MegaDelayEditor::TapStrip::setFxExpanded (bool expanded)
 
     dspBtn.getProperties().set ("chickletLedOn", fxExpanded || proc.hasActiveTapZoneBEffects (index));
     dspBtn.repaint();
+    refreshDynamicState (editor.hostWindows[static_cast<size_t> (index)] != nullptr);
     resized();
     repaint();
 }
@@ -1916,15 +1933,13 @@ void MegaDelayEditor::TapStrip::resized()
 
 void MegaDelayEditor::TapStrip::refreshDynamicState (bool guiWindowOpen)
 {
+    const bool firstRun = (lastDelayTenths < 0);
     const auto& slot = proc.getSlot (index);
     const bool hasPlugin = slot.hasInstance();
     const bool nowSleeping = proc.getTap (index).isSleeping();
+    const bool nowMuted = (rawMute != nullptr) && (rawMute->load (std::memory_order_relaxed) > 0.5f);
 
-    bool nowMuted = false;
-    if (const auto* mutePtr = proc.getAPVTS().getRawParameterValue ("tap" + juce::String (index) + "mute"))
-        nowMuted = mutePtr->load (std::memory_order_relaxed) > 0.5f;
-
-    if (nowSleeping != sleepingState || nowMuted != mutedState)
+    if (nowSleeping != sleepingState || nowMuted != mutedState || hasPlugin != lastHasPlugin)
     {
         sleepingState = nowSleeping;
         mutedState = nowMuted;
@@ -1932,7 +1947,12 @@ void MegaDelayEditor::TapStrip::refreshDynamicState (bool guiWindowOpen)
     }
 
     const float ms = proc.getTapEffectiveDelayMs (index);
-    delayReadoutLabel.setText (juce::String (ms, 1) + " MS", juce::dontSendNotification);
+    const int delayTenths = juce::roundToInt (ms * 10.0f);
+    if (delayTenths != lastDelayTenths)
+    {
+        lastDelayTenths = delayTenths;
+        delayReadoutLabel.setText (juce::String (ms, 1) + " MS", juce::dontSendNotification);
+    }
     if (fxBayActive)
         resourceMeter.updateMetrics (index, proc.getTapCpuPercent (index), proc.getTapMemoryBytes (index));
 
@@ -1943,72 +1963,90 @@ void MegaDelayEditor::TapStrip::refreshDynamicState (bool guiWindowOpen)
     {
         const auto slotStr = (hasPlugin && name.isNotEmpty()) ? name : juce::String ("Empty");
         const auto display = custom.isNotEmpty() ? (custom + juce::String::fromUTF8 (" \xc2\xb7 ") + slotStr) : slotStr;
-        titleLabel.setText (display, juce::dontSendNotification);
-        titleLabel.setColour (juce::Label::textColourId,
-                              (hasPlugin && name.isNotEmpty()) ? juce::Colour (kAccentGreen)
+        const auto titleCol = (hasPlugin && name.isNotEmpty()) ? juce::Colour (kAccentGreen)
                                                                : (custom.isNotEmpty() ? juce::Colour (kTextPrimary)
-                                                                                      : juce::Colour (kTextSecond)));
-        titleLabel.setTooltip ("Click to rename");
+                                                                                      : juce::Colour (kTextSecond));
+        if (firstRun || display != lastTitleDisplay)
+        {
+            lastTitleDisplay = display;
+            titleLabel.setText (display, juce::dontSendNotification);
+        }
+        const juce::uint32 colArgb = titleCol.getARGB();
+        if (firstRun || colArgb != lastTitleColourArgb)
+        {
+            lastTitleColourArgb = colArgb;
+            titleLabel.setColour (juce::Label::textColourId, titleCol);
+        }
     }
 
     // Load only appears on a blank tap; on a loaded tap it becomes Clear
-    pluginActionBtn.setButtonText (hasPlugin ? "Clear" : "Load");
-    pluginActionBtn.setTooltip (hasPlugin ? "Clear tap plugin" : "Load tap plugin");
-
-    guiBtn.setEnabled (hasPlugin);
-    guiBtn.setToggleState (guiWindowOpen, juce::dontSendNotification);
-    bypassBtn.setEnabled (hasPlugin);
-    const float mixAlpha = hasPlugin ? 1.0f : 0.52f;
-    if (std::abs (vstMixSlider.getAlpha() - mixAlpha) > 0.01f)
+    if (firstRun || hasPlugin != lastHasPlugin)
     {
-        vstMixSlider.setAlpha (mixAlpha);
-        vstMixLabel.setAlpha (mixAlpha);
+        lastHasPlugin = hasPlugin;
+        pluginActionBtn.setButtonText (hasPlugin ? "Clear" : "Load");
+        pluginActionBtn.setTooltip (hasPlugin ? "Clear tap plugin" : "Load tap plugin");
+        guiBtn.setEnabled (hasPlugin);
+        bypassBtn.setEnabled (hasPlugin);
+        const float mixAlpha = hasPlugin ? 1.0f : 0.52f;
+        if (std::abs (vstMixSlider.getAlpha() - mixAlpha) > 0.01f)
+        {
+            vstMixSlider.setAlpha (mixAlpha);
+            vstMixLabel.setAlpha (mixAlpha);
+        }
     }
 
-    const bool dspLit = fxExpanded || proc.hasActiveTapZoneBEffects (index);
-    if (static_cast<bool> (dspBtn.getProperties()["chickletLedOn"]) != dspLit)
+    if (firstRun || guiWindowOpen != lastGuiOpen)
     {
-        dspBtn.getProperties().set ("chickletLedOn", dspLit);
-        dspBtn.repaint();
+        lastGuiOpen = guiWindowOpen;
+        guiBtn.setToggleState (guiWindowOpen, juce::dontSendNotification);
     }
 
-    const bool macLit = proc.getTapMacroParamIndex (index) >= 0
-                        || proc.getTapMacroMin (index) > 0.005f
-                        || proc.getTapMacroMax (index) < 0.995f;
-    if (static_cast<bool> (macBtn.getProperties()["chickletLedOn"]) != macLit)
+    if (fxBayActive || firstRun)
     {
-        macBtn.getProperties().set ("chickletLedOn", macLit);
-        macBtn.repaint();
+        const bool dspLit = fxExpanded || proc.hasActiveTapZoneBEffects (index);
+        if (static_cast<bool> (dspBtn.getProperties()["chickletLedOn"]) != dspLit)
+        {
+            dspBtn.getProperties().set ("chickletLedOn", dspLit);
+            dspBtn.repaint();
+        }
     }
 
-    bool modLit = false;
+    if (fxExpanded)
     {
-        auto& apvts = proc.getAPVTS();
-        const auto pfx = "tap" + juce::String (index);
-        if (const auto* p = apvts.getRawParameterValue (pfx + "scaleDeg"))
-            modLit = modLit || (juce::roundToInt (p->load (std::memory_order_relaxed)) != 0);
-        if (const auto* p = apvts.getRawParameterValue (pfx + "detune"))
-            modLit = modLit || (std::abs (p->load (std::memory_order_relaxed)) > 0.1f);
-        if (const auto* p = apvts.getRawParameterValue (pfx + "clkRate"))
-            modLit = modLit || (juce::roundToInt (p->load (std::memory_order_relaxed)) != 3);
-        if (const auto* p = apvts.getRawParameterValue (pfx + "transRev"))
-            modLit = modLit || (p->load (std::memory_order_relaxed) > 0.5f);
-        const auto* mt = apvts.getRawParameterValue (pfx + "modTarget");
-        const auto* md = apvts.getRawParameterValue (pfx + "modDepth");
-        if (mt != nullptr && md != nullptr)
-            modLit = modLit || (juce::roundToInt (mt->load (std::memory_order_relaxed)) > 0 && md->load (std::memory_order_relaxed) > 0.005f);
-    }
-    if (static_cast<bool> (tapModBtn.getProperties()["chickletLedOn"]) != modLit)
-    {
-        tapModBtn.getProperties().set ("chickletLedOn", modLit);
-        tapModBtn.repaint();
+        const bool macLit = proc.getTapMacroParamIndex (index) >= 0
+                            || proc.getTapMacroMin (index) > 0.005f
+                            || proc.getTapMacroMax (index) < 0.995f;
+        if (static_cast<bool> (macBtn.getProperties()["chickletLedOn"]) != macLit)
+        {
+            macBtn.getProperties().set ("chickletLedOn", macLit);
+            macBtn.repaint();
+        }
+
+        bool modLit = false;
+        if (rawScaleDeg != nullptr)
+            modLit = modLit || (juce::roundToInt (rawScaleDeg->load (std::memory_order_relaxed)) != 0);
+        if (rawDetune != nullptr)
+            modLit = modLit || (std::abs (rawDetune->load (std::memory_order_relaxed)) > 0.1f);
+        if (rawClkRate != nullptr)
+            modLit = modLit || (juce::roundToInt (rawClkRate->load (std::memory_order_relaxed)) != 3);
+        if (rawTransRev != nullptr)
+            modLit = modLit || (rawTransRev->load (std::memory_order_relaxed) > 0.5f);
+        if (rawModTarget != nullptr && rawModDepth != nullptr)
+            modLit = modLit || (juce::roundToInt (rawModTarget->load (std::memory_order_relaxed)) > 0
+                                && rawModDepth->load (std::memory_order_relaxed) > 0.005f);
+        if (static_cast<bool> (tapModBtn.getProperties()["chickletLedOn"]) != modLit)
+        {
+            tapModBtn.getProperties().set ("chickletLedOn", modLit);
+            tapModBtn.repaint();
+        }
     }
 
     if (index > 0)
     {
         const bool isSerial = proc.getTapSerialBlend (index) >= 0.5f;
-        const auto wantedIcon = juce::String (isSerial ? "route_serial" : "route_parallel");
-        sourceBtn.setToggleState (isSerial, juce::dontSendNotification);
+        if (sourceBtn.getToggleState() != isSerial)
+            sourceBtn.setToggleState (isSerial, juce::dontSendNotification);
+        const char* wantedIcon = isSerial ? "route_serial" : "route_parallel";
         if (sourceBtn.getProperties()["chickletIcon"].toString() != wantedIcon)
         {
             sourceBtn.getProperties().set ("chickletIcon", wantedIcon);

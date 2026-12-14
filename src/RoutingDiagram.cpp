@@ -604,6 +604,14 @@ RoutingDiagram::RoutingDiagram (MegaDelayProcessor& processor)
     : proc (processor)
 {
     setOpaque (false);
+    auto& apvts = proc.getAPVTS();
+    for (int i = 0; i < kNumTaps; ++i)
+    {
+        auto& tr = tapRaw[static_cast<size_t> (i)];
+        tr.mute = apvts.getRawParameterValue (rdTapParamId (i, "mute"));
+        tr.solo = apvts.getRawParameterValue (rdTapParamId (i, "solo"));
+        tr.gain = apvts.getRawParameterValue (rdTapParamId (i, "gain"));
+    }
 }
 
 RoutingDiagram::~RoutingDiagram()
@@ -832,7 +840,8 @@ void RoutingDiagram::beginTimeEdit (int pillIndex)
     ed->setColour (juce::TextEditor::highlightedTextColourId, juce::Colour (kRdTextWhite));
     ed->setColour (juce::TextEditor::outlineColourId, juce::Colour (kRdAccentGreen));
     ed->setColour (juce::TextEditor::focusedOutlineColourId, juce::Colour (0xff8fd4b2));
-    ed->setText (juce::String (pill.valueMs, 1), false);
+    editingTimeInitialText = juce::String (pill.valueMs, 1);
+    ed->setText (editingTimeInitialText, false);
     ed->selectAll();
 
     const auto area = pill.rect.withSizeKeepingCentre (juce::jmax (64.0f, pill.rect.getWidth()), 16.0f)
@@ -871,6 +880,28 @@ void RoutingDiagram::beginTimeEdit (int pillIndex)
     repaint();
 }
 
+void RoutingDiagram::updateTimeEditorBounds()
+{
+    if (timeEditor == nullptr || editingTimeTap < 0 || editingTimeTap >= proc.getActiveTapCount())
+        return;
+
+    std::array<TapLayoutInfo, kNumTaps> layout {};
+    int active = 0, chains = 0;
+    float maxMs = 500.0f;
+    computeLayout (layout, active, chains, maxMs);
+    if (editingTimeTap >= active)
+        return;
+
+    const auto& info = layout[static_cast<size_t> (editingTimeTap)];
+    const juce::Point<float> centre = circularMode
+                                          ? juce::Point<float> (info.box.getCentreX(), info.box.getY() - 8.0f)
+                                          : juce::Point<float> (0.5f * (info.connStart.x + info.connEnd.x),
+                                                                0.5f * (info.connStart.y + info.connEnd.y));
+    const auto area = juce::Rectangle<float> (centre.x - 32.0f, centre.y - 8.0f, 64.0f, 16.0f)
+                          .toNearestInt().constrainedWithin (getLocalBounds().reduced (4));
+    timeEditor->setBounds (area);
+}
+
 void RoutingDiagram::commitTimeEdit()
 {
     if (timeEditor == nullptr)
@@ -888,7 +919,9 @@ void RoutingDiagram::commitTimeEdit()
     const auto text = ed->getText().trim();
     removeChildComponent (ed.get());
 
-    if (tap >= 0 && tap < proc.getActiveTapCount() && text.containsAnyOf ("0123456789"))
+    if (text != editingTimeInitialText.trim()
+        && tap >= 0 && tap < proc.getActiveTapCount()
+        && text.containsAnyOf ("0123456789"))
     {
         const float typed = static_cast<float> (text.getDoubleValue());
         if (std::isfinite (typed) && typed > 0.0f)
@@ -961,13 +994,16 @@ void RoutingDiagram::setCircularMode (bool circular) noexcept
         cancelTimeEdit();
         endActiveGesture();
         circularMode = circular;
+        numPillHits = 0;
         hoveredTap = -1;
         hoveredHead = -1;
         hoveredPill = -1;
+        pressedPill = -1;
         draggingHeadTap = -1;
         dragLockedLoopMaxMs = 0.0f;
         dragHeadGrabOffsetX = 0.0f;
         dragShiftHeld = false;
+        layoutCacheValid = false;
         repaint();
     }
 }
@@ -1181,15 +1217,35 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
                                     SchematicMetrics* outSchem,
                                     TapeLoopMetrics* outLoop) const noexcept
 {
+    const auto curBounds = getLocalBounds();
+    const uint64_t curHash = proc.getVisualStateHash (true);
+    if (layoutCacheValid
+        && curHash == cachedLayoutHash
+        && curBounds == cachedLayoutBounds
+        && circularMode == cachedLayoutCircular
+        && draggingHeadTap == cachedLayoutDragHead
+        && std::abs (dragLockedLoopMaxMs - cachedLayoutDragMaxMs) < 1.0e-3f)
+    {
+        outLayout = cachedLayout;
+        outActiveCount = cachedActiveCount;
+        outChainCount = cachedChainCount;
+        outMaxDelayMs = cachedMaxDelayMs;
+        for (int i = 0; i < outActiveCount; ++i)
+            outLayout[static_cast<size_t> (i)].pulse = tapPulseEnv[static_cast<size_t> (i)];
+        if (outSchem != nullptr) *outSchem = cachedSchem;
+        if (outLoop != nullptr)  *outLoop = cachedLoop;
+        return;
+    }
+
     outActiveCount = proc.getActiveTapCount();
-    const auto bounds = getLocalBounds().toFloat();
+    const auto bounds = curBounds.toFloat();
     const float W = juce::jmax (320.0f, bounds.getWidth());
     const float H = juce::jmax (220.0f, bounds.getHeight());
 
     bool anySolo = false;
     for (int i = 0; i < outActiveCount; ++i)
     {
-        if (const auto* sPtr = proc.getAPVTS().getRawParameterValue (rdTapParamId (i, "solo")))
+        if (const auto* sPtr = tapRaw[static_cast<size_t> (i)].solo)
             if (sPtr->load (std::memory_order_relaxed) > 0.5f)
                 anySolo = true;
     }
@@ -1199,17 +1255,18 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
 
     for (int i = 0; i < outActiveCount; ++i)
     {
-        auto& info = outLayout[static_cast<size_t> (i)];
+        const auto ui = static_cast<size_t> (i);
+        auto& info = outLayout[ui];
         info.delayMs = proc.getTapEffectiveDelayMs (i);
         info.cpuPercent = proc.getTapCpuPercent (i);
         info.ramBytes = proc.getTapMemoryBytes (i);
-        info.pulse = tapPulseEnv[static_cast<size_t> (i)];
+        info.pulse = tapPulseEnv[ui];
         maxTapMs = juce::jmax (maxTapMs, info.delayMs);
 
         info.gainLinear = proc.getTapTaperedGain (i);
-        if (const auto* mPtr = proc.getAPVTS().getRawParameterValue (rdTapParamId (i, "mute")))
+        if (const auto* mPtr = tapRaw[ui].mute)
             info.muted = mPtr->load (std::memory_order_relaxed) > 0.5f;
-        if (const auto* sPtr = proc.getAPVTS().getRawParameterValue (rdTapParamId (i, "solo")))
+        if (const auto* sPtr = tapRaw[ui].solo)
             info.soloed = sPtr->load (std::memory_order_relaxed) > 0.5f;
 
         info.sleeping = proc.getTap (i).isSleeping();
@@ -1314,14 +1371,14 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
         const float midY = H * 0.5f;
         const float workTop = midY - rowsTotalH * 0.5f;
 
+        SchematicMetrics localSchem {};
+        localSchem.busInX = busInX;
+        localSchem.busOutX = busOutX;
+        localSchem.midY = midY;
+        localSchem.dryY = juce::jmax (16.0f, workTop - busRailGap);
+        localSchem.fbY  = juce::jmin (H - 16.0f, workTop + rowsTotalH + busRailGap);
         if (outSchem != nullptr)
-        {
-            outSchem->busInX = busInX;
-            outSchem->busOutX = busOutX;
-            outSchem->midY = midY;
-            outSchem->dryY = juce::jmax (16.0f, workTop - busRailGap);
-            outSchem->fbY  = juce::jmin (H - 16.0f, workTop + rowsTotalH + busRailGap);
-        }
+            *outSchem = localSchem;
 
         const float stageStride = connW + nodeW;
         for (size_t r = 0; r < subRows.size(); ++r)
@@ -1348,6 +1405,18 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
                 info.connEnd = { info.box.getX(), cy };
             }
         }
+
+        cachedLayout = outLayout;
+        cachedActiveCount = outActiveCount;
+        cachedChainCount = outChainCount;
+        cachedMaxDelayMs = outMaxDelayMs;
+        cachedSchem = localSchem;
+        cachedLayoutHash = curHash;
+        cachedLayoutBounds = curBounds;
+        cachedLayoutCircular = circularMode;
+        cachedLayoutDragHead = draggingHeadTap;
+        cachedLayoutDragMaxMs = dragLockedLoopMaxMs;
+        layoutCacheValid = true;
         return;
     }
 
@@ -1408,26 +1477,26 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
         for (int tapIdx : chains[ci])
             headOrder.push_back (tapIdx);
 
+    TapeLoopMetrics localLoop {};
+    localLoop.cx = cx;
+    localLoop.cy = cy;
+    localLoop.rx = rx;
+    localLoop.ry = endR;
+    localLoop.tapeTopY = tapeTopY;
+    localLoop.tapeBotY = tapeBotY;
+    localLoop.endR = endR;
+    localLoop.leftCx = leftCx;
+    localLoop.rightCx = rightCx;
+    localLoop.ersX = ersX;
+    localLoop.recX = recX;
+    localLoop.headRailStartX = headRailStartX;
+    localLoop.headRailEndX = headRailEndX;
+    localLoop.axisMaxMs = axisMaxMs;
+    localLoop.cardRows = cardRows;
+    for (size_t k = 0; k < headOrder.size(); ++k)
+        localLoop.order[k] = headOrder[k];
     if (outLoop != nullptr)
-    {
-        outLoop->cx = cx;
-        outLoop->cy = cy;
-        outLoop->rx = rx;
-        outLoop->ry = endR;
-        outLoop->tapeTopY = tapeTopY;
-        outLoop->tapeBotY = tapeBotY;
-        outLoop->endR = endR;
-        outLoop->leftCx = leftCx;
-        outLoop->rightCx = rightCx;
-        outLoop->ersX = ersX;
-        outLoop->recX = recX;
-        outLoop->headRailStartX = headRailStartX;
-        outLoop->headRailEndX = headRailEndX;
-        outLoop->axisMaxMs = axisMaxMs;
-        outLoop->cardRows = cardRows;
-        for (size_t k = 0; k < headOrder.size(); ++k)
-            outLoop->order[k] = headOrder[k];
-    }
+        *outLoop = localLoop;
 
     // Position all playback heads along the bottom milled track using perceptual power scaling
     const float railSpan = juce::jmax (40.0f, headRailEndX - headRailStartX);
@@ -1553,6 +1622,18 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
         for (int k = 0; k < m; ++k)
             outLayout[static_cast<size_t> (rowTaps[static_cast<size_t> (k)])].box = { xs[static_cast<size_t> (k)], rowY, cardW, cardH };
     }
+
+    cachedLayout = outLayout;
+    cachedActiveCount = outActiveCount;
+    cachedChainCount = outChainCount;
+    cachedMaxDelayMs = outMaxDelayMs;
+    cachedLoop = localLoop;
+    cachedLayoutHash = curHash;
+    cachedLayoutBounds = curBounds;
+    cachedLayoutCircular = circularMode;
+    cachedLayoutDragHead = draggingHeadTap;
+    cachedLayoutDragMaxMs = dragLockedLoopMaxMs;
+    layoutCacheValid = true;
 }
 
 void RoutingDiagram::paint (juce::Graphics& g)
@@ -2364,7 +2445,9 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
 
 void RoutingDiagram::resized()
 {
+    layoutCacheValid = false;
     updateNameEditorBounds();
+    updateTimeEditorBounds();
     repaint();
 }
 
@@ -2454,7 +2537,7 @@ void RoutingDiagram::mouseDown (const juce::MouseEvent& e)
 
     if (activeTap >= 0)
     {
-        if (const auto* gRaw = proc.getAPVTS().getRawParameterValue (rdTapParamId (activeTap, "gain")))
+        if (const auto* gRaw = tapRaw[static_cast<size_t> (activeTap)].gain)
             dragStartGain = gRaw->load (std::memory_order_relaxed);
     }
     repaint();

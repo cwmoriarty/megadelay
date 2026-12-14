@@ -8,8 +8,7 @@
 #include <atomic>
 #include <memory>
 
-class MegaDelayProcessor : public juce::AudioProcessor,
-                           private juce::ChangeListener
+class MegaDelayProcessor : public juce::AudioProcessor
 {
 public:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
@@ -44,11 +43,13 @@ public:
     void setStateInformation (const void* data, int sizeInBytes) override;
 
     juce::AudioProcessorValueTreeState& getAPVTS() noexcept { return apvts; }
-    juce::AudioPluginFormatManager& getFormatManager() noexcept { return formatManager; }
-    juce::KnownPluginList& getKnownPlugins() noexcept { return knownPlugins; }
-    juce::PropertiesFile* getScannerProperties() noexcept { return scannerProps.get(); }
-    juce::File getDeadMansPedalFile() const { return appDataDir.getChildFile ("DeadMansPedal.txt"); }
+    juce::AudioPluginFormatManager& getFormatManager() noexcept;
+    juce::KnownPluginList& getKnownPlugins() noexcept;
+    juce::PropertiesFile* getScannerProperties() noexcept;
+    juce::File getDeadMansPedalFile() const;
+    juce::File getAppDataDir() const;
     void saveKnownPluginsCache() const;
+    void startDefaultPluginScanIfEmpty();
 
     bool isPluginEnabledForLoad (const juce::PluginDescription& desc) const;
     void setPluginEnabledForLoad (const juce::PluginDescription& desc, bool enabled);
@@ -115,11 +116,19 @@ public:
     void ensureMemoryScanReady();
     bool isMemoryScanEnabled() const noexcept;
     bool isMemoryScanAllocated() const noexcept { return rollingMemory.isAllocated(); }
+    bool needsMemoryScanRealloc() const noexcept { return rollingMemory.needsReallocForSampleRate(); }
     int getRollingMemoryValidSamples() const noexcept { return rollingMemory.getValidSamples(); }
     void setRollingMemoryMaxSecondsForTest (float seconds) noexcept { rollingMemory.setMaxSeconds (seconds); }
     int getBufferJumpCount() const noexcept { return clock.getBufferJumpCount(); }
     int getAdtLookaheadSamples() const noexcept { return adtSteed.getLookaheadSamples(); }
     int getTapScannerCurrentTap() const noexcept { return microSlicer.getScannerCurrentTap(); }
+
+    void syncReportedLatencyOnMessageThread();
+    uint64_t getStateRevision() const noexcept { return stateRevision.load (std::memory_order_acquire); }
+    uint64_t getRigVersion() const noexcept { return rigVersion.load (std::memory_order_acquire); }
+    uint64_t getMidiMapVersion() const noexcept { return midiMapVersion.load (std::memory_order_acquire); }
+    void registerEditorOpen() noexcept { activeEditorCount.fetch_add (1, std::memory_order_relaxed); }
+    void registerEditorClosed() noexcept { activeEditorCount.fetch_sub (1, std::memory_order_relaxed); }
 
     // Zone C (#10): Clocked 8-Snapshot Sequencer & Per-Knob "Robot" Modulators
     static constexpr int kNumSeqSlots = 8;
@@ -150,7 +159,12 @@ public:
 
     // Audio-Strummed Tap Pattern Capture (#3)
     void armStrumCapture (bool armed) noexcept;
-    bool isStrumCaptureArmed() const noexcept { return strumArmed.load (std::memory_order_acquire); }
+    bool isStrumCaptureArmed() const noexcept
+    {
+        const int st = strumState.load (std::memory_order_acquire);
+        return st == static_cast<int> (StrumState::ArmRequested)
+            || st == static_cast<int> (StrumState::Armed);
+    }
     int getStrumCapturedCount() const noexcept { return strumCount.load (std::memory_order_acquire); }
     bool commitPendingStrumCapture();
 
@@ -578,6 +592,7 @@ private:
         std::atomic<float>* vstMix = nullptr;
     };
 
+    struct BlockParamsSnapshot;
     struct PendingTapRestore
     {
         bool hasPlugin = false;
@@ -585,26 +600,27 @@ private:
         juce::MemoryBlock stateChunk;
     };
 
-    void changeListenerCallback (juce::ChangeBroadcaster* source) override;
     void processInternal (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi, bool isBypassed);
-    void processChunk (int chunkSamples, juce::AudioPlayHead* activePlayHead, bool isBypassed);
+    void processMidiRange (const juce::MidiBuffer& midi, int startSample, int endSample, bool updatePerformanceState) noexcept;
+    void processChunk (int chunkSamples, juce::AudioPlayHead* activePlayHead, bool isBypassed, const BlockParamsSnapshot& bp);
+    void clearAllDelayState (bool clearPdcRings) noexcept;
+    int computeStablePdcSamples (int& outAdtLookahead) const noexcept;
+    void applyFactoryPresetParamsOnly (int idx);
     void applyTapRestores (std::array<PendingTapRestore, kNumTaps> restores);
     std::unique_ptr<juce::XmlElement> createStateXml (const juce::String& presetNameAttr = {}) const;
     bool loadStateFromXml (const juce::XmlElement& root);
-    void startDefaultPluginScanIfEmpty();
+    void bumpStateRevision() noexcept { stateRevision.fetch_add (1u, std::memory_order_release); }
+    void bumpRigVersion() noexcept { rigVersion.fetch_add (1u, std::memory_order_release); }
+    void bumpMidiMapVersion() noexcept { midiMapVersion.fetch_add (1u, std::memory_order_release); }
 
     class AutomationPoller;
     std::unique_ptr<AutomationPoller> automationPoller;
-    class AutoPluginScanner;
-    std::unique_ptr<AutoPluginScanner> autoScanner;
+    class ParamChangeWatcher;
+    std::unique_ptr<ParamChangeWatcher> paramChangeWatcher;
+    struct SharedEnvHolder;
+    std::unique_ptr<SharedEnvHolder> sharedEnv;
 
     DeletionPool deletionPool;
-
-    juce::AudioPluginFormatManager formatManager;
-    juce::KnownPluginList knownPlugins;
-    std::unique_ptr<juce::PropertiesFile> scannerProps;
-    juce::File appDataDir;
-    juce::File knownPluginsXmlFile;
 
     juce::AudioProcessorValueTreeState apvts;
     RawGlobalParams rawGlobal;
@@ -632,8 +648,8 @@ private:
     std::array<juce::AudioBuffer<float>, kNumPortals> portalDelayRings;
     int portalRingSize = 96000;
     std::array<int, kNumPortals> portalRingWrite {};
-    std::array<std::array<float, 2>, kNumTaps> portalDcX1 {};
-    std::array<std::array<float, 2>, kNumTaps> portalDcY1 {};
+    std::array<std::array<float, 2>, kNumPortals> portalDcX1 {};
+    std::array<std::array<float, 2>, kNumPortals> portalDcY1 {};
     bool wasAdtEnabled = false;
     std::atomic<int> liveMidiNote { 60 };
     std::atomic<bool> useLiveMidiNote { false };
@@ -643,7 +659,16 @@ private:
     static constexpr int kMaxPdcRingSamples = 65536;
     juce::AudioBuffer<float> dryPdcRing;
     int dryPdcWritePos = 0;
+    juce::AudioBuffer<float> adtPdcRing;
+    int adtPdcWritePos = 0;
     int lastReportedHostLatency = 0;
+    std::atomic<int> pendingReportedLatency { 0 };
+    std::atomic<bool> latencySyncNeeded { false };
+    std::atomic<bool> inProcessBlockFlag { false };
+    std::atomic<int> activeEditorCount { 0 };
+    std::atomic<uint64_t> stateRevision { 1u };
+    std::atomic<uint64_t> rigVersion { 1u };
+    std::atomic<uint64_t> midiMapVersion { 1u };
 
     juce::AudioBuffer<float> dryBuf;
     juce::AudioBuffer<float> sidechainBuf;
@@ -675,9 +700,9 @@ private:
     std::array<double, 5> tapTempoTimes {};
     int tapTempoCount = 0;
 
-    // Lock-free audio-strummed onset pattern capture (zero audio-thread allocations)
-    std::atomic<bool> strumArmed { false };
-    std::atomic<bool> strumReadyToCommit { false };
+    // Lock-free audio-strummed onset pattern capture (atomic state machine, zero audio-thread races)
+    enum class StrumState : int { Idle = 0, ArmRequested = 1, Armed = 2, DisarmRequested = 3, ReadyToCommit = 4 };
+    std::atomic<int> strumState { static_cast<int> (StrumState::Idle) };
     std::atomic<int> strumCount { 0 };
     int64_t strumSampleCounter = 0;
     int64_t strumLastHitSample = -1000000;
@@ -706,7 +731,7 @@ private:
     bool inputSendNeedsSnap = true;
     bool wasBypassedLastBlock = false;
 
-    int allocatedBlockSize = 512;
+    int allocatedBlockSize = 0;
     std::atomic<double> preparedSampleRate { 44100.0 };
     std::atomic<int> preparedBlockSize { 512 };
     std::atomic<bool> stackVerticalPref { true };
@@ -747,6 +772,7 @@ private:
     float seqGlideAlpha = 1.0f;
     uint32_t seqRng = 0x73a19e2bu;
     std::array<juce::String, kNumRobots> robotCustomParamId;
+    std::array<std::atomic<bool>, kNumRobots> robotHasCustomTarget {};
     std::array<juce::String, kNumRobots> robotActiveParamId;
     std::array<float, kNumRobots> robotBaseNorm { 0.5f, 0.5f };
     std::array<float, kNumRobots> robotLastWrittenNorm { -1.0f, -1.0f };
@@ -791,6 +817,8 @@ private:
         bool hasCustomRig = false;
         RigDefinition rigProfile;
         std::array<juce::String, kMaxTaps> tapNames;
+        std::array<int, kNumTaps> tapMacroParamIndices {};
+        std::array<juce::String, kNumRobots> robotCustomParamId;
         juce::String userPresetName;
         juce::String userPresetPath;
     };
@@ -807,6 +835,8 @@ private:
     int undoCursor = -1;
     QuickStateSnapshot pendingUndoCandidate;
     int undoQuietTicks = 0;
+    uint64_t lastUndoObservedRevision = 0;
+    uint64_t lastUndoCommittedRevision = 0;
     bool suppressUndoCapture = false;
 
     static constexpr int kMaxPolyVoices = 4;
@@ -821,6 +851,7 @@ private:
     };
     void clearPolyVoices() noexcept;
     std::array<PolyMidiVoice, kMaxPolyVoices> polyVoices {};
+    std::array<float, 16> memberPitchBendSemis {};
     uint32_t polyVoiceSeq = 0;
     float globalPitchBendSemis = 0.0f;
     float globalTimbre = 0.0f;
@@ -838,9 +869,12 @@ private:
     std::atomic<float> lastMidiCcValue { 0.0f };
     std::atomic<int> lastMidiCcChannel { 0 };
     std::atomic<uint32_t> lastMidiCcCounter { 0 };
-    std::atomic<int> midiWarpCc { -1 };
-    std::atomic<int> midiRubberCc { -1 };
-    std::atomic<int> midiBrakeCc { -1 };
+    // Packed momentary CC specs: bit14=valid, bit15=invert, bits0..6=cc, bits7..11=ch(0=omni), bits16..23=minQ, bits24..31=maxQ.
+    std::atomic<uint32_t> midiWarpCc { 0u };
+    std::atomic<uint32_t> midiRubberCc { 0u };
+    std::atomic<uint32_t> midiBrakeCc { 0u };
+    bool midiAbTriggerHigh = false;
+    bool midiTapTriggerHigh = false;
     mutable juce::CriticalSection midiMapLock;
     std::vector<MidiCcMapping> midiMappings;
     juce::String midiLearnTargetId;
@@ -850,12 +884,6 @@ private:
     juce::File userPresetsDirOverride;
     juce::File activeUserPresetFile;
     juce::String activeUserPresetName;
-
-    mutable juce::CriticalSection disabledPluginsLock;
-    juce::StringArray disabledPluginIds;
-
-    mutable juce::CriticalSection favoritePresetsLock;
-    juce::StringArray favoritePresetKeys;
 
     std::atomic<float> uiZoomFactor { 1.0f };
     std::atomic<bool> uiLightTheme { false };

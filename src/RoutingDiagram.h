@@ -130,6 +130,7 @@ private:
     void addPill (juce::Rectangle<float> rect, int tap, float baseMs, float valueMs) const;
     int hitTestTimePill (juce::Point<float> pt) const noexcept;
     void beginTimeEdit (int pillIndex);
+    void updateTimeEditorBounds();
     void commitTimeEdit();
     void cancelTimeEdit();
     void quantizeTapDelay (int tapIndex);
@@ -150,6 +151,7 @@ private:
     std::unique_ptr<juce::TextEditor> timeEditor;
     int editingTimeTap = -1;
     float editingTimeBaseMs = 0.0f;
+    juce::String editingTimeInitialText;
     juce::uint32 editingTimeStartMs = 0;
 
     std::unique_ptr<juce::TextEditor> nameEditor;
@@ -171,6 +173,27 @@ private:
     juce::RangedAudioParameter* activeSubdivGestureParam = nullptr;
     juce::RangedAudioParameter* activeFreeRatioGestureParam = nullptr;
     juce::RangedAudioParameter* activeFreeFlagGestureParam = nullptr;
+
+    struct TapRawPtrs
+    {
+        std::atomic<float>* mute = nullptr;
+        std::atomic<float>* solo = nullptr;
+        std::atomic<float>* gain = nullptr;
+    };
+    std::array<TapRawPtrs, kNumTaps> tapRaw {};
+
+    mutable std::array<TapLayoutInfo, kNumTaps> cachedLayout {};
+    mutable int cachedActiveCount = 0;
+    mutable int cachedChainCount = 0;
+    mutable float cachedMaxDelayMs = 500.0f;
+    mutable SchematicMetrics cachedSchem {};
+    mutable TapeLoopMetrics cachedLoop {};
+    mutable uint64_t cachedLayoutHash = 0;
+    mutable juce::Rectangle<int> cachedLayoutBounds {};
+    mutable bool cachedLayoutCircular = false;
+    mutable int cachedLayoutDragHead = -1;
+    mutable float cachedLayoutDragMaxMs = 0.0f;
+    mutable bool layoutCacheValid = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RoutingDiagram)
 };

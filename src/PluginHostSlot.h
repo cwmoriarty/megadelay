@@ -13,6 +13,8 @@ struct LoadedPluginHandle
     std::unique_ptr<juce::AudioPluginInstance> plugin;
     juce::AudioBuffer<float> scratchBuffer;
     juce::PluginDescription description;
+    std::atomic<int> latencySamples { 0 };
+    std::atomic<double> tailLengthSeconds { 0.0 };
 };
 
 class DeletionPool : private juce::Timer
@@ -41,6 +43,8 @@ private:
 class HostedSlot
 {
 public:
+    static constexpr int kMinScratchSamples = 128;
+
     struct HostedParamInfo
     {
         int index = 0;
@@ -52,6 +56,8 @@ public:
     // Called on the message thread just before the loaded plugin is replaced or unloaded,
     // so the editor can close windows that show the old plugin.
     std::function<void()> onPluginReplaced;
+    // Called on the non-audio thread after a slot's loaded plugin or reported latency changes.
+    std::function<void()> onLatencyChanged;
     ~HostedSlot();
 
     bool loadPlugin (const juce::PluginDescription& desc,
@@ -70,6 +76,7 @@ public:
                              const juce::MemoryBlock* initialState = nullptr);
 
     void unload (DeletionPool* deletionPool);
+    void swapWith (HostedSlot& other);
     void prepare (double sampleRate, int blockSize);
     void releaseResources();
 
@@ -80,7 +87,8 @@ public:
 
     juce::AudioProcessorEditor* createEditor();
     bool hasInstance() const noexcept { return handle.load (std::memory_order_acquire) != nullptr; }
-    int getLatencySamples() const noexcept { return latencySamples.load (std::memory_order_acquire); }
+    int getLatencySamples() const noexcept;
+    double getTailLengthSeconds() const noexcept;
     size_t getEstimatedRamBytes() const noexcept { return estimatedRamBytes.load (std::memory_order_relaxed); }
     juce::String getPluginName() const;
     std::optional<juce::PluginDescription> getDescription() const;
@@ -92,6 +100,9 @@ public:
     void applyMacroToPrimaryParameter (float normalizedValue);
 
 private:
+    // Serializes non-audio lifecycle methods (load/unload/swap/prepare/release/state/editor/params).
+    // NEVER acquired inside processAudio(). Lock order: lifecycleLock before metaLock.
+    mutable juce::CriticalSection lifecycleLock;
     mutable juce::CriticalSection metaLock;
     std::optional<juce::PluginDescription> description;
 
@@ -99,7 +110,6 @@ private:
 
     std::atomic<LoadedPluginHandle*> handle { nullptr };
     mutable std::atomic<int> activeReaders { 0 };
-    std::atomic<int> latencySamples { 0 };
     std::atomic<size_t> estimatedRamBytes { 0 };
 
     std::atomic<double> currentSampleRate { 44100.0 };

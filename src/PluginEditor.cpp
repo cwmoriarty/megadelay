@@ -1,10 +1,18 @@
 #include "PluginEditor.h"
 #include "EditorUiHelpers.h"
+#include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <vector>
 
 namespace
 {
+std::vector<MegaDelayEditor*>& liveEditors()
+{
+    static std::vector<MegaDelayEditor*> editors;
+    return editors;
+}
+
 class HostPluginWindow : public juce::DocumentWindow
 {
 public:
@@ -55,6 +63,9 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
       routingDiagram (ownerProcessor),
       rigFaceplate (*this, ownerProcessor)
 {
+    liveEditors().push_back (this);
+    proc.registerEditorOpen();
+
     uiZoomFactor = proc.getUiZoomFactor();
     updateLookAndFeelColourScheme();
     lookAndFeel.setDefaultSansSerifTypefaceName ("Google Sans");
@@ -284,6 +295,7 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
     registerMidiLearnTarget (timeSlider, "timeMs");
     registerMidiLearnTarget (feedbackSlider, "feedback");
     registerMidiLearnTarget (mixSlider, "mix");
+    registerMidiLearnTarget (abCompareBtn, "__abToggle");
 
     setWantsKeyboardFocus (true);
 
@@ -362,19 +374,39 @@ void MegaDelayEditor::applyUiZoom (float zoom, bool persist)
     repaint();
 }
 
-void MegaDelayEditor::applyUiTheme (bool lightTheme, bool persist)
+void MegaDelayEditor::refreshThemeFromGlobal()
 {
-    setUiLightTheme (lightTheme);
-    proc.setLightThemeEnabled (lightTheme, persist);
     updateLookAndFeelColourScheme();
     refreshThemeColoursRecursive (*this);
     sendLookAndFeelChange();
+    if (scannerWindow != nullptr)
+    {
+        scannerWindow->setBackgroundColour (juce::Colour (kBgSurface));
+        if (auto* content = scannerWindow->getContentComponent())
+            refreshThemeColoursRecursive (*content);
+        scannerWindow->repaint();
+    }
     rigFaceplate.enforceLabelMetrics();
     const int activeTaps = proc.getActiveTapCount();
     for (int i = 0; i < activeTaps; ++i)
         if (auto* strip = tapStrips[static_cast<size_t> (i)].get())
             strip->refreshDynamicState (hostWindows[static_cast<size_t> (i)] != nullptr);
     repaint();
+}
+
+void MegaDelayEditor::applyUiTheme (bool lightTheme, bool persist)
+{
+    setUiLightTheme (lightTheme);
+    proc.setLightThemeEnabled (lightTheme, persist);
+    for (auto* ed : liveEditors())
+    {
+        if (ed != nullptr)
+        {
+            if (ed != this)
+                ed->proc.setLightThemeEnabled (lightTheme, false);
+            ed->refreshThemeFromGlobal();
+        }
+    }
 }
 
 bool MegaDelayEditor::isUiLightThemeActive() const noexcept
@@ -384,7 +416,12 @@ bool MegaDelayEditor::isUiLightThemeActive() const noexcept
 
 MegaDelayEditor::~MegaDelayEditor()
 {
+    juce::PopupMenu::dismissAllActiveMenus();
     stopTimer();
+    proc.registerEditorClosed();
+    auto& eds = liveEditors();
+    eds.erase (std::remove (eds.begin(), eds.end(), this), eds.end());
+
     for (int i = 0; i < kNumTaps; ++i)
         proc.getSlot (i).onPluginReplaced = nullptr;
     voiceDrawer.releaseMomentarySwitches();
@@ -398,8 +435,13 @@ MegaDelayEditor::~MegaDelayEditor()
         if (auto* callout = dynamic_cast<juce::CallOutBox*> (getChildComponent (i)))
         {
             for (int c = 0; c < callout->getNumChildComponents(); ++c)
-                if (auto* owned = dynamic_cast<EditorOwnedCallout*> (callout->getChildComponent (c)))
+            {
+                auto* child = callout->getChildComponent (c);
+                if (auto* owned = dynamic_cast<EditorOwnedCallout*> (child))
                     owned->detachFromProcessor();
+                if (child != nullptr)
+                    child->setLookAndFeel (nullptr);
+            }
 
             callout->setLookAndFeel (nullptr);
             callout->exitModalState (0);
@@ -623,6 +665,7 @@ void MegaDelayEditor::applyDynamicWindowLimits (bool snapToIdealSize)
 
     const juce::ScopedValueSetter<bool> guard (updatingWindowLimits, true);
     const int activeTaps = proc.getActiveTapCount();
+    closeOutOfRangeHostWindows (activeTaps);
     lastDisplayedTaps = activeTaps;
 
     const int prevW = getWidth();
@@ -1033,9 +1076,13 @@ void MegaDelayEditor::layoutTaps()
 
 void MegaDelayEditor::timerCallback()
 {
+    const bool firstTick = (lastTopBarActiveTaps < 0);
+
     const bool allSerial = proc.areAllActiveTapsSerial();
+    const juce::String serialTxt = allSerial ? "Serial" : "Parallel";
+    if (serialModeBtn.getButtonText() != serialTxt)
+        serialModeBtn.setButtonText (serialTxt);
     const bool prevLed = static_cast<bool> (serialModeBtn.getProperties()["chickletLedOn"]);
-    serialModeBtn.setButtonText (allSerial ? "Serial" : "Parallel");
     if (prevLed != allSerial)
     {
         serialModeBtn.getProperties().set ("chickletLedOn", allSerial);
@@ -1043,8 +1090,10 @@ void MegaDelayEditor::timerCallback()
     }
 
     const bool fbAll = proc.isFeedbackAllTaps();
+    const juce::String fbTxt = fbAll ? "All" : "Last";
+    if (fbSourceBtn.getButtonText() != fbTxt)
+        fbSourceBtn.setButtonText (fbTxt);
     const bool prevFbLed = static_cast<bool> (fbSourceBtn.getProperties()["chickletLedOn"]);
-    fbSourceBtn.setButtonText (fbAll ? "All" : "Last");
     if (prevFbLed != fbAll)
     {
         fbSourceBtn.getProperties().set ("chickletLedOn", fbAll);
@@ -1070,11 +1119,30 @@ void MegaDelayEditor::timerCallback()
     const juce::String copyTxt = (cmpSlot == 1) ? "B>A" : "A>B";
     if (abCopyBtn.getButtonText() != copyTxt)
         abCopyBtn.setButtonText (copyTxt);
-    undoBtn.setEnabled (proc.canUndo());
-    redoBtn.setEnabled (proc.canRedo());
 
+    const uint64_t stateRev = proc.getStateRevision();
+    const bool canU = proc.canUndo();
+    const bool canR = proc.canRedo();
+    if (firstTick || canU != lastTopBarCanUndo)
+    {
+        lastTopBarCanUndo = canU;
+        undoBtn.setEnabled (canU);
+    }
+    if (firstTick || canR != lastTopBarCanRedo)
+    {
+        lastTopBarCanRedo = canR;
+        redoBtn.setEnabled (canR);
+    }
+    lastTopBarStateRev = stateRev;
+
+    const uint64_t midiVer = proc.getMidiMapVersion();
+    if (firstTick || midiVer != lastTopBarMidiVer)
+    {
+        lastTopBarMidiVer = midiVer;
+        lastTopBarHasMidiMaps = proc.hasMidiMappings();
+    }
     const bool midiLearning = proc.isMidiLearning();
-    const bool midiLit = midiLearning || proc.hasMidiMappings();
+    const bool midiLit = midiLearning || lastTopBarHasMidiMaps;
     const int midiLedCol = static_cast<int> (midiLearning ? kSoloAmber : kAccentGreen);
     if (static_cast<bool> (midiMapBtn.getProperties()["chickletLedOn"]) != midiLit
         || static_cast<int> (midiMapBtn.getProperties()["chickletLedColour"]) != midiLedCol)
@@ -1107,15 +1175,24 @@ void MegaDelayEditor::timerCallback()
     }
 
     const int activeTaps = proc.getActiveTapCount();
-    tapCountLabel.setText (juce::String (activeTaps) + " Taps", juce::dontSendNotification);
-    removeTapBtn.setEnabled (activeTaps > kMinTaps);
-    addTapBtn.setEnabled (activeTaps < kMaxTaps);
-    scanBtn.setButtonText (proc.isAutoScanning() ? "Plugins..." : "Plugins");
+    if (activeTaps != lastTopBarActiveTaps)
+    {
+        lastTopBarActiveTaps = activeTaps;
+        tapCountLabel.setText (juce::String (activeTaps) + " Taps", juce::dontSendNotification);
+        removeTapBtn.setEnabled (activeTaps > kMinTaps);
+        addTapBtn.setEnabled (activeTaps < kMaxTaps);
+    }
+
+    const bool autoScanning = proc.isAutoScanning();
+    if (firstTick || autoScanning != lastTopBarAutoScanning)
+    {
+        lastTopBarAutoScanning = autoScanning;
+        scanBtn.setButtonText (autoScanning ? "Plugins..." : "Plugins");
+    }
 
     if (activeTaps != lastDisplayedTaps)
     {
-        for (int i = activeTaps; i < kNumTaps; ++i)
-            closeHostWindow (i);
+        closeOutOfRangeHostWindows (activeTaps);
         applyDynamicWindowLimits (true);
         layoutTaps();
     }
@@ -1201,6 +1278,12 @@ void MegaDelayEditor::closeHostWindow (int tapIndex)
         hostWindows[static_cast<size_t> (tapIndex)].reset();
 }
 
+void MegaDelayEditor::closeOutOfRangeHostWindows (int activeTaps)
+{
+    for (int i = juce::jmax (0, activeTaps); i < kNumTaps; ++i)
+        closeHostWindow (i);
+}
+
 void MegaDelayEditor::closeAllHostWindows()
 {
     for (auto& win : hostWindows)
@@ -1214,9 +1297,11 @@ void MegaDelayEditor::refreshAfterPresetLoaded()
     if (voiceDrawerOpen)
         voiceDrawer.refreshMacroMapState();
     rigFaceplate.syncFromProcessor();
+    const int prevW = getWidth();
+    const int prevH = getHeight();
     applyDynamicWindowLimits (true);
-    resized();
-    layoutTaps();
+    if (getWidth() == prevW && getHeight() == prevH)
+        resized();
     timeline.refresh();
     routingDiagram.refresh();
     repaint();
@@ -1262,6 +1347,7 @@ void MegaDelayEditor::showPresetMenu()
     }
 
     juce::PopupMenu menu;
+    menu.setLookAndFeel (&lookAndFeel);
     const int activeRig = proc.getActiveRigIndex();
     const bool userActive = proc.isUserPresetActive();
 
@@ -1344,8 +1430,8 @@ void MegaDelayEditor::showPresetMenu()
 
         if (chosenId >= 3000 && chosenId < 3000 + safeEd->proc.getNumPedalRigs())
         {
-            safeEd->closeAllHostWindows();
             safeEd->proc.loadPedalRig (chosenId - 3000);
+            safeEd->closeOutOfRangeHostWindows (safeEd->proc.getActiveTapCount());
             safeEd->refreshAfterPresetLoaded();
             return;
         }
@@ -1384,8 +1470,8 @@ void MegaDelayEditor::showPresetMenu()
 
         if (chosenId >= 1 && chosenId <= count)
         {
-            safeEd->closeAllHostWindows();
             safeEd->proc.setCurrentProgram (chosenId - 1);
+            safeEd->closeOutOfRangeHostWindows (safeEd->proc.getActiveTapCount());
             if (safeEd->rigViewOpen)
                 safeEd->setRigViewVisible (false);
             else
@@ -1421,6 +1507,7 @@ void MegaDelayEditor::showPresetMenu()
                 if (safeEd == nullptr)
                     return;
                 auto dest = fc.getResult();
+                safeEd->activeFileChooser.reset();
                 if (dest != juce::File())
                 {
                     if (! dest.hasFileExtension (".mdpreset"))
@@ -1444,6 +1531,7 @@ void MegaDelayEditor::showPresetMenu()
                 if (safeEd == nullptr)
                     return;
                 const auto src = fc.getResult();
+                safeEd->activeFileChooser.reset();
                 if (src.existsAsFile())
                 {
                     safeEd->closeAllHostWindows();

@@ -80,9 +80,10 @@ void applyRigParamWildcard (juce::AudioProcessorValueTreeState& apvts,
     }
 }
 
-void writeRigProfileXml (juce::XmlElement& parent, const RigDefinition& def)
+void writeRigProfileXml (juce::XmlElement& parent, const RigDefinition& def, bool isCustom)
 {
     auto* rp = parent.createNewChildElement ("RigProfile");
+    rp->setAttribute ("isCustom", isCustom ? 1 : 0);
     rp->setAttribute ("name", def.name);
     rp->setAttribute ("subtitle", def.subtitle);
     rp->setAttribute ("category", def.category);
@@ -112,6 +113,12 @@ void writeRigProfileXml (juce::XmlElement& parent, const RigDefinition& def)
     }
 }
 
+float readFiniteFloatAttr (const juce::XmlElement& elem, const char* attr, float fallback) noexcept
+{
+    const double v = elem.getDoubleAttribute (attr, static_cast<double> (fallback));
+    return std::isfinite (v) ? static_cast<float> (v) : fallback;
+}
+
 bool readRigProfileXml (const juce::XmlElement& rp, RigDefinition& outDef)
 {
     const auto nm = rp.getStringAttribute ("name").trim();
@@ -124,9 +131,9 @@ bool readRigProfileXml (const juce::XmlElement& rp, RigDefinition& outDef)
     outDef.defaultRouteMode = juce::jlimit (0, 2, rp.getIntAttribute ("defaultRouteMode", 0));
     outDef.numTaps = juce::jlimit (kMinTaps, kMaxTaps, rp.getIntAttribute ("numTaps", kDefaultTaps));
     outDef.defaultTimeMs = juce::jlimit (1.0f, static_cast<float> (kMaxDelaySec * 1000.0),
-                                         static_cast<float> (rp.getDoubleAttribute ("defaultTimeMs", 380.0)));
-    outDef.defaultFeedback = juce::jlimit (0.0f, 1.0f, static_cast<float> (rp.getDoubleAttribute ("defaultFeedback", 0.45)));
-    outDef.defaultMix = juce::jlimit (0.0f, 1.0f, static_cast<float> (rp.getDoubleAttribute ("defaultMix", 0.44)));
+                                         readFiniteFloatAttr (rp, "defaultTimeMs", 380.0f));
+    outDef.defaultFeedback = juce::jlimit (0.0f, 1.0f, readFiniteFloatAttr (rp, "defaultFeedback", 0.45f));
+    outDef.defaultMix = juce::jlimit (0.0f, 1.0f, readFiniteFloatAttr (rp, "defaultMix", 0.44f));
     for (int m = 0; m < MegaDelayProcessor::kNumRigMacros; ++m)
     {
         outDef.macros[static_cast<size_t> (m)].name = "Macro " + juce::String (m + 1);
@@ -141,7 +148,7 @@ bool readRigProfileXml (const juce::XmlElement& rp, RigDefinition& outDef)
         auto& mac = outDef.macros[static_cast<size_t> (idx)];
         mac.name = mElem->getStringAttribute ("name", mac.name).trim().substring (0, 18);
         mac.unit = mElem->getStringAttribute ("unit", "%").trim().substring (0, 8);
-        mac.defaultNorm = juce::jlimit (0.0f, 1.0f, static_cast<float> (mElem->getDoubleAttribute ("default", 0.5)));
+        mac.defaultNorm = juce::jlimit (0.0f, 1.0f, readFiniteFloatAttr (*mElem, "default", 0.5f));
         mac.targets.clear();
         for (auto* tElem : mElem->getChildWithTagNameIterator ("Target"))
         {
@@ -149,11 +156,44 @@ bool readRigProfileXml (const juce::XmlElement& rp, RigDefinition& outDef)
             t.paramId = tElem->getStringAttribute ("param").trim();
             if (t.paramId.isEmpty())
                 continue;
-            t.minVal = static_cast<float> (tElem->getDoubleAttribute ("min", 0.0));
-            t.maxVal = static_cast<float> (tElem->getDoubleAttribute ("max", 1.0));
-            t.curveExp = juce::jlimit (0.1f, 8.0f, static_cast<float> (tElem->getDoubleAttribute ("curve", 1.0)));
+            t.minVal = readFiniteFloatAttr (*tElem, "min", 0.0f);
+            t.maxVal = readFiniteFloatAttr (*tElem, "max", 1.0f);
+            t.curveExp = juce::jlimit (0.1f, 8.0f, readFiniteFloatAttr (*tElem, "curve", 1.0f));
             t.alternateSign = tElem->getIntAttribute ("altSign", 0) != 0;
             mac.targets.push_back (std::move (t));
+        }
+    }
+    return true;
+}
+
+bool rigDefinitionsEqual (const RigDefinition& a, const RigDefinition& b)
+{
+    if (a.name != b.name || a.subtitle != b.subtitle || a.category != b.category
+        || a.defaultRouteMode != b.defaultRouteMode || a.numTaps != b.numTaps)
+    {
+        return false;
+    }
+    for (size_t m = 0; m < a.macros.size(); ++m)
+    {
+        const auto& ma = a.macros[m];
+        const auto& mb = b.macros[m];
+        if (ma.name != mb.name || ma.unit != mb.unit
+            || std::abs (ma.defaultNorm - mb.defaultNorm) > 1.0e-4f
+            || ma.targets.size() != mb.targets.size())
+        {
+            return false;
+        }
+        for (size_t t = 0; t < ma.targets.size(); ++t)
+        {
+            const auto& ta = ma.targets[t];
+            const auto& tb = mb.targets[t];
+            if (ta.paramId != tb.paramId || ta.alternateSign != tb.alternateSign
+                || std::abs (ta.minVal - tb.minVal) > 1.0e-4f
+                || std::abs (ta.maxVal - tb.maxVal) > 1.0e-4f
+                || std::abs (ta.curveExp - tb.curveExp) > 1.0e-4f)
+            {
+                return false;
+            }
         }
     }
     return true;
@@ -189,39 +229,8 @@ void MegaDelayProcessor::changeProgramName (int, const juce::String&)
 {
 }
 
-void MegaDelayProcessor::setCurrentProgram (int index)
+void MegaDelayProcessor::applyFactoryPresetParamsOnly (int idx)
 {
-    recordUndoCheckpointNow();
-    const int idx = juce::jlimit (0, kNumFactoryPresets - 1, index);
-    currentProgramIndex.store (idx, std::memory_order_release);
-    clearActiveRig();
-
-    const bool lockCore = isPresetLockCoreEnabled();
-    const float savedTimeMs = rawGlobal.timeMs != nullptr ? rawGlobal.timeMs->load (std::memory_order_relaxed) : 500.0f;
-    const bool savedSync    = rawGlobal.tempoSync != nullptr && rawGlobal.tempoSync->load (std::memory_order_relaxed) > 0.5f;
-    const float savedMix    = rawGlobal.mix != nullptr ? rawGlobal.mix->load (std::memory_order_relaxed) : 0.5f;
-    const bool savedKillDry = rawGlobal.killDry != nullptr && rawGlobal.killDry->load (std::memory_order_relaxed) > 0.5f;
-    const int savedTaps     = getActiveTapCount();
-
-    {
-        const juce::ScopedLock sl (userPresetLock);
-        activeUserPresetFile = juce::File();
-        activeUserPresetName.clear();
-    }
-
-    for (auto& idxAtom : tapMacroParamIndices)
-        idxAtom.store (-1, std::memory_order_release);
-
-    {
-        const juce::ScopedLock sl (morphLock);
-        morphSnapshots[0] = {};
-        morphSnapshots[1] = {};
-        for (auto& ms : metaSnapshots)
-            ms = {};
-        lastAppliedAbMorph = 0.0f;
-        lastAppliedMetaScan = 0.0f;
-    }
-
     // Reset all APVTS parameters cleanly to factory defaults while preserving hosted VST3/AU instances
     for (auto* param : getParameters())
     {
@@ -409,6 +418,49 @@ void MegaDelayProcessor::setCurrentProgram (int index)
             setPresetFloat (apvts, "tap3pan",  0.60f);
             break;
     }
+}
+
+void MegaDelayProcessor::setCurrentProgram (int index)
+{
+    recordUndoCheckpointNow();
+    const juce::ScopedValueSetter<bool> undoGuard (suppressUndoCapture, true);
+    const int idx = juce::jlimit (0, kNumFactoryPresets - 1, index);
+    currentProgramIndex.store (idx, std::memory_order_release);
+    clearActiveRig();
+
+    const bool lockCore = isPresetLockCoreEnabled();
+    const float savedTimeMs = rawGlobal.timeMs != nullptr ? rawGlobal.timeMs->load (std::memory_order_relaxed) : 500.0f;
+    const bool savedSync    = rawGlobal.tempoSync != nullptr && rawGlobal.tempoSync->load (std::memory_order_relaxed) > 0.5f;
+    const float savedMix    = rawGlobal.mix != nullptr ? rawGlobal.mix->load (std::memory_order_relaxed) : 0.5f;
+    const bool savedKillDry = rawGlobal.killDry != nullptr && rawGlobal.killDry->load (std::memory_order_relaxed) > 0.5f;
+    const int savedTaps     = getActiveTapCount();
+
+    {
+        const juce::ScopedLock sl (userPresetLock);
+        activeUserPresetFile = juce::File();
+        activeUserPresetName.clear();
+    }
+
+    for (auto& idxAtom : tapMacroParamIndices)
+        idxAtom.store (-1, std::memory_order_release);
+
+    {
+        const juce::ScopedLock sl (morphLock);
+        morphSnapshots[0] = {};
+        morphSnapshots[1] = {};
+        for (auto& ms : metaSnapshots)
+            ms = {};
+        for (auto& ss : seqSnapshots)
+            ss = {};
+        for (auto& cid : robotCustomParamId)
+            cid.clear();
+        for (auto& flag : robotHasCustomTarget)
+            flag.store (false, std::memory_order_release);
+        lastAppliedAbMorph = 0.0f;
+        lastAppliedMetaScan = 0.0f;
+    }
+
+    applyFactoryPresetParamsOnly (idx);
 
     if (lockCore)
     {
@@ -420,7 +472,13 @@ void MegaDelayProcessor::setCurrentProgram (int index)
         setPresetInt   (apvts, "numTaps", savedTaps);
     }
 
+    if (rawGlobal.vstMacro != nullptr)
+        lastAppliedVstMacro = rawGlobal.vstMacro->load (std::memory_order_relaxed);
+
+    bumpStateRevision();
+    bumpRigVersion();
     updateHostDisplay (ChangeDetails().withProgramChanged (true));
+    suppressUndoCapture = false;
     recordUndoCheckpointNow();
 }
 
@@ -478,19 +536,27 @@ bool MegaDelayProcessor::isCustomRigProfileActive() const
 void MegaDelayProcessor::clearActiveRig()
 {
     activeRigIndex.store (-1, std::memory_order_release);
-    const juce::ScopedLock sl (rigLock);
-    hasCustomRigProfile = false;
-    activeRigProfile = {};
+    {
+        const juce::ScopedLock sl (rigLock);
+        hasCustomRigProfile = false;
+        activeRigProfile = {};
+    }
+    bumpRigVersion();
+    bumpStateRevision();
 }
 
 void MegaDelayProcessor::setCustomRigProfile (const RigDefinition& profile)
 {
-    const juce::ScopedLock sl (rigLock);
-    activeRigProfile = profile;
-    hasCustomRigProfile = true;
-    for (int m = 0; m < kNumRigMacros; ++m)
-        if (auto* p = rawGlobal.rigMacros[static_cast<size_t> (m)])
-            lastAppliedRigMacros[static_cast<size_t> (m)] = p->load (std::memory_order_relaxed);
+    {
+        const juce::ScopedLock sl (rigLock);
+        activeRigProfile = profile;
+        hasCustomRigProfile = true;
+        for (int m = 0; m < kNumRigMacros; ++m)
+            if (auto* p = rawGlobal.rigMacros[static_cast<size_t> (m)])
+                lastAppliedRigMacros[static_cast<size_t> (m)] = p->load (std::memory_order_relaxed);
+    }
+    bumpRigVersion();
+    bumpStateRevision();
 }
 
 bool MegaDelayProcessor::isPresetLockCoreEnabled() const noexcept
@@ -539,7 +605,7 @@ void MegaDelayProcessor::setRigQuickRoutingMode (int mode)
     else
     {
         if (active >= 4)
-            applyRoutingPattern (1); // 2xN dual-series pairs
+            applyRoutingPattern (2); // 2xN dual-series pairs
         else
             setAllTapsSerialBlend (1.0f);
         const int curStereo = rawGlobal.stereoMode != nullptr ? juce::roundToInt (rawGlobal.stereoMode->load (std::memory_order_relaxed)) : 0;
@@ -644,6 +710,12 @@ void MegaDelayProcessor::loadPedalRig (int rigIndex)
         morphSnapshots[1] = {};
         for (auto& ms : metaSnapshots)
             ms = {};
+        for (auto& ss : seqSnapshots)
+            ss = {};
+        for (auto& cid : robotCustomParamId)
+            cid.clear();
+        for (auto& flag : robotHasCustomTarget)
+            flag.store (false, std::memory_order_release);
         lastAppliedAbMorph = 0.0f;
         lastAppliedMetaScan = 0.0f;
     }
@@ -689,7 +761,11 @@ void MegaDelayProcessor::loadPedalRig (int rigIndex)
 
     applyRigMacros();
     suppressRigMacroPoll = false;
+    if (rawGlobal.vstMacro != nullptr)
+        lastAppliedVstMacro = rawGlobal.vstMacro->load (std::memory_order_relaxed);
 
+    bumpRigVersion();
+    bumpStateRevision();
     updateHostDisplay (ChangeDetails().withProgramChanged (true));
     suppressUndoCapture = false;
     recordUndoCheckpointNow();
@@ -722,9 +798,9 @@ std::unique_ptr<juce::XmlElement> MegaDelayProcessor::createStateXml (const juce
     {
         const juce::ScopedLock sl (rigLock);
         if (hasCustomRigProfile)
-            writeRigProfileXml (*root, activeRigProfile);
+            writeRigProfileXml (*root, activeRigProfile, true);
         else if (savedRigIdx >= 0 && savedRigIdx < getNumPedalRigs())
-            writeRigProfileXml (*root, PedalRigs::getBuiltInRig (savedRigIdx));
+            writeRigProfileXml (*root, PedalRigs::getBuiltInRig (savedRigIdx), false);
     }
 
     {
@@ -914,7 +990,6 @@ void MegaDelayProcessor::getStateInformation (juce::MemoryBlock& destData)
 void MegaDelayProcessor::applyTapRestores (std::array<PendingTapRestore, kNumTaps> restores)
 {
     const double sr = getPreparedSampleRate();
-    const int bs = getPreparedBlockSize();
 
     for (int i = 0; i < kNumTaps; ++i)
     {
@@ -924,7 +999,7 @@ void MegaDelayProcessor::applyTapRestores (std::array<PendingTapRestore, kNumTap
         if (item.hasPlugin)
         {
             const juce::MemoryBlock* statePtr = item.stateChunk.getSize() > 0 ? &item.stateChunk : nullptr;
-            slot.loadPlugin (item.desc, formatManager, sr, bs, &deletionPool, statePtr, nullptr);
+            slot.loadPlugin (item.desc, getFormatManager(), sr, kMaxInternalChunk, &deletionPool, statePtr, nullptr);
         }
         else
         {
@@ -937,17 +1012,79 @@ bool MegaDelayProcessor::loadStateFromXml (const juce::XmlElement& root)
 {
     if (root.hasTagName (apvts.state.getType()))
     {
+        const juce::ScopedValueSetter<bool> rigGuard (suppressRigMacroPoll, true);
+        const juce::ScopedValueSetter<bool> morphGuard (suppressMorphPoll, true);
+        const juce::ScopedValueSetter<bool> metaGuard (suppressMetaPoll, true);
+
+        // Reset missing parameters cleanly to defaults before applying legacy <Params> XML.
+        for (auto* param : getParameters())
+            if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (param))
+                ranged->setValueNotifyingHost (ranged->getDefaultValue());
         apvts.replaceState (juce::ValueTree::fromXml (root));
+
+        activeRigIndex.store (-1, std::memory_order_release);
+        {
+            const juce::ScopedLock sl (rigLock);
+            hasCustomRigProfile = false;
+            activeRigProfile = {};
+        }
+        {
+            const juce::ScopedLock sl (tapNamesLock);
+            for (auto& n : customTapNames)
+                n.clear();
+        }
+        for (auto& idxAtom : tapMacroParamIndices)
+            idxAtom.store (-1, std::memory_order_release);
+        {
+            const juce::ScopedLock sl (morphLock);
+            morphSnapshots[0] = {};
+            morphSnapshots[1] = {};
+            for (auto& ms : metaSnapshots) ms = {};
+            for (auto& ss : seqSnapshots) ss = {};
+            for (auto& cid : robotCustomParamId) cid.clear();
+            for (auto& flag : robotHasCustomTarget) flag.store (false, std::memory_order_release);
+        }
+        {
+            const juce::ScopedLock sl (midiMapLock);
+            midiMappings.clear();
+        }
+        syncMomentaryMidiCcAtomics();
+        {
+            const juce::ScopedLock sl (tapoLock);
+            for (auto& bk : tapoBanks) bk = {};
+        }
+
+        lastAppliedVstMacro = rawGlobal.vstMacro != nullptr ? rawGlobal.vstMacro->load (std::memory_order_relaxed) : 0.0f;
+        lastAppliedAbMorph  = rawGlobal.abMorph != nullptr ? rawGlobal.abMorph->load (std::memory_order_relaxed) : 0.0f;
+        lastAppliedMetaScan = rawGlobal.metaScan != nullptr ? rawGlobal.metaScan->load (std::memory_order_relaxed) : 0.0f;
+        for (int m = 0; m < kNumRigMacros; ++m)
+            lastAppliedRigMacros[static_cast<size_t> (m)] = rawGlobal.rigMacros[static_cast<size_t> (m)] != nullptr
+                                                                ? rawGlobal.rigMacros[static_cast<size_t> (m)]->load (std::memory_order_relaxed)
+                                                                : 0.5f;
+        bumpStateRevision();
+        bumpRigVersion();
+        if (auto* mm = juce::MessageManager::getInstanceWithoutCreating())
+            if (mm->isThisTheMessageThread())
+                syncReportedLatencyOnMessageThread();
         return true;
     }
 
     if (! root.hasTagName ("MegaDelayState"))
         return false;
 
+    const juce::ScopedValueSetter<bool> rigGuard (suppressRigMacroPoll, true);
+    const juce::ScopedValueSetter<bool> morphGuard (suppressMorphPoll, true);
+    const juce::ScopedValueSetter<bool> metaGuard (suppressMetaPoll, true);
+
     const int stateVersion = root.getIntAttribute ("version", 1);
 
     if (const auto* paramsOrig = root.getChildByName (apvts.state.getType()))
     {
+        // Reset all parameters to defaults first so parameters omitted from older XML states never leak stale values.
+        for (auto* param : getParameters())
+            if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (param))
+                ranged->setValueNotifyingHost (ranged->getDefaultValue());
+
         juce::XmlElement paramsCopy (*paramsOrig);
         if (stateVersion <= 1)
         {
@@ -976,7 +1113,6 @@ bool MegaDelayProcessor::loadStateFromXml (const juce::XmlElement& root)
         apvts.replaceState (juce::ValueTree::fromXml (paramsCopy));
     }
 
-    suppressRigMacroPoll = true;
     int restoredRigIdx = -1;
     if (const auto* metaElem = root.getChildByName ("EngineMeta"))
     {
@@ -999,8 +1135,12 @@ bool MegaDelayProcessor::loadStateFromXml (const juce::XmlElement& root)
             if (readRigProfileXml (*rpElem, parsed))
             {
                 activeRigProfile = std::move (parsed);
-                hasCustomRigProfile = (restoredRigIdx < 0)
-                                   || (activeRigProfile.name != PedalRigs::getBuiltInRig (restoredRigIdx).name);
+                const int explicitCustom = rpElem->getIntAttribute ("isCustom", -1);
+                if (explicitCustom >= 0)
+                    hasCustomRigProfile = (explicitCustom != 0);
+                else
+                    hasCustomRigProfile = (restoredRigIdx < 0)
+                                       || (activeRigProfile.name != PedalRigs::getBuiltInRig (restoredRigIdx).name);
             }
         }
         else if (restoredRigIdx >= 0 && restoredRigIdx < getNumPedalRigs())
@@ -1014,7 +1154,7 @@ bool MegaDelayProcessor::loadStateFromXml (const juce::XmlElement& root)
                                                             ? rawGlobal.rigMacros[static_cast<size_t> (m)]->load (std::memory_order_relaxed)
                                                             : 0.5f;
     }
-    suppressRigMacroPoll = false;
+    lastAppliedVstMacro = rawGlobal.vstMacro != nullptr ? rawGlobal.vstMacro->load (std::memory_order_relaxed) : 0.0f;
 
     {
         const juce::ScopedLock sl (userPresetLock);
@@ -1059,7 +1199,7 @@ bool MegaDelayProcessor::loadStateFromXml (const juce::XmlElement& root)
                     {
                         const auto id = pElem->getStringAttribute ("id");
                         if (id.isNotEmpty() && apvts.getParameter (id) != nullptr)
-                            snap.values.emplace_back (id, static_cast<float> (pElem->getDoubleAttribute ("val", 0.0)));
+                            snap.values.emplace_back (id, readFiniteFloatAttr (*pElem, "val", 0.0f));
                     }
                     snap.valid = ! snap.values.empty();
                     morphSnapshots[static_cast<size_t> (s)] = std::move (snap);
@@ -1081,7 +1221,7 @@ bool MegaDelayProcessor::loadStateFromXml (const juce::XmlElement& root)
                     {
                         const auto id = pElem->getStringAttribute ("id");
                         if (id.isNotEmpty() && apvts.getParameter (id) != nullptr)
-                            snap.values.emplace_back (id, static_cast<float> (pElem->getDoubleAttribute ("val", 0.0)));
+                            snap.values.emplace_back (id, readFiniteFloatAttr (*pElem, "val", 0.0f));
                     }
                     snap.valid = ! snap.values.empty();
                     metaSnapshots[static_cast<size_t> (s)] = std::move (snap);
@@ -1102,7 +1242,7 @@ bool MegaDelayProcessor::loadStateFromXml (const juce::XmlElement& root)
                     {
                         const auto id = pElem->getStringAttribute ("id");
                         if (id.isNotEmpty() && apvts.getParameter (id) != nullptr)
-                            snap.values.emplace_back (id, static_cast<float> (pElem->getDoubleAttribute ("val", 0.0)));
+                            snap.values.emplace_back (id, readFiniteFloatAttr (*pElem, "val", 0.0f));
                     }
                     snap.valid = ! snap.values.empty();
                     seqSnapshots[static_cast<size_t> (s)] = std::move (snap);
@@ -1112,6 +1252,8 @@ bool MegaDelayProcessor::loadStateFromXml (const juce::XmlElement& root)
 
         for (auto& cid : robotCustomParamId)
             cid.clear();
+        for (auto& flag : robotHasCustomTarget)
+            flag.store (false, std::memory_order_release);
         if (const auto* robElem = root.getChildByName ("RobotSlots"))
         {
             for (auto* slotElem : robElem->getChildWithTagNameIterator ("Robot"))
@@ -1119,7 +1261,10 @@ bool MegaDelayProcessor::loadStateFromXml (const juce::XmlElement& root)
                 const int idx = slotElem->getIntAttribute ("index", -1);
                 const auto pid = slotElem->getStringAttribute ("paramId").trim();
                 if (idx >= 0 && idx < kNumRobots && pid.isNotEmpty())
+                {
                     robotCustomParamId[static_cast<size_t> (idx)] = pid;
+                    robotHasCustomTarget[static_cast<size_t> (idx)].store (true, std::memory_order_release);
+                }
             }
         }
     }
@@ -1135,8 +1280,8 @@ bool MegaDelayProcessor::loadStateFromXml (const juce::XmlElement& root)
                 m.ccNumber = juce::jlimit (0, 127, me->getIntAttribute ("cc", 1));
                 m.channel  = juce::jlimit (0, 16, me->getIntAttribute ("ch", 0));
                 m.targetId = me->getStringAttribute ("target").trim();
-                m.minVal   = juce::jlimit (0.0f, 1.0f, static_cast<float> (me->getDoubleAttribute ("min", 0.0)));
-                m.maxVal   = juce::jlimit (0.0f, 1.0f, static_cast<float> (me->getDoubleAttribute ("max", 1.0)));
+                m.minVal   = juce::jlimit (0.0f, 1.0f, readFiniteFloatAttr (*me, "min", 0.0f));
+                m.maxVal   = juce::jlimit (0.0f, 1.0f, readFiniteFloatAttr (*me, "max", 1.0f));
                 m.invert   = me->getIntAttribute ("invert", 0) != 0;
                 if (m.targetId.isNotEmpty() && midiMappings.size() < 64)
                     midiMappings.push_back (std::move (m));
@@ -1163,9 +1308,9 @@ bool MegaDelayProcessor::loadStateFromXml (const juce::XmlElement& root)
                         const int idx = tElem->getIntAttribute ("i", -1);
                         if (idx >= 0 && idx < kMaxTaps)
                         {
-                            bk.delayMs[static_cast<size_t> (idx)] = static_cast<float> (tElem->getDoubleAttribute ("ms", 250.0));
-                            bk.gains[static_cast<size_t> (idx)] = static_cast<float> (tElem->getDoubleAttribute ("g", 0.75));
-                            bk.hiCutHz[static_cast<size_t> (idx)] = static_cast<float> (tElem->getDoubleAttribute ("hc", 20000.0));
+                            bk.delayMs[static_cast<size_t> (idx)] = juce::jlimit (0.5f, static_cast<float> (kMaxDelaySec * 1000.0), readFiniteFloatAttr (*tElem, "ms", 250.0f));
+                            bk.gains[static_cast<size_t> (idx)] = juce::jlimit (0.0f, 2.0f, readFiniteFloatAttr (*tElem, "g", 0.75f));
+                            bk.hiCutHz[static_cast<size_t> (idx)] = juce::jlimit (200.0f, 20000.0f, readFiniteFloatAttr (*tElem, "hc", 20000.0f));
                         }
                     }
                     tapoBanks[static_cast<size_t> (b)] = bk;
@@ -1217,16 +1362,24 @@ bool MegaDelayProcessor::loadStateFromXml (const juce::XmlElement& root)
     if (juce::MessageManager::getInstance()->isThisTheMessageThread())
     {
         applyTapRestores (std::move (restores));
+        syncReportedLatencyOnMessageThread();
     }
     else
     {
+        latencySyncNeeded.store (true, std::memory_order_release);
         juce::WeakReference<MegaDelayProcessor> safeThis (this);
         juce::MessageManager::callAsync ([safeThis, r = std::move (restores)]() mutable
         {
             if (safeThis != nullptr)
+            {
                 safeThis->applyTapRestores (std::move (r));
+                safeThis->syncReportedLatencyOnMessageThread();
+            }
         });
     }
+
+    bumpStateRevision();
+    bumpRigVersion();
     return true;
 }
 
@@ -1240,10 +1393,9 @@ void MegaDelayProcessor::setStateInformation (const void* data, int sizeInBytes)
     {
         if (loadStateFromXml (*root))
         {
-            // Host recall replaces whatever user preset was active
+            // Host session recall detaches any disk file handle while preserving the saved presetName display label.
             const juce::ScopedLock sl (userPresetLock);
             activeUserPresetFile = juce::File();
-            activeUserPresetName.clear();
         }
     }
 }
@@ -1255,7 +1407,7 @@ juce::File MegaDelayProcessor::getUserPresetsDirectory() const
         const juce::ScopedLock sl (userPresetLock);
         dir = userPresetsDirOverride.getFullPathName().isNotEmpty()
                   ? userPresetsDirOverride
-                  : appDataDir.getChildFile ("Presets");
+                  : getAppDataDir().getChildFile ("Presets");
     }
     if (! dir.exists())
         dir.createDirectory();
@@ -1427,7 +1579,8 @@ MegaDelayProcessor::QuickStateSnapshot MegaDelayProcessor::captureQuickStateSnap
 {
     QuickStateSnapshot snap;
     snap.valid = true;
-    snap.params = const_cast<juce::AudioProcessorValueTreeState&> (apvts).copyState().createCopy();
+    // apvts.copyState() already returns an independent deep copy (U1: remove redundant .createCopy()).
+    snap.params = const_cast<juce::AudioProcessorValueTreeState&> (apvts).copyState();
     snap.programIndex = currentProgramIndex.load (std::memory_order_acquire);
     snap.rigIndex = activeRigIndex.load (std::memory_order_acquire);
     {
@@ -1439,6 +1592,12 @@ MegaDelayProcessor::QuickStateSnapshot MegaDelayProcessor::captureQuickStateSnap
     {
         const juce::ScopedLock sl (tapNamesLock);
         snap.tapNames = customTapNames;
+    }
+    for (size_t i = 0; i < kNumTaps; ++i)
+        snap.tapMacroParamIndices[i] = tapMacroParamIndices[i].load (std::memory_order_acquire);
+    {
+        const juce::ScopedLock sl (morphLock);
+        snap.robotCustomParamId = robotCustomParamId;
     }
     {
         const juce::ScopedLock sl (userPresetLock);
@@ -1454,7 +1613,9 @@ bool MegaDelayProcessor::quickSnapshotsEqual (const QuickStateSnapshot& a, const
         return a.valid == b.valid;
     if (a.programIndex != b.programIndex || a.rigIndex != b.rigIndex || a.hasCustomRig != b.hasCustomRig)
         return false;
-    if (a.tapNames != b.tapNames)
+    if (a.hasCustomRig && ! rigDefinitionsEqual (a.rigProfile, b.rigProfile))
+        return false;
+    if (a.tapNames != b.tapNames || a.tapMacroParamIndices != b.tapMacroParamIndices || a.robotCustomParamId != b.robotCustomParamId)
         return false;
     return a.params.isEquivalentTo (b.params);
 }
@@ -1488,6 +1649,14 @@ void MegaDelayProcessor::restoreQuickStateSnapshot (const QuickStateSnapshot& sn
         const juce::ScopedLock sl (tapNamesLock);
         customTapNames = snap.tapNames;
     }
+    for (size_t i = 0; i < kNumTaps; ++i)
+        tapMacroParamIndices[i].store (snap.tapMacroParamIndices[i], std::memory_order_release);
+    {
+        const juce::ScopedLock sl (morphLock);
+        robotCustomParamId = snap.robotCustomParamId;
+        for (size_t r = 0; r < kNumRobots; ++r)
+            robotHasCustomTarget[r].store (robotCustomParamId[r].isNotEmpty(), std::memory_order_release);
+    }
     {
         const juce::ScopedLock sl (userPresetLock);
         activeUserPresetName = snap.userPresetName;
@@ -1496,7 +1665,24 @@ void MegaDelayProcessor::restoreQuickStateSnapshot (const QuickStateSnapshot& sn
     for (int m = 0; m < kNumRigMacros; ++m)
         if (auto* raw = rawGlobal.rigMacros[static_cast<size_t> (m)])
             lastAppliedRigMacros[static_cast<size_t> (m)] = raw->load (std::memory_order_relaxed);
+    if (rawGlobal.vstMacro != nullptr)
+        lastAppliedVstMacro = rawGlobal.vstMacro->load (std::memory_order_relaxed);
+    if (rawGlobal.abMorph != nullptr)
+        lastAppliedAbMorph = rawGlobal.abMorph->load (std::memory_order_relaxed);
+    if (rawGlobal.metaScan != nullptr)
+        lastAppliedMetaScan = rawGlobal.metaScan->load (std::memory_order_relaxed);
 
+    bumpRigVersion();
+    bumpStateRevision();
+    {
+        const juce::ScopedLock sl (historyLock);
+        const uint64_t rev = stateRevision.load (std::memory_order_acquire);
+        lastUndoObservedRevision = rev;
+        lastUndoCommittedRevision = rev;
+    }
+    if (auto* mm = juce::MessageManager::getInstanceWithoutCreating())
+        if (mm->isThisTheMessageThread())
+            syncReportedLatencyOnMessageThread();
     updateHostDisplay (ChangeDetails().withParameterInfoChanged (false).withProgramChanged (true));
 }
 
@@ -1545,10 +1731,13 @@ void MegaDelayProcessor::recordUndoCheckpointNow()
     if (suppressUndoCapture)
         return;
 
+    const uint64_t rev = stateRevision.load (std::memory_order_acquire);
     auto snap = captureQuickStateSnapshot();
     const juce::ScopedLock sl (historyLock);
     pendingUndoCandidate.valid = false;
     undoQuietTicks = 0;
+    lastUndoObservedRevision = rev;
+    lastUndoCommittedRevision = rev;
 
     if (undoCursor >= 0 && undoCursor < static_cast<int> (undoStack.size())
         && quickSnapshotsEqual (undoStack[static_cast<size_t> (undoCursor)], snap))
@@ -1577,22 +1766,50 @@ void MegaDelayProcessor::pollUndoTracker()
         return;
     for (int r = 0; r < kNumRobots; ++r)
     {
-        const int rt = rawGlobal.robotTarget[static_cast<size_t> (r)] != nullptr
-                           ? juce::roundToInt (rawGlobal.robotTarget[static_cast<size_t> (r)]->load (std::memory_order_relaxed))
+        const auto idx = static_cast<size_t> (r);
+        const int rt = rawGlobal.robotTarget[idx] != nullptr
+                           ? juce::roundToInt (rawGlobal.robotTarget[idx]->load (std::memory_order_relaxed))
                            : 0;
-        const float rd = rawGlobal.robotDepth[static_cast<size_t> (r)] != nullptr
-                             ? rawGlobal.robotDepth[static_cast<size_t> (r)]->load (std::memory_order_relaxed)
+        const float rd = rawGlobal.robotDepth[idx] != nullptr
+                             ? rawGlobal.robotDepth[idx]->load (std::memory_order_relaxed)
                              : 0.0f;
-        if (rt > 0 && std::abs (rd) > 0.005f)
+        if ((rt > 0 || robotHasCustomTarget[idx].load (std::memory_order_relaxed)) && std::abs (rd) > 0.005f)
             return;
+    }
+
+    // U1 zero-allocation fast path: skip ValueTree deep-copy completely when stateRevision has not changed.
+    const uint64_t rev = stateRevision.load (std::memory_order_acquire);
+    {
+        const juce::ScopedLock sl (historyLock);
+        if (! undoStack.empty() && rev == lastUndoObservedRevision)
+        {
+            if (! pendingUndoCandidate.valid)
+                return;
+
+            if (++undoQuietTicks >= 10) // ~330 ms quiet after gesture finishes
+            {
+                if (undoCursor + 1 < static_cast<int> (undoStack.size()))
+                    undoStack.resize (static_cast<size_t> (undoCursor + 1));
+                undoStack.push_back (std::move (pendingUndoCandidate));
+                if (undoStack.size() > kMaxUndoSnapshots)
+                    undoStack.erase (undoStack.begin());
+                undoCursor = static_cast<int> (undoStack.size()) - 1;
+                pendingUndoCandidate = {};
+                undoQuietTicks = 0;
+                lastUndoCommittedRevision = rev;
+            }
+            return;
+        }
     }
 
     auto current = captureQuickStateSnapshot();
     const juce::ScopedLock sl (historyLock);
+    lastUndoObservedRevision = rev;
     if (undoStack.empty())
     {
         undoStack.push_back (std::move (current));
         undoCursor = 0;
+        lastUndoCommittedRevision = rev;
         return;
     }
 
@@ -1601,6 +1818,7 @@ void MegaDelayProcessor::pollUndoTracker()
     {
         pendingUndoCandidate.valid = false;
         undoQuietTicks = 0;
+        lastUndoCommittedRevision = rev;
         return;
     }
 
@@ -1619,16 +1837,20 @@ void MegaDelayProcessor::pollUndoTracker()
         undoCursor = static_cast<int> (undoStack.size()) - 1;
         pendingUndoCandidate.valid = false;
         undoQuietTicks = 0;
+        lastUndoCommittedRevision = rev;
     }
 }
 
 bool MegaDelayProcessor::canUndo() const
 {
+    const uint64_t rev = stateRevision.load (std::memory_order_acquire);
     const juce::ScopedLock sl (historyLock);
     if (undoCursor > 0)
         return true;
     if (undoCursor == 0 && ! undoStack.empty())
     {
+        if (rev == lastUndoCommittedRevision)
+            return false;
         auto live = captureQuickStateSnapshot();
         return ! quickSnapshotsEqual (undoStack[0], live);
     }
@@ -1740,8 +1962,10 @@ void MegaDelayProcessor::applyTapStripData (int tapIndex, const TapStripClipboar
     const juce::ScopedValueSetter<bool> undoGuard (suppressUndoCapture, true);
     for (const auto& kv : data.normParams)
     {
+        // Tap 0 can never be serial (no preceding tap).
+        const float normVal = (tapIndex == 0 && kv.first == "serial") ? 0.0f : juce::jlimit (0.0f, 1.0f, kv.second);
         if (auto* p = apvts.getParameter (tapParamId (tapIndex, kv.first.toRawUTF8())))
-            p->setValueNotifyingHost (juce::jlimit (0.0f, 1.0f, kv.second));
+            p->setValueNotifyingHost (normVal);
     }
     setTapCustomName (tapIndex, data.customName);
 
@@ -1752,7 +1976,7 @@ void MegaDelayProcessor::applyTapStripData (int tapIndex, const TapStripClipboar
             juce::String err;
             const juce::MemoryBlock* initState = data.pluginState.getSize() > 0 ? &data.pluginState : nullptr;
             taps[static_cast<size_t> (tapIndex)].getSlot().loadPlugin (
-                data.pluginDesc, formatManager, getPreparedSampleRate(), getPreparedBlockSize(),
+                data.pluginDesc, getFormatManager(), getPreparedSampleRate(), kMaxInternalChunk,
                 &deletionPool, initState, &err);
         }
         else
@@ -1800,10 +2024,14 @@ void MegaDelayProcessor::swapTapStrips (int indexA, int indexB)
         return;
 
     recordUndoCheckpointNow();
+    const juce::ScopedValueSetter<bool> undoGuard (suppressUndoCapture, true);
     auto dataA = captureTapStripData (indexA);
     auto dataB = captureTapStripData (indexB);
-    applyTapStripData (indexA, dataB, true);
-    applyTapStripData (indexB, dataA, true);
+    applyTapStripData (indexA, dataB, false);
+    applyTapStripData (indexB, dataA, false);
+    // Swap live HostedSlot handles directly without tearing down or re-instantiating plugins.
+    taps[static_cast<size_t> (indexA)].getSlot().swapWith (taps[static_cast<size_t> (indexB)].getSlot());
+    suppressUndoCapture = false;
     recordUndoCheckpointNow();
 }
 
@@ -1819,14 +2047,20 @@ void MegaDelayProcessor::moveTapStrip (int fromIndex, int toIndex)
     if (fromIndex < toIndex)
     {
         for (int i = fromIndex; i < toIndex; ++i)
-            applyTapStripData (i, captureTapStripData (i + 1), true);
+        {
+            applyTapStripData (i, captureTapStripData (i + 1), false);
+            taps[static_cast<size_t> (i)].getSlot().swapWith (taps[static_cast<size_t> (i + 1)].getSlot());
+        }
     }
     else
     {
         for (int i = fromIndex; i > toIndex; --i)
-            applyTapStripData (i, captureTapStripData (i - 1), true);
+        {
+            applyTapStripData (i, captureTapStripData (i - 1), false);
+            taps[static_cast<size_t> (i)].getSlot().swapWith (taps[static_cast<size_t> (i - 1)].getSlot());
+        }
     }
-    applyTapStripData (toIndex, moving, true);
+    applyTapStripData (toIndex, moving, false);
     suppressUndoCapture = false;
     recordUndoCheckpointNow();
 }

@@ -22,7 +22,7 @@ class PresetBrowserCallout : public EditorOwnedCallout,
 {
 public:
     PresetBrowserCallout (MegaDelayProcessor& processor,
-                          std::function<void()> onLoadedCb,
+                          std::function<void (BrowserEntry::Kind, bool)> onLoadedCb,
                           std::function<void()> onToggleRigViewCb,
                           std::function<void()> onOpenSaveCb)
         : proc (&processor),
@@ -52,8 +52,10 @@ public:
         saveBtn.setTooltip ("Save current preset");
         saveBtn.onClick = [this]
         {
-            if (onOpenSave != nullptr)
-                onOpenSave();
+            auto cb = onOpenSave;
+            dismissCallout();
+            if (cb != nullptr)
+                juce::MessageManager::callAsync (std::move (cb));
         };
         addAndMakeVisible (saveBtn);
 
@@ -70,7 +72,7 @@ public:
         searchBox.setColour (juce::TextEditor::highlightedTextColourId, juce::Colour (0xffffffff));
         searchBox.setColour (juce::TextEditor::outlineColourId, juce::Colour (kVfdBezel));
         searchBox.setColour (juce::TextEditor::focusedOutlineColourId, juce::Colour (kAccentGreen));
-        searchBox.setTextToShowWhenEmpty ("Search 70 rigs, factory, or user presets...", juce::Colour (kTextMuted));
+        searchBox.setTextToShowWhenEmpty ("Search " + juce::String (processor.getNumPedalRigs()) + " rigs, factory, or user presets...", juce::Colour (kTextMuted));
         searchBox.setTooltip ("Search presets and rigs");
         searchBox.onTextChange = [this] { applyFilter(); };
         searchBox.onNavigationKey = [this] (const juce::KeyPress& key) -> bool
@@ -161,10 +163,29 @@ public:
         });
     }
 
+    ~PresetBrowserCallout() override
+    {
+        detachFromProcessor();
+    }
+
     void detachFromProcessor() override
     {
+        searchBox.onTextChange = nullptr;
+        searchBox.onNavigationKey = nullptr;
+        categoryBox.onChange = nullptr;
+        favOnlyBtn.onClick = nullptr;
+        rigViewBtn.onClick = nullptr;
+        saveBtn.onClick = nullptr;
+        starBtn.onClick = nullptr;
+        deleteBtn.onClick = nullptr;
+        folderBtn.onClick = nullptr;
         lockCoreAtt.reset();
+        listBox.setModel (nullptr);
+        onLoaded = nullptr;
+        onToggleRigView = nullptr;
+        onOpenSave = nullptr;
         proc = nullptr;
+        setLookAndFeel (nullptr);
     }
 
     void paint (juce::Graphics& g) override
@@ -459,17 +480,18 @@ private:
             return;
 
         const auto& e = allEntries[filteredIndices[static_cast<size_t> (row)]];
-        if (e.kind == BrowserEntry::Kind::Rig)
+        const auto kind = e.kind;
+        if (kind == BrowserEntry::Kind::Rig)
             proc->loadPedalRig (e.index);
-        else if (e.kind == BrowserEntry::Kind::Factory)
+        else if (kind == BrowserEntry::Kind::Factory)
             proc->setCurrentProgram (e.index);
-        else if (e.kind == BrowserEntry::Kind::User)
+        else if (kind == BrowserEntry::Kind::User)
             proc->loadUserPresetFromFile (e.userFile);
 
         listBox.repaint();
         updateFooterForRow (row);
         if (onLoaded != nullptr)
-            onLoaded();
+            onLoaded (kind, false);
         if (closeAfter)
             dismissCallout();
     }
@@ -507,7 +529,7 @@ private:
             rebuildAllEntries();
             applyFilter();
             if (onLoaded != nullptr)
-                onLoaded();
+                onLoaded (BrowserEntry::Kind::User, true);
         }
     }
 
@@ -535,8 +557,8 @@ private:
             box->dismiss();
     }
 
-    MegaDelayProcessor* proc = nullptr;
-    std::function<void()> onLoaded;
+    juce::WeakReference<MegaDelayProcessor> proc;
+    std::function<void (BrowserEntry::Kind, bool)> onLoaded;
     std::function<void()> onToggleRigView;
     std::function<void()> onOpenSave;
 
@@ -566,13 +588,24 @@ void MegaDelayEditor::showPresetBrowserCallout()
     juce::Component::SafePointer<MegaDelayEditor> safeEd (this);
     auto content = std::make_unique<PresetBrowserCallout> (
         proc,
-        [safeEd]
+        [safeEd] (BrowserEntry::Kind kind, bool wasDelete)
         {
-            if (safeEd != nullptr)
+            if (safeEd == nullptr)
+                return;
+            if (! wasDelete)
             {
-                safeEd->closeAllHostWindows();
-                safeEd->refreshAfterPresetLoaded();
+                if (kind == BrowserEntry::Kind::User)
+                    safeEd->closeAllHostWindows();
+                else
+                    safeEd->closeOutOfRangeHostWindows (safeEd->proc.getActiveTapCount());
+
+                if (kind == BrowserEntry::Kind::Factory && safeEd->rigViewOpen)
+                {
+                    safeEd->setRigViewVisible (false);
+                    return;
+                }
             }
+            safeEd->refreshAfterPresetLoaded();
         },
         [safeEd]
         {

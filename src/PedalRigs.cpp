@@ -1317,6 +1317,25 @@ std::vector<RigDefinition> buildAllRigs()
         { "Wear", "%", 0.42f, { { "overdubWear", 0.0f, 0.95f, 1.0f, false }, { "tap*hiCut", 1100.0f, 12000.0f, 1.8f, false } } }
     ));
 
+    // 70: Dual Channel Digital (Joyo / Wave-X D-SEED 4-mode copy/analog/mod/reverse delay)
+    rigs.push_back (makeRig (
+        "Dual Channel Digital",
+        "Joyo / Wave-X D-SEED 4-mode copy/analog/mod/reverse delay",
+        "Digital & Studio Rack", 0, 2, 380.0f, 0.44f, 0.42f,
+        {
+            { "fbAllTaps", 0.0f }, { "fbComp", 1.0f },
+            { "preampModel", 0.0f }, { "dacModel", 0.0f },
+            { "clockModWave", 1.0f }, { "clockModRate", 0.85f }, { "clockModDepth", 0.14f },
+            { "tap0subdiv", 8.0f }, { "tap1subdiv", 8.0f },
+            { "tap0pan", -0.22f }, { "tap1pan", 0.22f },
+            { "tap*loCut", 90.0f }, { "tap*hiCut", 12500.0f }
+        },
+        { "Analog", "%", 0.25f, { { "tap*hiCut", 16000.0f, 2400.0f, 1.3f, false }, { "preampDrive", 0.0f, 0.35f, 1.0f, false } } },
+        { "Mod", "%", 0.18f, { { "clockModDepth", 0.0f, 0.52f, 1.1f, false }, { "clockModRate", 0.4f, 1.8f, 1.0f, false } } },
+        { "Reverse", "%", 0.0f, { { "tap*revGrad", 0.0f, 1.0f, 1.0f, false }, { "tap*attack", 0.0f, 0.35f, 1.0f, false } } },
+        { "Spread", "%", 0.22f, { { "tap*panAlt", 0.0f, 0.85f, 1.0f, false }, { "stereoSpreadMs", 0.0f, 18.0f, 1.0f, false } } }
+    ));
+
     return rigs;
 }
 } // namespace

@@ -2,41 +2,111 @@
 #include "ProcessorHelpers.h"
 #include "PluginEditor.h"
 #include <chrono>
+#include <unordered_map>
 
-// Applies A/B Morph and VST Macro automation on the message thread even when no editor is open.
-class MegaDelayProcessor::AutomationPoller : private juce::Timer
+namespace
 {
-public:
-    explicit AutomationPoller (MegaDelayProcessor& ownerProc) : proc (ownerProc) { startTimerHz (30); }
-    ~AutomationPoller() override { stopTimer(); }
+class SharedAutoPluginScanner;
 
-private:
-    void timerCallback() override
+struct SharedPluginEnvironment : private juce::ChangeListener
+{
+    SharedPluginEnvironment()
     {
-        proc.pollVstMacroAutomation();
-        proc.pollMorphAutomation();
-        proc.pollMetaScanAutomation();
-        proc.pollRigMacroAutomation();
-        proc.pollSequencerAndRobots (1.0 / 30.0);
-        proc.pollMidiMappings();
-        proc.commitPendingStrumCapture();
-        proc.pollUndoTracker();
-        if (proc.isMemoryScanEnabled() && ! proc.isMemoryScanAllocated())
-            proc.ensureMemoryScanReady();
+        juce::addDefaultFormatsToManager (formatManager);
+
+        juce::PropertiesFile::Options propOpts;
+        propOpts.applicationName = "MegaDelay";
+        propOpts.filenameSuffix = ".settings";
+        propOpts.folderName = "MegaDelay";
+        propOpts.osxLibrarySubFolder = "Application Support";
+        propOpts.storageFormat = juce::PropertiesFile::storeAsXML;
+
+        appDataDir = propOpts.getDefaultFile().getParentDirectory();
+        appDataDir.createDirectory();
+        knownPluginsXmlFile = appDataDir.getChildFile ("KnownPlugins.xml");
+
+        {
+            juce::InterProcessLock ipLock ("MegaDelaySettingsLock");
+            const bool gotLock = ipLock.enter (250);
+            scannerProps = std::make_unique<juce::PropertiesFile> (propOpts);
+
+            if (scannerProps != nullptr)
+            {
+                const juce::ScopedLock sl (prefsLock);
+                const auto savedDisabled = scannerProps->getValue ("disabledPluginIds");
+                if (savedDisabled.isNotEmpty())
+                {
+                    disabledPluginIds.addTokens (savedDisabled, "|", "");
+                    disabledPluginIds.trim();
+                    disabledPluginIds.removeEmptyStrings();
+                }
+
+                const auto savedFavs = scannerProps->getValue ("favoritePresetKeys");
+                if (savedFavs.isNotEmpty())
+                {
+                    favoritePresetKeys.addTokens (savedFavs, "|", "");
+                    favoritePresetKeys.trim();
+                    favoritePresetKeys.removeEmptyStrings();
+                }
+            }
+
+            if (knownPluginsXmlFile.existsAsFile())
+            {
+                if (auto xml = juce::parseXML (knownPluginsXmlFile))
+                    knownPlugins.recreateFromXml (*xml);
+            }
+
+            if (gotLock)
+                ipLock.exit();
+        }
+
+        knownPlugins.addChangeListener (this);
     }
 
-    MegaDelayProcessor& proc;
+    ~SharedPluginEnvironment() override;
+
+    void saveKnownPluginsCache() const
+    {
+        if (! appDataDir.exists())
+            appDataDir.createDirectory();
+
+        juce::InterProcessLock ipLock ("MegaDelaySettingsLock");
+        const bool gotLock = ipLock.enter (250);
+        if (auto xml = knownPlugins.createXml())
+            xml->writeTo (knownPluginsXmlFile);
+        if (gotLock)
+            ipLock.exit();
+    }
+
+    void changeListenerCallback (juce::ChangeBroadcaster* source) override
+    {
+        if (source == &knownPlugins)
+            saveKnownPluginsCache();
+    }
+
+    bool isAutoScanning() const noexcept;
+    void startDefaultPluginScanIfEmpty();
+
+    juce::AudioPluginFormatManager formatManager;
+    juce::KnownPluginList knownPlugins;
+    std::unique_ptr<juce::PropertiesFile> scannerProps;
+    juce::File appDataDir;
+    juce::File knownPluginsXmlFile;
+    mutable juce::CriticalSection prefsLock;
+    juce::StringArray disabledPluginIds;
+    juce::StringArray favoritePresetKeys;
+    std::unique_ptr<SharedAutoPluginScanner> autoScanner;
 };
 
-class MegaDelayProcessor::AutoPluginScanner : private juce::Timer
+class SharedAutoPluginScanner : private juce::Timer
 {
 public:
-    AutoPluginScanner (MegaDelayProcessor& ownerProc)
-        : proc (ownerProc)
+    explicit SharedAutoPluginScanner (SharedPluginEnvironment& ownerEnv)
+        : env (ownerEnv)
     {
-        for (int i = 0; i < proc.getFormatManager().getNumFormats(); ++i)
+        for (int i = 0; i < env.formatManager.getNumFormats(); ++i)
         {
-            if (auto* fmt = proc.getFormatManager().getFormat (i))
+            if (auto* fmt = env.formatManager.getFormat (i))
             {
                 if (fmt->canScanForPlugins())
                     formatsToScan.push_back (fmt);
@@ -51,7 +121,7 @@ public:
         }
     }
 
-    ~AutoPluginScanner() override
+    ~SharedAutoPluginScanner() override
     {
         stopTimer();
         scanner.reset();
@@ -70,11 +140,11 @@ private:
             if (searchPaths.getNumPaths() > 0)
             {
                 scanner = std::make_unique<juce::PluginDirectoryScanner> (
-                    proc.getKnownPlugins(),
+                    env.knownPlugins,
                     *fmt,
                     searchPaths,
                     true,
-                    proc.getDeadMansPedalFile(),
+                    env.appDataDir.getChildFile ("DeadMansPedal.txt"),
                     false);
                 return;
             }
@@ -86,7 +156,7 @@ private:
         if (scanner == nullptr)
         {
             stopTimer();
-            proc.saveKnownPluginsCache();
+            env.saveKnownPluginsCache();
             return;
         }
 
@@ -104,15 +174,310 @@ private:
             if (scanner == nullptr)
             {
                 stopTimer();
-                proc.saveKnownPluginsCache();
+                env.saveKnownPluginsCache();
             }
         }
     }
 
-    MegaDelayProcessor& proc;
+    SharedPluginEnvironment& env;
     std::vector<juce::AudioPluginFormat*> formatsToScan;
     size_t formatIndex = 0;
     std::unique_ptr<juce::PluginDirectoryScanner> scanner;
+};
+
+SharedPluginEnvironment::~SharedPluginEnvironment()
+{
+    autoScanner.reset();
+    knownPlugins.removeChangeListener (this);
+}
+
+bool SharedPluginEnvironment::isAutoScanning() const noexcept
+{
+    return autoScanner != nullptr && autoScanner->isScanning();
+}
+
+void SharedPluginEnvironment::startDefaultPluginScanIfEmpty()
+{
+    if (knownPlugins.getNumTypes() > 0 || autoScanner != nullptr)
+        return;
+
+    if (auto* mm = juce::MessageManager::getInstanceWithoutCreating())
+    {
+        if (mm->isThisTheMessageThread())
+            autoScanner = std::make_unique<SharedAutoPluginScanner> (*this);
+    }
+}
+
+bool isLatencyAffectingParamId (const juce::String& id) noexcept
+{
+    if (id == "adtEnable" || id == "delayOff" || id == "numTaps" || id == "timeMs"
+        || id == "tempoSync" || id == "leftClockDiv" || id == "rightClockDiv"
+        || id == "stereoRatio" || id == "stereoSpreadMs" || id == "spacingMode"
+        || id == "drag" || id == "tapSpread" || id == "tapSkew" || id == "tapRandom"
+        || id == "grooveSwing" || id == "grooveFeel" || id == "netWarpAmt")
+    {
+        return true;
+    }
+
+    if (id.startsWith ("tap"))
+    {
+        return id.endsWith ("subdiv") || id.endsWith ("freeTime") || id.endsWith ("freeRatio")
+            || id.endsWith ("clkRate") || id.endsWith ("serial") || id.endsWith ("bypass")
+            || id.endsWith ("mute") || id.endsWith ("solo");
+    }
+    return false;
+}
+
+uint32_t packMomentaryCcSpec (const MegaDelayProcessor::MidiCcMapping& m) noexcept
+{
+    const uint32_t cc   = static_cast<uint32_t> (juce::jlimit (0, 127, m.ccNumber));
+    const uint32_t ch   = static_cast<uint32_t> (juce::jlimit (0, 16, m.channel));
+    const uint32_t inv  = m.invert ? 1u : 0u;
+    const uint32_t minQ = static_cast<uint32_t> (juce::jlimit (0, 255, juce::roundToInt (m.minVal * 255.0f)));
+    const uint32_t maxQ = static_cast<uint32_t> (juce::jlimit (0, 255, juce::roundToInt (m.maxVal * 255.0f)));
+    return cc | (ch << 7) | (1u << 14) | (inv << 15) | (minQ << 16) | (maxQ << 24);
+}
+
+bool evalMomentaryCcSpec (uint32_t packed, int rxCc, int rxCh, float rawNorm, bool& outHeld) noexcept
+{
+    if ((packed & (1u << 14)) == 0u)
+        return false;
+    const int mapCc = static_cast<int> (packed & 0x7fu);
+    const int mapCh = static_cast<int> ((packed >> 7) & 0x1fu);
+    if (rxCc != mapCc || (mapCh > 0 && mapCh != rxCh))
+        return false;
+    const bool inv = ((packed >> 15) & 1u) != 0u;
+    const float minV = static_cast<float> ((packed >> 16) & 0xffu) / 255.0f;
+    const float maxV = static_cast<float> ((packed >> 24) & 0xffu) / 255.0f;
+    const float shaped = inv ? (1.0f - rawNorm) : rawNorm;
+    const float outNorm = juce::jlimit (0.0f, 1.0f, minV + shaped * (maxV - minV));
+    outHeld = (outNorm >= 0.5f);
+    return true;
+}
+} // namespace
+
+struct MegaDelayProcessor::SharedEnvHolder
+{
+    juce::SharedResourcePointer<SharedPluginEnvironment> env;
+};
+
+class MegaDelayProcessor::ParamChangeWatcher : public juce::AudioProcessorParameter::Listener,
+                                               public juce::AudioProcessorValueTreeState::Listener
+{
+public:
+    explicit ParamChangeWatcher (MegaDelayProcessor& ownerProc) : proc (ownerProc)
+    {
+        for (auto* p : proc.getParameters())
+        {
+            if (p != nullptr)
+            {
+                p->addListener (this);
+                if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p))
+                {
+                    const auto id = ranged->getParameterID();
+                    if (isLatencyAffectingParamId (id))
+                    {
+                        latencyParamIds.add (id);
+                        proc.apvts.addParameterListener (id, this);
+                    }
+                }
+            }
+        }
+    }
+
+    ~ParamChangeWatcher() override
+    {
+        for (const auto& id : latencyParamIds)
+            proc.apvts.removeParameterListener (id, this);
+        for (auto* p : proc.getParameters())
+            if (p != nullptr)
+                p->removeListener (this);
+    }
+
+    void parameterValueChanged (int, float) override
+    {
+        proc.bumpStateRevision();
+    }
+
+    // Fired by APVTS AFTER raw atomic parameter values have been updated.
+    void parameterChanged (const juce::String&, float) override
+    {
+        proc.bumpStateRevision();
+        proc.latencySyncNeeded.store (true, std::memory_order_release);
+        if (! proc.inProcessBlockFlag.load (std::memory_order_relaxed))
+        {
+            if (auto* mm = juce::MessageManager::getInstanceWithoutCreating())
+                if (mm->isThisTheMessageThread())
+                    proc.syncReportedLatencyOnMessageThread();
+        }
+    }
+
+    void parameterGestureChanged (int, bool) override {}
+
+private:
+    MegaDelayProcessor& proc;
+    juce::StringArray latencyParamIds;
+};
+
+struct MegaDelayProcessor::BlockParamsSnapshot
+{
+    float masterTimeMs = 500.0f;
+    float baseFeedback = 0.0f;
+    float mixAmt = 0.5f;
+    bool killDry = false;
+    bool fbAllTaps = false;
+    int spacingMode = 0;
+    float taperAmt = 0.0f;
+    float dragAmt = 0.0f;
+    int preampModel = 0;
+    float preampDrive = 0.0f;
+    float inputSwell = 0.0f;
+    int dacModel = 0;
+    int clockMult = 0;
+    float duckAmt = 0.0f;
+    bool fbComp = false;
+    bool freezeEnabled = false;
+    bool delayOff = false;
+    int xoverMode = 0;
+    float xoverFreqHz = 350.0f;
+    int stereoMode = 0;
+    float stereoWidth = 1.0f;
+    float grooveSwing = 0.0f;
+    float grooveFeel = 0.0f;
+    float tapSpread = 1.0f;
+    float tapSkew = 0.0f;
+    float tapRandom = 0.0f;
+    int freezeMode = 0;
+    bool loopHalfSpeed = false;
+    bool loopReverse = false;
+    int eraMode = 0;
+    float baseDensity = 0.0f;
+
+    bool tempoSync = false;
+    int accentCurve = 0;
+    float accentDepth = 0.5f;
+    float delaySlewMs = 50.0f;
+    float rubberSlewMs = 140.0f;
+    float mashAmt = 0.0f;
+    int scaleMode = 0;
+    int scaleRoot = 0;
+    float octSubMix = 0.0f;
+    float octUp1Mix = 0.0f;
+    float octUp2Mix = 0.0f;
+    float fbEqFreq = 1000.0f;
+    float fbEqQ = 1.0f;
+    float fbEqGainDb = 0.0f;
+    float tiltEqDb = 0.0f;
+    float sweepRateHz = 0.8f;
+    float baseSweepD = 0.0f;
+    float autopanRateHz = 0.6f;
+    float autopanDepth = 0.0f;
+    float diffSize = 1.0f;
+    float diffModRate = 0.51f;
+    float diffModDepth = 0.25f;
+    float slurmAmt = 0.0f;
+    float recPanAmt = 0.0f;
+    float stereoRatio = 1.0f;
+    float stereoSpread = 0.0f;
+    int wetPhaseMode = 0;
+    int psModMode = 0;
+    float psModRateHz = 0.4f;
+    float psModDepth = 0.0f;
+    bool directLoopTopo = false;
+    float shThreshold = 0.15f;
+    bool looperPostFx = false;
+    float tapeAge = 0.0f;
+    float driveNoise = 0.0f;
+    bool companderOn = false;
+    int envTarget = 0;
+    float envDepth = 0.0f;
+    float fbPolarity = 1.0f;
+    float crossFb = 0.0f;
+    float leftClkRate = 1.0f;
+    float rightClkRate = 1.0f;
+    bool fadeTimeMode = false;
+
+    double effectiveBpm = 120.0;
+    bool useHostSync = false;
+
+    Layer1Clock::ClockModConfig clockModCfg;
+    Layer1Clock::DegradeConfig degradeCfg;
+    Layer4Safety::SpectralFxConfig spectralCfg;
+    float runawayBoost = 0.0f;
+    float netWarpAmt = 0.0f;
+    float echorecSwellAmt = 0.0f;
+    float brokenTapAmt = 0.0f;
+    float masterFuzz = 0.0f;
+
+    CombBbdSpringConfig combCfg;
+    CircuitBentReelConfig bentCfg;
+    MicroLoopSlicerConfig microCfg;
+
+    int tapPitchResMode = 0;
+    float tapPitchResMix = 0.0f;
+    std::array<int, kNumPortals> pSrc {}, pDst {};
+    std::array<float, kNumPortals> pLvl {};
+    bool anyPortalActive = false;
+    float fbGateThreshDb = -72.0f;
+    float fbGateHoldMs = 45.0f;
+    float fbGateRelMs = 120.0f;
+    float fbReturnDelayMs = 0.0f;
+    float fbReturnFeel = 0.0f;
+
+    int playheadPitchMode = 0;
+    int cooperMode = 0;
+    float cooperMix = 0.0f;
+    bool adtEnable = false;
+    float adtOffsetMs = 0.0f;
+    float adtRateHz = 0.45f;
+    float adtDepth = 0.35f;
+    float steedEqAmt = 0.0f;
+    int satinIps = 0;
+    float satinAzimuthMs = 0.0f;
+    float satinCrosstalk = 0.0f;
+    bool satinDolbyA = false;
+    bool memScanEnable = false;
+    float memScanPos = 0.25f;
+    float memScanWander = 0.0f;
+    float memScanMix = 0.0f;
+    bool midiPitchEnable = false;
+    int apvtsMidiNote = 60;
+    int midiPitchRoot = 60;
+    Layer1Clock::LoopMemoryConfig loopMemCfg;
+
+    int activeTaps = kDefaultTaps;
+    bool anySolo = false;
+    bool anyRobotUsesEnv = false;
+};
+
+// Applies A/B Morph, VST Macro, Sequencer/Robots, MIDI Learn, and deferred PDC sync on the message thread.
+class MegaDelayProcessor::AutomationPoller : private juce::Timer
+{
+public:
+    explicit AutomationPoller (MegaDelayProcessor& ownerProc) : proc (ownerProc) { startTimerHz (30); }
+    ~AutomationPoller() override { stopTimer(); }
+
+private:
+    void timerCallback() override
+    {
+        proc.pollVstMacroAutomation();
+        proc.pollMorphAutomation();
+        proc.pollMetaScanAutomation();
+        proc.pollRigMacroAutomation();
+        proc.pollSequencerAndRobots (1.0 / 30.0);
+        proc.pollMidiMappings();
+        proc.commitPendingStrumCapture();
+        proc.pollUndoTracker();
+        if (proc.latencySyncNeeded.exchange (false, std::memory_order_acq_rel)
+            || proc.pendingReportedLatency.load (std::memory_order_acquire) != proc.getLatencySamples())
+        {
+            proc.syncReportedLatencyOnMessageThread();
+        }
+        if (proc.isMemoryScanEnabled() && (! proc.isMemoryScanAllocated() || proc.needsMemoryScanRealloc()))
+            proc.ensureMemoryScanReady();
+    }
+
+    MegaDelayProcessor& proc;
 };
 
 MegaDelayProcessor::MegaDelayProcessor()
@@ -378,91 +743,89 @@ MegaDelayProcessor::MegaDelayProcessor()
         rt.vstMix    = apvts.getRawParameterValue (tapParamId (i, "vstMix"));
     }
 
-    juce::addDefaultFormatsToManager (formatManager);
+    sharedEnv = std::make_unique<SharedEnvHolder>();
 
-    juce::PropertiesFile::Options propOpts;
-    propOpts.applicationName = "MegaDelay";
-    propOpts.filenameSuffix = ".settings";
-    propOpts.folderName = "MegaDelay";
-    propOpts.osxLibrarySubFolder = "Application Support";
-    propOpts.storageFormat = juce::PropertiesFile::storeAsXML;
-    scannerProps = std::make_unique<juce::PropertiesFile> (propOpts);
-
-    if (scannerProps != nullptr)
+    if (auto* props = sharedEnv->env->scannerProps.get())
     {
-        const auto savedDisabled = scannerProps->getValue ("disabledPluginIds");
-        if (savedDisabled.isNotEmpty())
-        {
-            disabledPluginIds.addTokens (savedDisabled, "|", "");
-            disabledPluginIds.trim();
-            disabledPluginIds.removeEmptyStrings();
-        }
-
-        const auto savedFavs = scannerProps->getValue ("favoritePresetKeys");
-        if (savedFavs.isNotEmpty())
-        {
-            favoritePresetKeys.addTokens (savedFavs, "|", "");
-            favoritePresetKeys.trim();
-            favoritePresetKeys.removeEmptyStrings();
-        }
-
-        const double savedZoom = scannerProps->getDoubleValue ("uiZoom", 1.0);
+        const juce::ScopedLock sl (sharedEnv->env->prefsLock);
+        const double savedZoom = props->getDoubleValue ("uiZoom", 1.0);
         if (std::isfinite (savedZoom) && savedZoom >= 0.74 && savedZoom <= 1.51)
             uiZoomFactor.store (juce::jlimit (0.75f, 1.5f, static_cast<float> (savedZoom)), std::memory_order_release);
 
-        uiLightTheme.store (scannerProps->getBoolValue ("uiLightTheme", false), std::memory_order_release);
+        uiLightTheme.store (props->getBoolValue ("uiLightTheme", false), std::memory_order_release);
     }
 
-    appDataDir = propOpts.getDefaultFile().getParentDirectory();
-    appDataDir.createDirectory();
-    knownPluginsXmlFile = appDataDir.getChildFile ("KnownPlugins.xml");
-
-    if (knownPluginsXmlFile.existsAsFile())
+    for (auto& tap : taps)
     {
-        if (auto xml = juce::parseXML (knownPluginsXmlFile))
-            knownPlugins.recreateFromXml (*xml);
+        tap.getSlot().onLatencyChanged = [this]
+        {
+            latencySyncNeeded.store (true, std::memory_order_release);
+            if (! inProcessBlockFlag.load (std::memory_order_relaxed))
+            {
+                if (auto* mm = juce::MessageManager::getInstanceWithoutCreating())
+                    if (mm->isThisTheMessageThread())
+                        syncReportedLatencyOnMessageThread();
+            }
+        };
     }
 
-    knownPlugins.addChangeListener (this);
+    for (auto& flag : robotHasCustomTarget)
+        flag.store (false, std::memory_order_relaxed);
 
-    prepareToPlay (44100.0, 512);
+    paramChangeWatcher = std::make_unique<ParamChangeWatcher> (*this);
     recordUndoCheckpointNow();
-    startDefaultPluginScanIfEmpty();
     automationPoller = std::make_unique<AutomationPoller> (*this);
 }
 
 MegaDelayProcessor::~MegaDelayProcessor()
 {
     automationPoller.reset();
-    autoScanner.reset();
-    knownPlugins.removeChangeListener (this);
-    saveKnownPluginsCache();
+    paramChangeWatcher.reset();
 
     for (auto& tap : taps)
+    {
+        tap.getSlot().onPluginReplaced = nullptr;
+        tap.getSlot().onLatencyChanged = nullptr;
         tap.getSlot().unload (nullptr);
+    }
 
     deletionPool.flushAll();
 }
 
-void MegaDelayProcessor::changeListenerCallback (juce::ChangeBroadcaster* source)
+juce::AudioPluginFormatManager& MegaDelayProcessor::getFormatManager() noexcept
 {
-    if (source == &knownPlugins)
-        saveKnownPluginsCache();
+    return sharedEnv->env->formatManager;
+}
+
+juce::KnownPluginList& MegaDelayProcessor::getKnownPlugins() noexcept
+{
+    return sharedEnv->env->knownPlugins;
+}
+
+juce::PropertiesFile* MegaDelayProcessor::getScannerProperties() noexcept
+{
+    return sharedEnv->env->scannerProps.get();
+}
+
+juce::File MegaDelayProcessor::getDeadMansPedalFile() const
+{
+    return sharedEnv->env->appDataDir.getChildFile ("DeadMansPedal.txt");
+}
+
+juce::File MegaDelayProcessor::getAppDataDir() const
+{
+    return sharedEnv->env->appDataDir;
 }
 
 void MegaDelayProcessor::saveKnownPluginsCache() const
 {
-    if (! appDataDir.exists())
-        appDataDir.createDirectory();
-
-    if (auto xml = knownPlugins.createXml())
-        xml->writeTo (knownPluginsXmlFile);
+    sharedEnv->env->saveKnownPluginsCache();
 }
 
 bool MegaDelayProcessor::isPluginEnabledForLoad (const juce::PluginDescription& desc) const
 {
-    const juce::ScopedLock sl (disabledPluginsLock);
-    return ! disabledPluginIds.contains (desc.createIdentifierString());
+    const juce::ScopedLock sl (sharedEnv->env->prefsLock);
+    return ! sharedEnv->env->disabledPluginIds.contains (desc.createIdentifierString());
 }
 
 void MegaDelayProcessor::setPluginEnabledForLoad (const juce::PluginDescription& desc, bool enabled)
@@ -473,19 +836,24 @@ void MegaDelayProcessor::setPluginEnabledForLoad (const juce::PluginDescription&
 
     juce::String serialized;
     {
-        const juce::ScopedLock sl (disabledPluginsLock);
+        const juce::ScopedLock sl (sharedEnv->env->prefsLock);
         if (enabled)
-            disabledPluginIds.removeString (id);
-        else if (! disabledPluginIds.contains (id))
-            disabledPluginIds.add (id);
+            sharedEnv->env->disabledPluginIds.removeString (id);
+        else if (! sharedEnv->env->disabledPluginIds.contains (id))
+            sharedEnv->env->disabledPluginIds.add (id);
 
-        serialized = disabledPluginIds.joinIntoString ("|");
+        serialized = sharedEnv->env->disabledPluginIds.joinIntoString ("|");
     }
 
-    if (scannerProps != nullptr)
+    if (auto* props = sharedEnv->env->scannerProps.get())
     {
-        scannerProps->setValue ("disabledPluginIds", serialized);
-        scannerProps->saveIfNeeded();
+        juce::InterProcessLock ipLock ("MegaDelaySettingsLock");
+        const bool gotLock = ipLock.enter (250);
+        const juce::ScopedLock sl (sharedEnv->env->prefsLock);
+        props->setValue ("disabledPluginIds", serialized);
+        props->saveIfNeeded();
+        if (gotLock)
+            ipLock.exit();
     }
 }
 
@@ -511,7 +879,7 @@ bool MegaDelayProcessor::pluginMatchesFilter (const juce::PluginDescription& des
 juce::Array<juce::PluginDescription> MegaDelayProcessor::getFilteredKnownPlugins (const juce::String& filterText,
                                                                                   bool onlyEnabled) const
 {
-    auto allTypes = knownPlugins.getTypes();
+    auto allTypes = sharedEnv->env->knownPlugins.getTypes();
     juce::Array<juce::PluginDescription> out;
     out.ensureStorageAllocated (allTypes.size());
 
@@ -561,11 +929,21 @@ bool MegaDelayProcessor::isBusesLayoutSupported (const BusesLayout& layouts) con
 
 double MegaDelayProcessor::getTailLengthSeconds() const
 {
-    // Longest tap delay, repeated until feedback decays below about -60 dB (capped at 60 s)
+    if (rawGlobal.freeze != nullptr && rawGlobal.freeze->load (std::memory_order_relaxed) > 0.5f)
+        return 60.0;
+
+    // Longest tap delay plus hosted plugin tails, repeated until feedback decays below about -60 dB (capped at 60 s)
     double longestSec = 0.0;
+    double maxPluginTailSec = 0.0;
     const int active = getActiveTapCount();
     for (int i = 0; i < active; ++i)
+    {
         longestSec = juce::jmax (longestSec, static_cast<double> (getTapEffectiveDelayMs (i)) * 0.001);
+        const auto& rp = rawTaps[static_cast<size_t> (i)];
+        const bool bypassed = rp.bypass != nullptr && rp.bypass->load (std::memory_order_relaxed) > 0.5f;
+        if (! bypassed)
+            maxPluginTailSec = juce::jmax (maxPluginTailSec, taps[static_cast<size_t> (i)].getSlot().getTailLengthSeconds());
+    }
 
     const double fb = rawGlobal.feedback != nullptr ? static_cast<double> (rawGlobal.feedback->load (std::memory_order_relaxed)) : 0.0;
     double repeats = 1.0;
@@ -574,13 +952,196 @@ double MegaDelayProcessor::getTailLengthSeconds() const
     else if (fb > 0.01)
         repeats = 1.0 + std::log (0.001) / std::log (fb);
 
-    return juce::jlimit (0.0, 60.0, longestSec * repeats);
+    const double density = rawGlobal.echoDensity != nullptr ? static_cast<double> (rawGlobal.echoDensity->load (std::memory_order_relaxed)) : 0.0;
+    const double springAmt = (rawGlobal.springMode != nullptr && juce::roundToInt (rawGlobal.springMode->load (std::memory_order_relaxed)) > 0
+                              && rawGlobal.springAmt != nullptr)
+                                 ? static_cast<double> (rawGlobal.springAmt->load (std::memory_order_relaxed))
+                                 : 0.0;
+    const double fxTailSec = juce::jmax (maxPluginTailSec, juce::jmax (density * 2.5, springAmt * 2.0));
+    return juce::jlimit (0.0, 60.0, longestSec * repeats + fxTailSec);
+}
+
+void MegaDelayProcessor::clearAllDelayState (bool clearPdcRings) noexcept
+{
+    clock.clear();
+    cooperCube.reset();
+    adtSteed.reset();
+    satinTape.reset();
+    rollingMemory.clear();
+    microSlicer.reset();
+    echorecSwell.reset();
+    karplusComb.reset();
+    rawBbdStages.reset();
+    springEnsemble.reset();
+    circuitBentReel.reset();
+    tapPitchBank.reset();
+    fbGateReturn.reset();
+    for (size_t p = 0; p < kNumPortals; ++p)
+    {
+        portalDelayRings[p].clear();
+        portalRingWrite[p] = 0;
+        portalDcX1[p] = { 0.0f, 0.0f };
+        portalDcY1[p] = { 0.0f, 0.0f };
+    }
+    for (size_t i = 0; i < kNumTaps; ++i)
+        portalTapHistory[i].clear();
+    if (clearPdcRings)
+    {
+        dryPdcRing.clear();
+        dryPdcWritePos = 0;
+        adtPdcRing.clear();
+        adtPdcWritePos = 0;
+    }
+    preVstTapBuf.clear();
+    cleanWetAccum.clear();
+    cleanLastTapBuf.clear();
+    lastTapBuf.clear();
+    feedbackBuf.clear();
+    serialPrevBuf.clear();
+    wetAccum.clear();
+    routing.reset();
+    clearTapeSignalHistory();
+    clearPolyVoices();
+    safety.reset();
+    for (auto& tap : taps)
+        tap.reset();
+}
+
+int MegaDelayProcessor::computeStablePdcSamples (int& outAdtLookahead) const noexcept
+{
+    const double sr = preparedSampleRate.load (std::memory_order_acquire);
+    const bool adtEnable = rawGlobal.adtEnable != nullptr && rawGlobal.adtEnable->load (std::memory_order_relaxed) > 0.5f;
+    outAdtLookahead = adtEnable ? juce::jmax (0, static_cast<int> (std::round (0.025 * sr))) : 0;
+
+    if (sr <= 0.0)
+        return 0;
+
+    const int activeTaps = getActiveTapCount();
+    const bool delayOff = rawGlobal.delayOff != nullptr && rawGlobal.delayOff->load (std::memory_order_relaxed) > 0.5f;
+    const float masterTimeMs = rawGlobal.timeMs != nullptr ? rawGlobal.timeMs->load (std::memory_order_relaxed) : 500.0f;
+    const bool useHostSync = isTempoSyncEnabled() && hostBpmValid.load (std::memory_order_relaxed);
+    const double hostBpm = lastHostBpm.load (std::memory_order_relaxed);
+    const int spacingMode = rawGlobal.spacingMode != nullptr ? juce::roundToInt (rawGlobal.spacingMode->load (std::memory_order_relaxed)) : 0;
+    const float dragAmt = rawGlobal.drag != nullptr ? rawGlobal.drag->load (std::memory_order_relaxed) : 0.0f;
+    const float grooveSwing = rawGlobal.grooveSwing != nullptr ? rawGlobal.grooveSwing->load (std::memory_order_relaxed) : 0.0f;
+    const float grooveFeel  = rawGlobal.grooveFeel != nullptr ? rawGlobal.grooveFeel->load (std::memory_order_relaxed) : 0.0f;
+    const float tapSpread   = rawGlobal.tapSpread != nullptr ? rawGlobal.tapSpread->load (std::memory_order_relaxed) : 1.0f;
+    const float tapSkew     = rawGlobal.tapSkew != nullptr ? rawGlobal.tapSkew->load (std::memory_order_relaxed) : 0.0f;
+    const float tapRandom   = rawGlobal.tapRandom != nullptr ? rawGlobal.tapRandom->load (std::memory_order_relaxed) : 0.0f;
+    const float netWarpAmt  = rawGlobal.netWarpAmt != nullptr ? rawGlobal.netWarpAmt->load (std::memory_order_relaxed) : 0.0f;
+    const float stereoRatio = rawGlobal.stereoRatio != nullptr ? rawGlobal.stereoRatio->load (std::memory_order_relaxed) : 1.0f;
+    const float stereoSpread = rawGlobal.stereoSpreadMs != nullptr ? rawGlobal.stereoSpreadMs->load (std::memory_order_relaxed) : 0.0f;
+    const int leftDivIdx = rawGlobal.leftClockDiv != nullptr ? juce::jlimit (0, kNumLrClockDivs - 1, juce::roundToInt (rawGlobal.leftClockDiv->load (std::memory_order_relaxed))) : 3;
+    const int rightDivIdx = rawGlobal.rightClockDiv != nullptr ? juce::jlimit (0, kNumLrClockDivs - 1, juce::roundToInt (rawGlobal.rightClockDiv->load (std::memory_order_relaxed))) : 3;
+    const float leftClkRate = kLrClockDivTable[static_cast<size_t> (leftDivIdx)].multiplier;
+    const float rightClkRate = kLrClockDivTable[static_cast<size_t> (rightDivIdx)].multiplier;
+    const float maxDelaySamp = clock.getMaxDelaySamples();
+    const float halfSpreadSamp = static_cast<float> (0.5 * static_cast<double> (stereoSpread) * 0.001 * sr);
+
+    bool anySolo = false;
+    for (int i = 0; i < activeTaps; ++i)
+    {
+        if (rawTaps[static_cast<size_t> (i)].solo != nullptr
+            && rawTaps[static_cast<size_t> (i)].solo->load (std::memory_order_relaxed) > 0.5f)
+        {
+            anySolo = true;
+            break;
+        }
+    }
+
+    std::array<float, kNumTaps> minLrDelays {};
+    std::array<float, kNumTaps> baseSerial {};
+    std::array<int, kNumTaps> tapLats {};
+    std::array<bool, kNumTaps> tapAudible {};
+
+    for (int i = 0; i < activeTaps; ++i)
+    {
+        const auto idx = static_cast<size_t> (i);
+        const auto& rp = rawTaps[idx];
+        const bool hostBypass = rp.bypass != nullptr && rp.bypass->load (std::memory_order_relaxed) > 0.5f;
+        const bool mk = rp.mute != nullptr && rp.mute->load (std::memory_order_relaxed) > 0.5f;
+        const bool sk = rp.solo != nullptr && rp.solo->load (std::memory_order_relaxed) > 0.5f;
+        tapAudible[idx] = ! mk && (! anySolo || sk);
+        const auto& slot = taps[idx].getSlot();
+        tapLats[idx] = (slot.hasInstance() && ! hostBypass) ? juce::jmax (0, slot.getLatencySamples()) : 0;
+        baseSerial[idx] = (i == 0 || rp.serial == nullptr) ? 0.0f : juce::jlimit (0.0f, 1.0f, rp.serial->load (std::memory_order_relaxed));
+
+        if (delayOff)
+        {
+            minLrDelays[idx] = 0.0f;
+        }
+        else
+        {
+            const int subdivIdx = rp.subdiv != nullptr ? juce::jlimit (0, kNumSubdivs - 1, juce::roundToInt (rp.subdiv->load (std::memory_order_relaxed))) : 8;
+            const bool useFree = rp.freeTime != nullptr && rp.freeTime->load (std::memory_order_relaxed) > 0.5f;
+            const float subdivMult = (useFree && rp.freeRatio != nullptr)
+                                         ? rp.freeRatio->load (std::memory_order_relaxed)
+                                         : kSubdivTable[static_cast<size_t> (subdivIdx)].multiplier;
+            const int clkIdx = rp.clkRate != nullptr ? juce::jlimit (0, kNumTapClockRates - 1, juce::roundToInt (rp.clkRate->load (std::memory_order_relaxed))) : 3;
+            const float tapClk = kTapClockRateTable[static_cast<size_t> (clkIdx)].multiplier;
+            // Stable unmodulated delay (perfScale = 1.0f) so modulation/LFO sweeps never churn host PDC.
+            const float baseD = routing.computeTapDelaySamples (
+                sr, masterTimeMs, useHostSync, hostBpm, subdivMult,
+                0, false, maxDelaySamp, spacingMode, i, activeTaps, dragAmt, false, 1.0f,
+                grooveSwing, grooveFeel, tapSpread, tapSkew, tapRandom, tapClk, netWarpAmt);
+            const float dL = juce::jlimit (0.0f, maxDelaySamp, (baseD / leftClkRate) - halfSpreadSamp);
+            const float dR = juce::jlimit (0.0f, maxDelaySamp, ((baseD * stereoRatio) / rightClkRate) + halfSpreadSamp);
+            minLrDelays[idx] = juce::jmin (dL, dR);
+        }
+    }
+
+    int hostPdcSamples = 0;
+    int i = 0;
+    while (i < activeTaps)
+    {
+        const int root = i;
+        int end = root;
+        while (end + 1 < activeTaps && baseSerial[static_cast<size_t> (end + 1)] >= 0.5f)
+            ++end;
+
+        int prefixLat = 0;
+        const int rootFloor = static_cast<int> (std::floor (minLrDelays[static_cast<size_t> (root)]));
+        for (int k = root; k <= end; ++k)
+        {
+            const auto ki = static_cast<size_t> (k);
+            prefixLat += tapLats[ki];
+            if (tapAudible[ki])
+            {
+                // Serial path from root accumulates prefixLat; parallel path at k uses tapLats[k] vs minLrDelays[k].
+                if (k == root)
+                    hostPdcSamples = juce::jmax (hostPdcSamples, juce::jmax (0, tapLats[ki] - rootFloor));
+                else
+                {
+                    hostPdcSamples = juce::jmax (hostPdcSamples, juce::jmax (0, prefixLat - rootFloor));
+                    if (baseSerial[ki] < 0.999f)
+                    {
+                        const int kFloor = static_cast<int> (std::floor (minLrDelays[ki]));
+                        hostPdcSamples = juce::jmax (hostPdcSamples, juce::jmax (0, tapLats[ki] - kFloor));
+                    }
+                }
+            }
+        }
+        i = end + 1;
+    }
+
+    return juce::jlimit (0, kMaxPdcRingSamples - 8, hostPdcSamples);
+}
+
+void MegaDelayProcessor::syncReportedLatencyOnMessageThread()
+{
+    int adtLa = 0;
+    const int hostPdc = computeStablePdcSamples (adtLa);
+    const int total = hostPdc + adtLa;
+    pendingReportedLatency.store (total, std::memory_order_release);
+    if (getLatencySamples() != total)
+        setLatencySamples (total);
 }
 
 void MegaDelayProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     const double sr = sampleRate > 0.0 ? sampleRate : 44100.0;
-    const int safeBlock = juce::jmax (512, samplesPerBlock);
+    const int safeBlock = juce::jmax (64, samplesPerBlock);
+    constexpr int kChunkCap = kMaxInternalChunk;
 
     preparedSampleRate.store (sr, std::memory_order_release);
     preparedBlockSize.store (samplesPerBlock > 0 ? samplesPerBlock : 512, std::memory_order_release);
@@ -589,21 +1150,25 @@ void MegaDelayProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     dryPdcRing.setSize (2, kMaxPdcRingSamples, false, true, false);
     dryPdcRing.clear();
     dryPdcWritePos = 0;
+    adtPdcRing.setSize (2, kMaxPdcRingSamples, false, true, false);
+    adtPdcRing.clear();
+    adtPdcWritePos = 0;
 
-    dryBuf.setSize (2, allocatedBlockSize, false, true, false);
-    sidechainBuf.setSize (2, allocatedBlockSize, false, true, false);
-    clockInBuf.setSize (2, allocatedBlockSize, false, true, false);
-    adtScratchBuf.setSize (2, allocatedBlockSize, false, true, false);
-    swellSumBuf.setSize (2, allocatedBlockSize, false, true, false);
-    tapBuf.setSize (2, allocatedBlockSize, false, true, false);
-    preVstTapBuf.setSize (2, allocatedBlockSize, false, true, false);
-    cleanWetAccum.setSize (2, allocatedBlockSize, false, true, false);
-    cleanLastTapBuf.setSize (2, allocatedBlockSize, false, true, false);
-    wetAccum.setSize (2, allocatedBlockSize, false, true, false);
-    lastTapBuf.setSize (2, allocatedBlockSize, false, true, false);
-    feedbackBuf.setSize (2, allocatedBlockSize, false, true, false);
-    serialPrevBuf.setSize (2, allocatedBlockSize, false, true, false);
-    outScratchBuf.setSize (2, allocatedBlockSize, false, true, false);
+    // Internal processing always runs in chunks of <= kMaxInternalChunk (128) samples (P6 RAM savings).
+    dryBuf.setSize (2, kChunkCap, false, true, false);
+    sidechainBuf.setSize (2, kChunkCap, false, true, false);
+    clockInBuf.setSize (2, kChunkCap, false, true, false);
+    adtScratchBuf.setSize (2, kChunkCap, false, true, false);
+    swellSumBuf.setSize (2, kChunkCap, false, true, false);
+    tapBuf.setSize (2, kChunkCap, false, true, false);
+    preVstTapBuf.setSize (2, kChunkCap, false, true, false);
+    cleanWetAccum.setSize (2, kChunkCap, false, true, false);
+    cleanLastTapBuf.setSize (2, kChunkCap, false, true, false);
+    wetAccum.setSize (2, kChunkCap, false, true, false);
+    lastTapBuf.setSize (2, kChunkCap, false, true, false);
+    feedbackBuf.setSize (2, kChunkCap, false, true, false);
+    serialPrevBuf.setSize (2, kChunkCap, false, true, false);
+    outScratchBuf.setSize (2, kChunkCap, false, true, false);
 
     dryBuf.clear();
     sidechainBuf.clear();
@@ -623,12 +1188,13 @@ void MegaDelayProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     psModLfoPhase = 0.0;
     psModEnvState = 0.0f;
 
-    clock.prepare (sr, allocatedBlockSize);
+    clock.prepare (sr, kChunkCap);
     routing.prepare (sr);
-    safety.prepare (sr, allocatedBlockSize);
+    safety.prepare (sr, kChunkCap);
     cooperCube.prepare (sr);
     adtSteed.prepare (sr);
     satinTape.prepare (sr);
+    rollingMemory.reclaimRetiredOffThread();
     rollingMemory.prepare (sr);
     microSlicer.prepare (sr);
     echorecSwell.prepare (sr);
@@ -638,25 +1204,25 @@ void MegaDelayProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     circuitBentReel.prepare (sr);
     tapPitchBank.prepare (sr);
     fbGateReturn.prepare (sr);
-    portalRingSize = juce::jmax (4096, static_cast<int> (std::ceil (sr * 2.0)) + allocatedBlockSize + 32);
+    portalRingSize = juce::jmax (4096, static_cast<int> (std::ceil (sr * 2.0)) + kChunkCap + 32);
     for (size_t p = 0; p < kNumPortals; ++p)
     {
         portalDelayRings[p].setSize (2, portalRingSize, false, true, false);
         portalDelayRings[p].clear();
         portalRingWrite[p] = 0;
+        portalDcX1[p] = { 0.0f, 0.0f };
+        portalDcY1[p] = { 0.0f, 0.0f };
     }
     for (size_t i = 0; i < kNumTaps; ++i)
     {
-        portalTapHistory[i].setSize (2, allocatedBlockSize, false, true, false);
+        portalTapHistory[i].setSize (2, kChunkCap, false, true, false);
         portalTapHistory[i].clear();
-        portalDcX1[i] = { 0.0f, 0.0f };
-        portalDcY1[i] = { 0.0f, 0.0f };
     }
     if (isMemoryScanEnabled())
         rollingMemory.ensureAllocatedOffThread();
     wasAdtEnabled = false;
     for (auto& tap : taps)
-        tap.prepare (sr, allocatedBlockSize);
+        tap.prepare (sr, kChunkCap);
     for (size_t i = 0; i < kNumTaps; ++i)
     {
         tapCpuSmoothed[i] = 0.0f;
@@ -666,50 +1232,23 @@ void MegaDelayProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     inputSendSmoother.reset (sr, 0.015);
     inputSendNeedsSnap = true;
     wasBypassedLastBlock = false;
+    syncReportedLatencyOnMessageThread();
+    lastReportedHostLatency = pendingReportedLatency.load (std::memory_order_acquire);
 }
 
 void MegaDelayProcessor::releaseResources()
 {
-    clock.clear();
-    cooperCube.reset();
-    adtSteed.reset();
-    satinTape.reset();
-    rollingMemory.clear();
-    microSlicer.reset();
-    echorecSwell.reset();
-    karplusComb.reset();
-    rawBbdStages.reset();
-    springEnsemble.reset();
-    circuitBentReel.reset();
-    tapPitchBank.reset();
-    fbGateReturn.reset();
-    for (size_t p = 0; p < kNumPortals; ++p)
-    {
-        portalDelayRings[p].clear();
-        portalRingWrite[p] = 0;
-    }
-    for (size_t i = 0; i < kNumTaps; ++i)
-    {
-        portalTapHistory[i].clear();
-        portalDcX1[i] = { 0.0f, 0.0f };
-        portalDcY1[i] = { 0.0f, 0.0f };
-    }
-    dryPdcRing.clear();
-    dryPdcWritePos = 0;
+    clearAllDelayState (true);
+    rollingMemory.reclaimRetiredOffThread();
     for (auto& tap : taps)
-    {
-        tap.reset();
         tap.getSlot().releaseResources();
-    }
-    clearTapeSignalHistory();
-    clearPolyVoices();
-    safety.reset();
 }
 
 void MegaDelayProcessor::clearPolyVoices() noexcept
 {
     for (auto& v : polyVoices)
         v = PolyMidiVoice {};
+    memberPitchBendSemis.fill (0.0f);
     polyVoiceSeq = 0;
     globalPitchBendSemis = 0.0f;
     globalTimbre = 0.0f;
@@ -758,22 +1297,77 @@ void MegaDelayProcessor::processBlockBypassed (juce::AudioBuffer<float>& buffer,
     processInternal (buffer, midi, true);
 }
 
-void MegaDelayProcessor::processInternal (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi, bool isBypassed)
+void MegaDelayProcessor::processMidiRange (const juce::MidiBuffer& midi,
+                                           int startSample,
+                                           int endSample,
+                                           bool updatePerformanceState) noexcept
 {
+    const uint32_t warpSpec   = midiWarpCc.load (std::memory_order_relaxed);
+    const uint32_t rubberSpec = midiRubberCc.load (std::memory_order_relaxed);
+    const uint32_t brakeSpec  = midiBrakeCc.load (std::memory_order_relaxed);
+    bool voicesChanged = false;
+
     for (const auto metadata : midi)
     {
+        if (metadata.samplePosition < startSample || metadata.samplePosition >= endSample)
+            continue;
+
         const auto msg = metadata.getMessage();
         const int ch = juce::jlimit (1, 16, msg.getChannel());
+
+        if (msg.isController())
+        {
+            const int cc = juce::jlimit (0, 127, msg.getControllerNumber());
+            const float norm = juce::jlimit (0.0f, 1.0f, static_cast<float> (msg.getControllerValue()) / 127.0f);
+            midiCcValues[static_cast<size_t> (cc)].store (norm, std::memory_order_relaxed);
+            midiCcLastCh[static_cast<size_t> (cc)].store (ch, std::memory_order_relaxed);
+            midiCcSeq[static_cast<size_t> (cc)].fetch_add (1u, std::memory_order_release);
+            lastMidiCcNumber.store (cc, std::memory_order_relaxed);
+            lastMidiCcValue.store (norm, std::memory_order_relaxed);
+            lastMidiCcChannel.store (ch, std::memory_order_relaxed);
+            lastMidiCcCounter.fetch_add (1u, std::memory_order_release);
+
+            if (! updatePerformanceState)
+                continue;
+
+            if (msg.isAllNotesOff() || msg.isAllSoundOff())
+            {
+                clearPolyVoices();
+                continue;
+            }
+
+            if (cc == 74) // MPE Slide / Timbre
+            {
+                if (ch == 1)
+                    globalTimbre = norm;
+                for (auto& voice : polyVoices)
+                    if (voice.note >= 0 && (voice.channel == ch || ch == 1))
+                        voice.timbre = norm;
+            }
+
+            bool held = false;
+            if (evalMomentaryCcSpec (warpSpec, cc, ch, norm, held))
+                momentaryWarp.store (held, std::memory_order_relaxed);
+            if (evalMomentaryCcSpec (rubberSpec, cc, ch, norm, held))
+                momentaryRubber.store (held, std::memory_order_relaxed);
+            if (evalMomentaryCcSpec (brakeSpec, cc, ch, norm, held))
+                momentaryBrake.store (held, std::memory_order_relaxed);
+            continue;
+        }
+
+        if (! updatePerformanceState)
+            continue;
+
         if (msg.isNoteOn())
         {
-            const int noteNum = juce::jlimit (24, 96, msg.getNoteNumber());
-            liveMidiNote.store (noteNum, std::memory_order_relaxed);
+            const int rawNote = juce::jlimit (0, 127, msg.getNoteNumber());
+            liveMidiNote.store (juce::jlimit (24, 96, rawNote), std::memory_order_relaxed);
             useLiveMidiNote.store (true, std::memory_order_relaxed);
 
             int slotIdx = -1;
             for (int v = 0; v < kMaxPolyVoices; ++v)
             {
-                if (polyVoices[static_cast<size_t> (v)].note == noteNum
+                if (polyVoices[static_cast<size_t> (v)].note == rawNote
                     && polyVoices[static_cast<size_t> (v)].channel == ch)
                 {
                     slotIdx = v;
@@ -806,21 +1400,23 @@ void MegaDelayProcessor::processInternal (juce::AudioBuffer<float>& buffer, juce
             }
 
             auto& voice = polyVoices[static_cast<size_t> (slotIdx)];
-            voice.note = noteNum;
+            voice.note = rawNote;
             voice.channel = ch;
-            voice.pitchBendSemis = (ch == 1) ? globalPitchBendSemis : 0.0f;
+            voice.pitchBendSemis = (ch == 1) ? globalPitchBendSemis : memberPitchBendSemis[static_cast<size_t> (ch - 1)];
             voice.timbre = globalTimbre;
             voice.pressure = globalPressure;
             voice.age = ++polyVoiceSeq;
+            voicesChanged = true;
         }
         else if (msg.isNoteOff())
         {
-            const int noteNum = juce::jlimit (24, 96, msg.getNoteNumber());
+            const int rawNote = juce::jlimit (0, 127, msg.getNoteNumber());
             for (auto& voice : polyVoices)
             {
-                if (voice.note == noteNum && (voice.channel == ch || ch == 1))
+                if (voice.note == rawNote && voice.channel == ch)
                 {
                     voice.note = -1;
+                    voicesChanged = true;
                     break;
                 }
             }
@@ -837,8 +1433,9 @@ void MegaDelayProcessor::processInternal (juce::AudioBuffer<float>& buffer, juce
             }
             else
             {
-                // MPE per-note member channel pitch bend (+/- 12 semitones)
+                // MPE per-note member channel pitch bend (+/- 12 semitones); persisted for pre-Note-On bend.
                 const float mpeSemis = norm * 12.0f;
+                memberPitchBendSemis[static_cast<size_t> (ch - 1)] = mpeSemis;
                 for (auto& voice : polyVoices)
                     if (voice.note >= 0 && voice.channel == ch)
                         voice.pitchBendSemis = mpeSemis;
@@ -855,48 +1452,19 @@ void MegaDelayProcessor::processInternal (juce::AudioBuffer<float>& buffer, juce
         }
         else if (msg.isAftertouch())
         {
-            const int noteNum = juce::jlimit (24, 96, msg.getNoteNumber());
+            const int rawNote = juce::jlimit (0, 127, msg.getNoteNumber());
             const float pNorm = juce::jlimit (0.0f, 1.0f, static_cast<float> (msg.getAfterTouchValue()) / 127.0f);
             for (auto& voice : polyVoices)
-                if (voice.note == noteNum)
+                if (voice.note == rawNote)
                     voice.pressure = pNorm;
         }
         else if (msg.isAllNotesOff() || msg.isAllSoundOff())
         {
             clearPolyVoices();
         }
-        else if (msg.isController())
-        {
-            const int cc = juce::jlimit (0, 127, msg.getControllerNumber());
-            const float norm = juce::jlimit (0.0f, 1.0f, static_cast<float> (msg.getControllerValue()) / 127.0f);
-            midiCcValues[static_cast<size_t> (cc)].store (norm, std::memory_order_relaxed);
-            midiCcLastCh[static_cast<size_t> (cc)].store (ch, std::memory_order_relaxed);
-            midiCcSeq[static_cast<size_t> (cc)].fetch_add (1u, std::memory_order_release);
-            lastMidiCcNumber.store (cc, std::memory_order_relaxed);
-            lastMidiCcValue.store (norm, std::memory_order_relaxed);
-            lastMidiCcChannel.store (ch, std::memory_order_relaxed);
-            lastMidiCcCounter.fetch_add (1u, std::memory_order_release);
-
-            if (cc == 74) // MPE Slide / Timbre
-            {
-                if (ch == 1)
-                    globalTimbre = norm;
-                for (auto& voice : polyVoices)
-                    if (voice.note >= 0 && (voice.channel == ch || ch == 1))
-                        voice.timbre = norm;
-            }
-            if (cc == 120 || cc == 123)
-                clearPolyVoices();
-
-            if (cc == midiWarpCc.load (std::memory_order_relaxed))
-                momentaryWarp.store (norm >= 0.5f, std::memory_order_relaxed);
-            if (cc == midiRubberCc.load (std::memory_order_relaxed))
-                momentaryRubber.store (norm >= 0.5f, std::memory_order_relaxed);
-            if (cc == midiBrakeCc.load (std::memory_order_relaxed))
-                momentaryBrake.store (norm >= 0.5f, std::memory_order_relaxed);
-        }
     }
 
+    if (voicesChanged)
     {
         int activeCount = 0;
         for (int v = 0; v < kMaxPolyVoices; ++v)
@@ -904,7 +1472,7 @@ void MegaDelayProcessor::processInternal (juce::AudioBuffer<float>& buffer, juce
             if (polyVoices[static_cast<size_t> (v)].note >= 0)
             {
                 activePolyMidiNotes[static_cast<size_t> (activeCount)].store (
-                    polyVoices[static_cast<size_t> (v)].note, std::memory_order_relaxed);
+                    juce::jlimit (24, 96, polyVoices[static_cast<size_t> (v)].note), std::memory_order_relaxed);
                 ++activeCount;
             }
         }
@@ -912,29 +1480,36 @@ void MegaDelayProcessor::processInternal (juce::AudioBuffer<float>& buffer, juce
             activePolyMidiNotes[static_cast<size_t> (v)].store (-1, std::memory_order_relaxed);
         activePolyVoiceCount.store (activeCount, std::memory_order_relaxed);
     }
+}
+
+void MegaDelayProcessor::processInternal (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi, bool isBypassed)
+{
+    struct ProcessBlockGuard
+    {
+        std::atomic<bool>& flag;
+        explicit ProcessBlockGuard (std::atomic<bool>& f) noexcept : flag (f) { flag.store (true, std::memory_order_relaxed); }
+        ~ProcessBlockGuard() noexcept { flag.store (false, std::memory_order_relaxed); }
+    } pbGuard (inProcessBlockFlag);
 
     const int totalSamples = buffer.getNumSamples();
     const int numHostCh = buffer.getNumChannels();
     if (totalSamples <= 0 || numHostCh <= 0 || allocatedBlockSize <= 0)
+    {
+        if (! midi.isEmpty())
+            processMidiRange (midi, std::numeric_limits<int>::min(), std::numeric_limits<int>::max(), ! isBypassed);
         return;
+    }
 
     const bool trailsEnabled = rawGlobal.trails->load (std::memory_order_relaxed) > 0.5f;
 
     if (isBypassed && ! trailsEnabled)
     {
+        if (! midi.isEmpty())
+            processMidiRange (midi, std::numeric_limits<int>::min(), std::numeric_limits<int>::max(), false);
+
         if (! wasBypassedLastBlock)
         {
-            clock.clear();
-            dryPdcRing.clear();
-            dryPdcWritePos = 0;
-            lastTapBuf.clear();
-            feedbackBuf.clear();
-            serialPrevBuf.clear();
-            wetAccum.clear();
-            routing.reset();
-            safety.reset();
-            for (auto& tap : taps)
-                tap.reset();
+            clearAllDelayState (false); // preserve dryPdcRing so host PDC stays phase-aligned while bypassed
             for (size_t i = 0; i < kNumTaps; ++i)
             {
                 tapCpuSmoothed[i] = 0.0f;
@@ -943,10 +1518,302 @@ void MegaDelayProcessor::processInternal (juce::AudioBuffer<float>& buffer, juce
         }
         wasBypassedLastBlock = true;
         inputSendNeedsSnap = true;
-        return; // host bypass passes the input straight through
+
+        // Keep bypassed dry audio aligned to reported host latency instead of jumping latency to 0.
+        const int reportedPdc = pendingReportedLatency.load (std::memory_order_acquire);
+        const int bypassPdc = juce::jlimit (0, kMaxPdcRingSamples - 8,
+                                            reportedPdc > 0 ? reportedPdc : lastReportedHostLatency);
+        if (bypassPdc > 0 && dryPdcRing.getNumSamples() >= kMaxPdcRingSamples)
+        {
+            const int mainInCh = juce::jmin (numHostCh, juce::jmax (1, getChannelCountOfBus (true, 0)));
+            const int mainOutCh = juce::jmin (numHostCh, juce::jmax (1, getChannelCountOfBus (false, 0)));
+            float* ringL = dryPdcRing.getWritePointer (0);
+            float* ringR = dryPdcRing.getWritePointer (1);
+            float* bufL = buffer.getWritePointer (0);
+            float* bufR = (mainInCh >= 2) ? buffer.getWritePointer (1) : nullptr;
+            for (int s = 0; s < totalSamples; ++s)
+            {
+                const float inL = bufL[s];
+                const float inR = (bufR != nullptr) ? bufR[s] : inL;
+                ringL[dryPdcWritePos] = inL;
+                ringR[dryPdcWritePos] = inR;
+                int rd = dryPdcWritePos - bypassPdc;
+                if (rd < 0)
+                    rd += kMaxPdcRingSamples;
+                bufL[s] = ringL[rd];
+                if (mainOutCh >= 2 && bufR != nullptr)
+                    bufR[s] = ringR[rd];
+                if (++dryPdcWritePos >= kMaxPdcRingSamples)
+                    dryPdcWritePos = 0;
+            }
+        }
+        return;
     }
 
     wasBypassedLastBlock = isBypassed;
+
+    // Hoist block-invariant parameters and host BPM once per host processBlock() (P4).
+    BlockParamsSnapshot bp;
+    bp.masterTimeMs  = rawGlobal.timeMs->load (std::memory_order_relaxed);
+    bp.baseFeedback  = rawGlobal.feedback->load (std::memory_order_relaxed);
+    bp.mixAmt        = rawGlobal.mix->load (std::memory_order_relaxed);
+    bp.killDry       = rawGlobal.killDry->load (std::memory_order_relaxed) > 0.5f;
+    bp.fbAllTaps     = rawGlobal.fbAllTaps != nullptr && rawGlobal.fbAllTaps->load (std::memory_order_relaxed) > 0.5f;
+
+    bp.spacingMode   = rawGlobal.spacingMode != nullptr ? juce::roundToInt (rawGlobal.spacingMode->load (std::memory_order_relaxed)) : 0;
+    bp.taperAmt      = rawGlobal.taper != nullptr ? rawGlobal.taper->load (std::memory_order_relaxed) : 0.0f;
+    bp.dragAmt       = rawGlobal.drag != nullptr ? rawGlobal.drag->load (std::memory_order_relaxed) : 0.0f;
+    bp.preampModel   = rawGlobal.preampModel != nullptr ? juce::roundToInt (rawGlobal.preampModel->load (std::memory_order_relaxed)) : 0;
+    bp.preampDrive   = rawGlobal.preampDrive != nullptr ? rawGlobal.preampDrive->load (std::memory_order_relaxed) : 0.0f;
+    bp.inputSwell    = rawGlobal.inputSwell != nullptr ? rawGlobal.inputSwell->load (std::memory_order_relaxed) : 0.0f;
+    bp.dacModel      = rawGlobal.dacModel != nullptr ? juce::roundToInt (rawGlobal.dacModel->load (std::memory_order_relaxed)) : 0;
+    bp.clockMult     = rawGlobal.clockMult != nullptr ? juce::roundToInt (rawGlobal.clockMult->load (std::memory_order_relaxed)) : 0;
+    bp.duckAmt       = rawGlobal.duck != nullptr ? rawGlobal.duck->load (std::memory_order_relaxed) : 0.0f;
+    bp.fbComp        = rawGlobal.fbComp != nullptr && rawGlobal.fbComp->load (std::memory_order_relaxed) > 0.5f;
+    bp.freezeEnabled = rawGlobal.freeze != nullptr && rawGlobal.freeze->load (std::memory_order_relaxed) > 0.5f;
+    bp.delayOff      = rawGlobal.delayOff != nullptr && rawGlobal.delayOff->load (std::memory_order_relaxed) > 0.5f;
+    bp.xoverMode     = rawGlobal.xoverMode != nullptr ? juce::roundToInt (rawGlobal.xoverMode->load (std::memory_order_relaxed)) : 0;
+    bp.xoverFreqHz   = rawGlobal.xoverFreq != nullptr ? rawGlobal.xoverFreq->load (std::memory_order_relaxed) : 350.0f;
+    bp.stereoMode    = rawGlobal.stereoMode != nullptr ? juce::roundToInt (rawGlobal.stereoMode->load (std::memory_order_relaxed)) : 0;
+    bp.stereoWidth   = rawGlobal.stereoWidth != nullptr ? rawGlobal.stereoWidth->load (std::memory_order_relaxed) : 1.0f;
+    bp.grooveSwing   = rawGlobal.grooveSwing != nullptr ? rawGlobal.grooveSwing->load (std::memory_order_relaxed) : 0.0f;
+    bp.grooveFeel    = rawGlobal.grooveFeel != nullptr ? rawGlobal.grooveFeel->load (std::memory_order_relaxed) : 0.0f;
+    bp.tapSpread     = rawGlobal.tapSpread != nullptr ? rawGlobal.tapSpread->load (std::memory_order_relaxed) : 1.0f;
+    bp.tapSkew       = rawGlobal.tapSkew != nullptr ? rawGlobal.tapSkew->load (std::memory_order_relaxed) : 0.0f;
+    bp.tapRandom     = rawGlobal.tapRandom != nullptr ? rawGlobal.tapRandom->load (std::memory_order_relaxed) : 0.0f;
+    bp.freezeMode    = rawGlobal.freezeMode != nullptr ? juce::roundToInt (rawGlobal.freezeMode->load (std::memory_order_relaxed)) : 0;
+    bp.loopHalfSpeed = rawGlobal.loopHalfSpeed != nullptr && rawGlobal.loopHalfSpeed->load (std::memory_order_relaxed) > 0.5f;
+    bp.loopReverse   = rawGlobal.loopReverse != nullptr && rawGlobal.loopReverse->load (std::memory_order_relaxed) > 0.5f;
+    bp.eraMode       = rawGlobal.eraMode != nullptr ? juce::roundToInt (rawGlobal.eraMode->load (std::memory_order_relaxed)) : 0;
+    bp.baseDensity   = rawGlobal.echoDensity != nullptr ? rawGlobal.echoDensity->load (std::memory_order_relaxed) : 0.0f;
+
+    bp.tempoSync     = rawGlobal.tempoSync != nullptr && rawGlobal.tempoSync->load (std::memory_order_relaxed) > 0.5f;
+    bp.accentCurve   = rawGlobal.accentCurve != nullptr ? juce::roundToInt (rawGlobal.accentCurve->load (std::memory_order_relaxed)) : 0;
+    bp.accentDepth   = rawGlobal.accentDepth != nullptr ? rawGlobal.accentDepth->load (std::memory_order_relaxed) : 0.5f;
+    bp.delaySlewMs   = rawGlobal.delaySlewMs != nullptr ? rawGlobal.delaySlewMs->load (std::memory_order_relaxed) : 50.0f;
+    bp.rubberSlewMs  = rawGlobal.rubberSlewMs != nullptr ? rawGlobal.rubberSlewMs->load (std::memory_order_relaxed) : 140.0f;
+    bp.mashAmt       = rawGlobal.mashAmount != nullptr ? juce::jlimit (0.0f, 1.0f, rawGlobal.mashAmount->load (std::memory_order_relaxed)) : 0.0f;
+
+    bp.scaleMode     = rawGlobal.scaleMode != nullptr ? juce::roundToInt (rawGlobal.scaleMode->load (std::memory_order_relaxed)) : 0;
+    bp.scaleRoot     = rawGlobal.scaleRoot != nullptr ? juce::roundToInt (rawGlobal.scaleRoot->load (std::memory_order_relaxed)) : 0;
+    bp.octSubMix     = rawGlobal.octSubMix != nullptr ? rawGlobal.octSubMix->load (std::memory_order_relaxed) : 0.0f;
+    bp.octUp1Mix     = rawGlobal.octUp1Mix != nullptr ? rawGlobal.octUp1Mix->load (std::memory_order_relaxed) : 0.0f;
+    bp.octUp2Mix     = rawGlobal.octUp2Mix != nullptr ? rawGlobal.octUp2Mix->load (std::memory_order_relaxed) : 0.0f;
+
+    bp.fbEqFreq      = rawGlobal.fbEqFreq != nullptr ? rawGlobal.fbEqFreq->load (std::memory_order_relaxed) : 1000.0f;
+    bp.fbEqQ         = rawGlobal.fbEqQ != nullptr ? rawGlobal.fbEqQ->load (std::memory_order_relaxed) : 1.0f;
+    bp.fbEqGainDb    = rawGlobal.fbEqGainDb != nullptr ? rawGlobal.fbEqGainDb->load (std::memory_order_relaxed) : 0.0f;
+    bp.tiltEqDb      = rawGlobal.tiltEqDb != nullptr ? rawGlobal.tiltEqDb->load (std::memory_order_relaxed) : 0.0f;
+    bp.sweepRateHz   = rawGlobal.sweepRateHz != nullptr ? rawGlobal.sweepRateHz->load (std::memory_order_relaxed) : 0.8f;
+    bp.baseSweepD    = rawGlobal.sweepDepth != nullptr ? rawGlobal.sweepDepth->load (std::memory_order_relaxed) : 0.0f;
+    bp.autopanRateHz = rawGlobal.autopanRateHz != nullptr ? rawGlobal.autopanRateHz->load (std::memory_order_relaxed) : 0.6f;
+    bp.autopanDepth  = rawGlobal.autopanDepth != nullptr ? rawGlobal.autopanDepth->load (std::memory_order_relaxed) : 0.0f;
+    bp.diffSize      = rawGlobal.diffSize != nullptr ? rawGlobal.diffSize->load (std::memory_order_relaxed) : 1.0f;
+    bp.diffModRate   = rawGlobal.diffModRate != nullptr ? rawGlobal.diffModRate->load (std::memory_order_relaxed) : 0.51f;
+    bp.diffModDepth  = rawGlobal.diffModDepth != nullptr ? rawGlobal.diffModDepth->load (std::memory_order_relaxed) : 0.25f;
+    bp.slurmAmt      = rawGlobal.slurmAmt != nullptr ? rawGlobal.slurmAmt->load (std::memory_order_relaxed) : 0.0f;
+    bp.recPanAmt     = rawGlobal.recPanAmt != nullptr ? rawGlobal.recPanAmt->load (std::memory_order_relaxed) : 0.0f;
+    bp.stereoRatio   = rawGlobal.stereoRatio != nullptr ? rawGlobal.stereoRatio->load (std::memory_order_relaxed) : 1.0f;
+    bp.stereoSpread  = rawGlobal.stereoSpreadMs != nullptr ? rawGlobal.stereoSpreadMs->load (std::memory_order_relaxed) : 0.0f;
+    bp.wetPhaseMode  = rawGlobal.wetPhaseMode != nullptr ? juce::roundToInt (rawGlobal.wetPhaseMode->load (std::memory_order_relaxed)) : 0;
+
+    bp.psModMode     = rawGlobal.psModMode != nullptr ? juce::roundToInt (rawGlobal.psModMode->load (std::memory_order_relaxed)) : 0;
+    bp.psModRateHz   = rawGlobal.psModRateHz != nullptr ? rawGlobal.psModRateHz->load (std::memory_order_relaxed) : 0.4f;
+    bp.psModDepth    = rawGlobal.psModDepth != nullptr ? rawGlobal.psModDepth->load (std::memory_order_relaxed) : 0.0f;
+    bp.directLoopTopo = rawGlobal.loopTopology != nullptr && juce::roundToInt (rawGlobal.loopTopology->load (std::memory_order_relaxed)) == 1;
+    bp.shThreshold   = rawGlobal.shThreshold != nullptr ? rawGlobal.shThreshold->load (std::memory_order_relaxed) : 0.15f;
+    bp.looperPostFx  = rawGlobal.looperPostFx != nullptr && rawGlobal.looperPostFx->load (std::memory_order_relaxed) > 0.5f;
+    bp.tapeAge       = rawGlobal.tapeAge != nullptr ? rawGlobal.tapeAge->load (std::memory_order_relaxed) : 0.0f;
+    bp.driveNoise    = rawGlobal.driveNoise != nullptr ? rawGlobal.driveNoise->load (std::memory_order_relaxed) : 0.0f;
+    bp.companderOn   = rawGlobal.companderOn != nullptr && rawGlobal.companderOn->load (std::memory_order_relaxed) > 0.5f;
+
+    bp.envTarget     = rawGlobal.envFollowTarget != nullptr ? juce::roundToInt (rawGlobal.envFollowTarget->load (std::memory_order_relaxed)) : 0;
+    bp.envDepth      = rawGlobal.envFollowDepth != nullptr ? rawGlobal.envFollowDepth->load (std::memory_order_relaxed) : 0.0f;
+    bp.fbPolarity    = rawGlobal.fbPolarity != nullptr ? rawGlobal.fbPolarity->load (std::memory_order_relaxed) : 1.0f;
+    bp.crossFb       = rawGlobal.crossFeedback != nullptr ? rawGlobal.crossFeedback->load (std::memory_order_relaxed) : 0.0f;
+    const int leftDivIdx  = rawGlobal.leftClockDiv != nullptr ? juce::jlimit (0, kNumLrClockDivs - 1, juce::roundToInt (rawGlobal.leftClockDiv->load (std::memory_order_relaxed))) : 3;
+    const int rightDivIdx = rawGlobal.rightClockDiv != nullptr ? juce::jlimit (0, kNumLrClockDivs - 1, juce::roundToInt (rawGlobal.rightClockDiv->load (std::memory_order_relaxed))) : 3;
+    bp.leftClkRate   = kLrClockDivTable[static_cast<size_t> (leftDivIdx)].multiplier;
+    bp.rightClkRate  = kLrClockDivTable[static_cast<size_t> (rightDivIdx)].multiplier;
+    bp.fadeTimeMode  = rawGlobal.timeChangeMode != nullptr && juce::roundToInt (rawGlobal.timeChangeMode->load (std::memory_order_relaxed)) == 1;
+
+    juce::AudioPlayHead* activePlayHead = getPlayHead();
+    if (activePlayHead != nullptr)
+    {
+        if (const auto pos = activePlayHead->getPosition())
+        {
+            if (const auto bpmOpt = pos->getBpm())
+            {
+                if (std::isfinite (*bpmOpt) && *bpmOpt >= 20.0 && *bpmOpt <= 400.0)
+                {
+                    bp.effectiveBpm = *bpmOpt;
+                    lastHostBpm.store (bp.effectiveBpm, std::memory_order_relaxed);
+                    hostBpmValid.store (true, std::memory_order_relaxed);
+                    bp.useHostSync = bp.tempoSync;
+                }
+                else
+                {
+                    hostBpmValid.store (false, std::memory_order_relaxed);
+                }
+            }
+            else
+            {
+                hostBpmValid.store (false, std::memory_order_relaxed);
+            }
+        }
+        else
+        {
+            hostBpmValid.store (false, std::memory_order_relaxed);
+        }
+    }
+    else
+    {
+        hostBpmValid.store (false, std::memory_order_relaxed);
+    }
+
+    bp.clockModCfg.waveMode       = rawGlobal.clockModWave != nullptr ? juce::roundToInt (rawGlobal.clockModWave->load (std::memory_order_relaxed)) : 0;
+    bp.clockModCfg.rateHz         = rawGlobal.clockModRate != nullptr ? rawGlobal.clockModRate->load (std::memory_order_relaxed) : 1.1f;
+    bp.clockModCfg.depth          = rawGlobal.clockModDepth != nullptr ? rawGlobal.clockModDepth->load (std::memory_order_relaxed) : 0.0f;
+    bp.clockModCfg.shape          = rawGlobal.clockModShape != nullptr ? rawGlobal.clockModShape->load (std::memory_order_relaxed) : 0.0f;
+    bp.clockModCfg.randRatio      = rawGlobal.clockModRand != nullptr ? rawGlobal.clockModRand->load (std::memory_order_relaxed) : 0.0f;
+    bp.clockModCfg.glideMs        = rawGlobal.clockModGlide != nullptr ? rawGlobal.clockModGlide->load (std::memory_order_relaxed) : 40.0f;
+    bp.clockModCfg.overModIdx     = rawGlobal.overModScale != nullptr ? juce::roundToInt (rawGlobal.overModScale->load (std::memory_order_relaxed)) : 0;
+    bp.clockModCfg.vcoFactor      = rawGlobal.vcoFactor != nullptr ? rawGlobal.vcoFactor->load (std::memory_order_relaxed) : 1.0f;
+    bp.clockModCfg.selfFmAmt      = rawGlobal.selfFmAmt != nullptr ? rawGlobal.selfFmAmt->load (std::memory_order_relaxed) : 0.0f;
+    bp.clockModCfg.stereoPhaseDeg = rawGlobal.clockModStereoPhase != nullptr ? rawGlobal.clockModStereoPhase->load (std::memory_order_relaxed) : 0.0f;
+
+    bp.degradeCfg.envWarpAmt     = rawGlobal.envWarpAmt != nullptr ? rawGlobal.envWarpAmt->load (std::memory_order_relaxed) : 0.0f;
+    bp.degradeCfg.envWarpThresh  = rawGlobal.envWarpThresh != nullptr ? rawGlobal.envWarpThresh->load (std::memory_order_relaxed) : 0.25f;
+    bp.degradeCfg.envWarpRunaway = rawGlobal.envWarpRunaway != nullptr && rawGlobal.envWarpRunaway->load (std::memory_order_relaxed) > 0.5f;
+    bp.degradeCfg.degradeAmt     = rawGlobal.degradeAmt != nullptr ? rawGlobal.degradeAmt->load (std::memory_order_relaxed) : 0.0f;
+    bp.degradeCfg.bitCrushBits   = rawGlobal.bitCrushBits != nullptr ? rawGlobal.bitCrushBits->load (std::memory_order_relaxed) : 24.0f;
+    bp.degradeCfg.vhsScrape      = rawGlobal.vhsScrape != nullptr ? rawGlobal.vhsScrape->load (std::memory_order_relaxed) : 0.0f;
+    bp.degradeCfg.burnTape       = rawGlobal.burnTape != nullptr ? rawGlobal.burnTape->load (std::memory_order_relaxed) : 0.0f;
+    bp.degradeCfg.revTremAmt     = rawGlobal.revTremAmt != nullptr ? rawGlobal.revTremAmt->load (std::memory_order_relaxed) : 0.0f;
+    bp.degradeCfg.spliceClick    = rawGlobal.spliceClick != nullptr ? rawGlobal.spliceClick->load (std::memory_order_relaxed) : 0.0f;
+    bp.degradeCfg.tapeDropouts   = rawGlobal.tapeDropouts != nullptr ? rawGlobal.tapeDropouts->load (std::memory_order_relaxed) : 0.0f;
+    bp.degradeCfg.tapeDust       = rawGlobal.tapeDust != nullptr ? rawGlobal.tapeDust->load (std::memory_order_relaxed) : 0.0f;
+
+    bp.spectralCfg.freqShiftHz   = rawGlobal.freqShiftHz != nullptr ? rawGlobal.freqShiftHz->load (std::memory_order_relaxed) : 0.0f;
+    bp.spectralCfg.freqShiftMode = rawGlobal.freqShiftMode != nullptr ? juce::roundToInt (rawGlobal.freqShiftMode->load (std::memory_order_relaxed)) : 0;
+    bp.spectralCfg.freqShiftMix  = rawGlobal.freqShiftMix != nullptr ? rawGlobal.freqShiftMix->load (std::memory_order_relaxed) : 1.0f;
+    bp.spectralCfg.ghostAmt      = rawGlobal.ghostAmt != nullptr ? rawGlobal.ghostAmt->load (std::memory_order_relaxed) : 0.0f;
+    bp.spectralCfg.ghostDetuneHz = rawGlobal.ghostDetuneHz != nullptr ? rawGlobal.ghostDetuneHz->load (std::memory_order_relaxed) : 6.5f;
+    bp.spectralCfg.modMode       = rawGlobal.spectralModMode != nullptr ? juce::roundToInt (rawGlobal.spectralModMode->load (std::memory_order_relaxed)) : 0;
+    bp.spectralCfg.modRateHz     = rawGlobal.spectralModRate != nullptr ? rawGlobal.spectralModRate->load (std::memory_order_relaxed) : 0.35f;
+    bp.spectralCfg.modDepth      = rawGlobal.spectralModDepth != nullptr ? rawGlobal.spectralModDepth->load (std::memory_order_relaxed) : 0.0f;
+    bp.spectralCfg.modFeedback   = rawGlobal.spectralModFb != nullptr ? rawGlobal.spectralModFb->load (std::memory_order_relaxed) : 0.45f;
+    bp.spectralCfg.magicAmt      = rawGlobal.magicAmt != nullptr ? rawGlobal.magicAmt->load (std::memory_order_relaxed) : 0.0f;
+
+    bp.runawayBoost    = (bp.degradeCfg.envWarpRunaway && bp.degradeCfg.envWarpAmt > 0.01f) ? (0.18f * bp.degradeCfg.envWarpAmt) : 0.0f;
+    bp.netWarpAmt      = rawGlobal.netWarpAmt != nullptr ? rawGlobal.netWarpAmt->load (std::memory_order_relaxed) : 0.0f;
+    bp.echorecSwellAmt = rawGlobal.echorecSwellAmt != nullptr ? rawGlobal.echorecSwellAmt->load (std::memory_order_relaxed) : 0.0f;
+    bp.brokenTapAmt    = rawGlobal.brokenTapAmt != nullptr ? rawGlobal.brokenTapAmt->load (std::memory_order_relaxed) : 0.0f;
+    bp.masterFuzz      = rawGlobal.masterFuzz != nullptr ? rawGlobal.masterFuzz->load (std::memory_order_relaxed) : 0.0f;
+
+    bp.combCfg.combEnable      = rawGlobal.combEnable != nullptr && rawGlobal.combEnable->load (std::memory_order_relaxed) > 0.5f;
+    bp.combCfg.combMidiNote    = rawGlobal.combMidiNote != nullptr ? juce::jlimit (24, 96, juce::roundToInt (rawGlobal.combMidiNote->load (std::memory_order_relaxed))) : 69;
+    bp.combCfg.combDecay       = rawGlobal.combDecay != nullptr ? rawGlobal.combDecay->load (std::memory_order_relaxed) : 0.84f;
+    bp.combCfg.combColor       = rawGlobal.combColor != nullptr ? rawGlobal.combColor->load (std::memory_order_relaxed) : 0.55f;
+    bp.combCfg.combGlimmer     = rawGlobal.combGlimmer != nullptr ? rawGlobal.combGlimmer->load (std::memory_order_relaxed) : 0.0f;
+    bp.combCfg.combModalAmt    = rawGlobal.combModalAmt != nullptr ? rawGlobal.combModalAmt->load (std::memory_order_relaxed) : 0.0f;
+    bp.combCfg.bbdStages       = rawGlobal.bbdStages != nullptr ? juce::jlimit (0, 6, juce::roundToInt (rawGlobal.bbdStages->load (std::memory_order_relaxed))) : 0;
+    bp.combCfg.bbdAaBypass     = rawGlobal.bbdAaBypass != nullptr && rawGlobal.bbdAaBypass->load (std::memory_order_relaxed) > 0.5f;
+    bp.combCfg.bbdClockBleed   = rawGlobal.bbdClockBleed != nullptr ? rawGlobal.bbdClockBleed->load (std::memory_order_relaxed) : 0.0f;
+    bp.combCfg.springMode      = rawGlobal.springMode != nullptr ? juce::jlimit (0, 2, juce::roundToInt (rawGlobal.springMode->load (std::memory_order_relaxed))) : 0;
+    bp.combCfg.springAmt       = rawGlobal.springAmt != nullptr ? rawGlobal.springAmt->load (std::memory_order_relaxed) : 0.0f;
+    bp.combCfg.tubeEnsembleAmt = rawGlobal.tubeEnsembleAmt != nullptr ? rawGlobal.tubeEnsembleAmt->load (std::memory_order_relaxed) : 0.0f;
+
+    bp.bentCfg.cdSkipAmt       = rawGlobal.cdSkipAmt != nullptr ? rawGlobal.cdSkipAmt->load (std::memory_order_relaxed) : 0.0f;
+    bp.bentCfg.cdSkipRateHz    = rawGlobal.cdSkipRateHz != nullptr ? rawGlobal.cdSkipRateHz->load (std::memory_order_relaxed) : 8.0f;
+    bp.bentCfg.cmosBendAmt     = rawGlobal.cmosBendAmt != nullptr ? rawGlobal.cmosBendAmt->load (std::memory_order_relaxed) : 0.0f;
+    bp.bentCfg.reelSplices     = rawGlobal.reelSplices != nullptr ? juce::jlimit (1, 8, juce::roundToInt (rawGlobal.reelSplices->load (std::memory_order_relaxed))) : 1;
+    bp.bentCfg.geneSize        = rawGlobal.geneSize != nullptr ? rawGlobal.geneSize->load (std::memory_order_relaxed) : 0.45f;
+    bp.bentCfg.geneSlide       = rawGlobal.geneSlide != nullptr ? rawGlobal.geneSlide->load (std::memory_order_relaxed) : 0.0f;
+    bp.bentCfg.sparScatter     = rawGlobal.sparScatter != nullptr ? rawGlobal.sparScatter->load (std::memory_order_relaxed) : 0.0f;
+    bp.bentCfg.ramMode         = rawGlobal.ramMode != nullptr ? juce::jlimit (0, 2, juce::roundToInt (rawGlobal.ramMode->load (std::memory_order_relaxed))) : 0;
+    bp.bentCfg.ramScrub        = rawGlobal.ramScrub != nullptr ? rawGlobal.ramScrub->load (std::memory_order_relaxed) : 0.0f;
+    bp.bentCfg.ramBend         = rawGlobal.ramBend != nullptr ? rawGlobal.ramBend->load (std::memory_order_relaxed) : 0.0f;
+    bp.bentCfg.halfSpeedBlur   = rawGlobal.halfSpeedBlur != nullptr ? rawGlobal.halfSpeedBlur->load (std::memory_order_relaxed) : 0.0f;
+    bp.bentCfg.overdubWear     = rawGlobal.overdubWear != nullptr ? rawGlobal.overdubWear->load (std::memory_order_relaxed) : 0.0f;
+    bp.bentCfg.motorInertia    = rawGlobal.motorInertia != nullptr ? rawGlobal.motorInertia->load (std::memory_order_relaxed) : 0.0f;
+    bp.bentCfg.dualPtChaos     = rawGlobal.dualPtChaos != nullptr ? rawGlobal.dualPtChaos->load (std::memory_order_relaxed) : 0.0f;
+    bp.bentCfg.chromaAmt       = rawGlobal.chromaAmt != nullptr ? rawGlobal.chromaAmt->load (std::memory_order_relaxed) : 0.0f;
+
+    bp.tapPitchResMode = rawGlobal.tapPitchResMode != nullptr ? juce::jlimit (0, 5, juce::roundToInt (rawGlobal.tapPitchResMode->load (std::memory_order_relaxed))) : 0;
+    bp.tapPitchResMix  = rawGlobal.tapPitchResMix != nullptr ? rawGlobal.tapPitchResMix->load (std::memory_order_relaxed) : 0.0f;
+    for (int p = 0; p < kNumPortals; ++p)
+    {
+        const auto pi = static_cast<size_t> (p);
+        bp.pSrc[pi] = rawGlobal.portalSrc[pi] != nullptr ? juce::jlimit (0, kMaxTaps - 1, juce::roundToInt (rawGlobal.portalSrc[pi]->load (std::memory_order_relaxed))) : 0;
+        bp.pDst[pi] = rawGlobal.portalDst[pi] != nullptr ? juce::jlimit (0, kMaxTaps - 1, juce::roundToInt (rawGlobal.portalDst[pi]->load (std::memory_order_relaxed))) : 0;
+        bp.pLvl[pi] = rawGlobal.portalLvl[pi] != nullptr ? juce::jlimit (0.0f, 0.95f, rawGlobal.portalLvl[pi]->load (std::memory_order_relaxed)) : 0.0f;
+        if (bp.pLvl[pi] > 0.001f)
+            bp.anyPortalActive = true;
+    }
+    bp.fbGateThreshDb  = rawGlobal.fbGateThreshDb != nullptr ? rawGlobal.fbGateThreshDb->load (std::memory_order_relaxed) : -72.0f;
+    bp.fbGateHoldMs    = rawGlobal.fbGateHoldMs != nullptr ? rawGlobal.fbGateHoldMs->load (std::memory_order_relaxed) : 45.0f;
+    bp.fbGateRelMs     = rawGlobal.fbGateRelMs != nullptr ? rawGlobal.fbGateRelMs->load (std::memory_order_relaxed) : 120.0f;
+    bp.fbReturnDelayMs = rawGlobal.fbReturnDelayMs != nullptr ? rawGlobal.fbReturnDelayMs->load (std::memory_order_relaxed) : 0.0f;
+    bp.fbReturnFeel    = rawGlobal.fbReturnFeel != nullptr ? rawGlobal.fbReturnFeel->load (std::memory_order_relaxed) : 0.0f;
+
+    bp.microCfg.microLoopMs      = rawGlobal.microLoopMs != nullptr ? rawGlobal.microLoopMs->load (std::memory_order_relaxed) : 60.0f;
+    bp.microCfg.microLoopMix     = rawGlobal.microLoopMix != nullptr ? rawGlobal.microLoopMix->load (std::memory_order_relaxed) : 0.0f;
+    bp.microCfg.dropperProb      = rawGlobal.dropperProb != nullptr ? rawGlobal.dropperProb->load (std::memory_order_relaxed) : 0.0f;
+    bp.microCfg.trimmerAmt       = rawGlobal.trimmerAmt != nullptr ? rawGlobal.trimmerAmt->load (std::memory_order_relaxed) : 0.0f;
+    bp.microCfg.stretchWeaveAmt  = rawGlobal.stretchWeaveAmt != nullptr ? rawGlobal.stretchWeaveAmt->load (std::memory_order_relaxed) : 0.0f;
+    bp.microCfg.slicerMode       = rawGlobal.slicerMode != nullptr ? juce::jlimit (0, 7, juce::roundToInt (rawGlobal.slicerMode->load (std::memory_order_relaxed))) : 0;
+    bp.microCfg.slicerDepth      = rawGlobal.slicerDepth != nullptr ? rawGlobal.slicerDepth->load (std::memory_order_relaxed) : 0.0f;
+    bp.microCfg.slicerRateHz     = rawGlobal.slicerRateHz != nullptr ? rawGlobal.slicerRateHz->load (std::memory_order_relaxed) : 4.0f;
+    bp.microCfg.tapScannerMode   = rawGlobal.tapScannerMode != nullptr ? juce::jlimit (0, 3, juce::roundToInt (rawGlobal.tapScannerMode->load (std::memory_order_relaxed))) : 0;
+    bp.microCfg.tapScannerRateHz = rawGlobal.tapScannerRateHz != nullptr ? rawGlobal.tapScannerRateHz->load (std::memory_order_relaxed) : 2.0f;
+
+    bp.playheadPitchMode = rawGlobal.playheadPitchMode != nullptr ? juce::jlimit (0, 2, juce::roundToInt (rawGlobal.playheadPitchMode->load (std::memory_order_relaxed))) : 0;
+    bp.cooperMode        = rawGlobal.cooperMode != nullptr ? juce::jlimit (0, 4, juce::roundToInt (rawGlobal.cooperMode->load (std::memory_order_relaxed))) : 0;
+    bp.cooperMix         = rawGlobal.cooperMix != nullptr ? rawGlobal.cooperMix->load (std::memory_order_relaxed) : 0.0f;
+    bp.adtEnable         = rawGlobal.adtEnable != nullptr && rawGlobal.adtEnable->load (std::memory_order_relaxed) > 0.5f;
+    bp.adtOffsetMs       = rawGlobal.adtOffsetMs != nullptr ? rawGlobal.adtOffsetMs->load (std::memory_order_relaxed) : 0.0f;
+    bp.adtRateHz         = rawGlobal.adtRateHz != nullptr ? rawGlobal.adtRateHz->load (std::memory_order_relaxed) : 0.45f;
+    bp.adtDepth          = rawGlobal.adtDepth != nullptr ? rawGlobal.adtDepth->load (std::memory_order_relaxed) : 0.35f;
+    bp.steedEqAmt        = rawGlobal.steedEqAmt != nullptr ? rawGlobal.steedEqAmt->load (std::memory_order_relaxed) : 0.0f;
+    bp.satinIps          = rawGlobal.satinIps != nullptr ? juce::jlimit (0, 5, juce::roundToInt (rawGlobal.satinIps->load (std::memory_order_relaxed))) : 0;
+    bp.satinAzimuthMs    = rawGlobal.satinAzimuthMs != nullptr ? rawGlobal.satinAzimuthMs->load (std::memory_order_relaxed) : 0.0f;
+    bp.satinCrosstalk    = rawGlobal.satinCrosstalk != nullptr ? rawGlobal.satinCrosstalk->load (std::memory_order_relaxed) : 0.0f;
+    bp.satinDolbyA       = rawGlobal.satinDolbyA != nullptr && rawGlobal.satinDolbyA->load (std::memory_order_relaxed) > 0.5f;
+
+    bp.memScanEnable     = rawGlobal.memScanEnable != nullptr && rawGlobal.memScanEnable->load (std::memory_order_relaxed) > 0.5f;
+    bp.memScanPos        = rawGlobal.memScanPos != nullptr ? rawGlobal.memScanPos->load (std::memory_order_relaxed) : 0.25f;
+    bp.memScanWander     = rawGlobal.memScanWander != nullptr ? rawGlobal.memScanWander->load (std::memory_order_relaxed) : 0.0f;
+    bp.memScanMix        = rawGlobal.memScanMix != nullptr ? rawGlobal.memScanMix->load (std::memory_order_relaxed) : 0.0f;
+    bp.midiPitchEnable   = rawGlobal.midiPitchEnable != nullptr && rawGlobal.midiPitchEnable->load (std::memory_order_relaxed) > 0.5f;
+    bp.apvtsMidiNote     = rawGlobal.midiPitchNote != nullptr ? juce::jlimit (24, 96, juce::roundToInt (rawGlobal.midiPitchNote->load (std::memory_order_relaxed))) : 60;
+    bp.midiPitchRoot     = rawGlobal.midiPitchRoot != nullptr ? juce::jlimit (24, 96, juce::roundToInt (rawGlobal.midiPitchRoot->load (std::memory_order_relaxed))) : 60;
+
+    bp.loopMemCfg.loopEditWindow  = rawGlobal.loopEditWindow != nullptr && rawGlobal.loopEditWindow->load (std::memory_order_relaxed) > 0.5f;
+    bp.loopMemCfg.loopStartTrimMs = rawGlobal.loopStartTrimMs != nullptr ? rawGlobal.loopStartTrimMs->load (std::memory_order_relaxed) : 0.0f;
+    bp.loopMemCfg.loopEndTrimMs   = rawGlobal.loopEndTrimMs != nullptr ? rawGlobal.loopEndTrimMs->load (std::memory_order_relaxed) : 0.0f;
+    bp.loopMemCfg.bufJumpMode     = rawGlobal.bufJumpMode != nullptr ? juce::jlimit (0, 3, juce::roundToInt (rawGlobal.bufJumpMode->load (std::memory_order_relaxed))) : 0;
+    bp.loopMemCfg.bufJumpRate     = rawGlobal.bufJumpRate != nullptr ? rawGlobal.bufJumpRate->load (std::memory_order_relaxed) : 2.0f;
+    bp.loopMemCfg.bufJumpProb     = rawGlobal.bufJumpProb != nullptr ? rawGlobal.bufJumpProb->load (std::memory_order_relaxed) : 0.5f;
+
+    bp.activeTaps = getActiveTapCount();
+    for (int i = 0; i < bp.activeTaps; ++i)
+    {
+        if (rawTaps[static_cast<size_t> (i)].solo->load (std::memory_order_relaxed) > 0.5f)
+        {
+            bp.anySolo = true;
+            break;
+        }
+    }
+    for (int r = 0; r < kNumRobots; ++r)
+    {
+        const auto idx = static_cast<size_t> (r);
+        const int rt = rawGlobal.robotTarget[idx] != nullptr ? juce::roundToInt (rawGlobal.robotTarget[idx]->load (std::memory_order_relaxed)) : 0;
+        const int rw = rawGlobal.robotWave[idx] != nullptr ? juce::roundToInt (rawGlobal.robotWave[idx]->load (std::memory_order_relaxed)) : 0;
+        const float rd = rawGlobal.robotDepth[idx] != nullptr ? rawGlobal.robotDepth[idx]->load (std::memory_order_relaxed) : 0.0f;
+        if ((rt != 0 || robotHasCustomTarget[idx].load (std::memory_order_relaxed)) && (rw == 1 || rw == 2) && std::abs (rd) > 0.002f)
+            bp.anyRobotUsesEnv = true;
+    }
 
     const bool useExtSc = rawGlobal.sidechainExt != nullptr
                           && rawGlobal.sidechainExt->load (std::memory_order_relaxed) > 0.5f;
@@ -957,11 +1824,19 @@ void MegaDelayProcessor::processInternal (juce::AudioBuffer<float>& buffer, juce
                                   : 0;
     const int scStartCh = (scBusChannels > 0) ? getChannelIndexInProcessBlockBuffer (true, 1, 0) : -1;
     const bool hasValidScBus = useExtSc && scBusChannels > 0 && scStartCh >= 0 && (scStartCh + scBusChannels) <= numHostCh;
+    const bool hasMidi = ! midi.isEmpty();
 
     int offset = 0;
     while (offset < totalSamples)
     {
-        const int chunk = juce::jmin (allocatedBlockSize, kMaxInternalChunk, totalSamples - offset);
+        const int chunk = juce::jmin (kMaxInternalChunk, totalSamples - offset);
+
+        if (hasMidi)
+        {
+            const int rangeStart = (offset == 0) ? std::numeric_limits<int>::min() : offset;
+            const int rangeEnd   = (offset + chunk >= totalSamples) ? std::numeric_limits<int>::max() : (offset + chunk);
+            processMidiRange (midi, rangeStart, rangeEnd, true);
+        }
 
         const float* inL = buffer.getReadPointer (0, offset);
         const float* inR = mainInChCount >= 2 ? buffer.getReadPointer (1, offset) : inL;
@@ -978,7 +1853,7 @@ void MegaDelayProcessor::processInternal (juce::AudioBuffer<float>& buffer, juce
             sidechainBuf.copyFrom (1, 0, scR, chunk);
         }
 
-        processChunk (chunk, getPlayHead(), isBypassed);
+        processChunk (chunk, activePlayHead, isBypassed, bp);
 
         buffer.copyFrom (0, offset, outScratchBuf, 0, 0, chunk);
         if (mainOutChCount >= 2)
@@ -1001,339 +1876,48 @@ void MegaDelayProcessor::processInternal (juce::AudioBuffer<float>& buffer, juce
     }
 }
 
-void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHead, bool isBypassed)
+void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHead, bool isBypassed, const BlockParamsSnapshot& bp)
 {
     if (safety.consumePanic())
-    {
-        clock.clear();
-        cooperCube.reset();
-        adtSteed.reset();
-        satinTape.reset();
-        rollingMemory.clear();
-        microSlicer.reset();
-        echorecSwell.reset();
-        karplusComb.reset();
-        rawBbdStages.reset();
-        springEnsemble.reset();
-        circuitBentReel.reset();
-        tapPitchBank.reset();
-        fbGateReturn.reset();
-        for (size_t p = 0; p < kNumPortals; ++p)
-        {
-            portalDelayRings[p].clear();
-            portalRingWrite[p] = 0;
-        }
-        for (size_t i = 0; i < kNumTaps; ++i)
-        {
-            portalTapHistory[i].clear();
-            portalDcX1[i] = { 0.0f, 0.0f };
-            portalDcY1[i] = { 0.0f, 0.0f };
-        }
-        dryPdcRing.clear();
-        dryPdcWritePos = 0;
-        preVstTapBuf.clear();
-        cleanWetAccum.clear();
-        cleanLastTapBuf.clear();
-        lastTapBuf.clear();
-        feedbackBuf.clear();
-        serialPrevBuf.clear();
-        wetAccum.clear();
-        routing.reset();
-        clearTapeSignalHistory();
-        clearPolyVoices();
-        safety.reset();
-        for (auto& tap : taps)
-            tap.reset();
-    }
-
-    const float masterTimeMs  = rawGlobal.timeMs->load (std::memory_order_relaxed);
-    const float baseFeedback  = rawGlobal.feedback->load (std::memory_order_relaxed);
-    const float mixAmt        = rawGlobal.mix->load (std::memory_order_relaxed);
-    const bool killDry        = rawGlobal.killDry->load (std::memory_order_relaxed) > 0.5f;
-    const bool fbAllTaps      = rawGlobal.fbAllTaps != nullptr && rawGlobal.fbAllTaps->load (std::memory_order_relaxed) > 0.5f;
-
-    const int spacingMode     = rawGlobal.spacingMode != nullptr ? juce::roundToInt (rawGlobal.spacingMode->load (std::memory_order_relaxed)) : 0;
-    const float taperAmt      = rawGlobal.taper != nullptr ? rawGlobal.taper->load (std::memory_order_relaxed) : 0.0f;
-    const float dragAmt       = rawGlobal.drag != nullptr ? rawGlobal.drag->load (std::memory_order_relaxed) : 0.0f;
-    const int preampModel     = rawGlobal.preampModel != nullptr ? juce::roundToInt (rawGlobal.preampModel->load (std::memory_order_relaxed)) : 0;
-    const float preampDrive   = rawGlobal.preampDrive != nullptr ? rawGlobal.preampDrive->load (std::memory_order_relaxed) : 0.0f;
-    const float inputSwell    = rawGlobal.inputSwell != nullptr ? rawGlobal.inputSwell->load (std::memory_order_relaxed) : 0.0f;
-    const int dacModel        = rawGlobal.dacModel != nullptr ? juce::roundToInt (rawGlobal.dacModel->load (std::memory_order_relaxed)) : 0;
-    const int clockMult       = rawGlobal.clockMult != nullptr ? juce::roundToInt (rawGlobal.clockMult->load (std::memory_order_relaxed)) : 0;
-    const float duckAmt       = rawGlobal.duck != nullptr ? rawGlobal.duck->load (std::memory_order_relaxed) : 0.0f;
-    const bool fbComp         = rawGlobal.fbComp != nullptr && rawGlobal.fbComp->load (std::memory_order_relaxed) > 0.5f;
-    const bool freezeEnabled  = rawGlobal.freeze != nullptr && rawGlobal.freeze->load (std::memory_order_relaxed) > 0.5f;
-    const bool delayOff       = rawGlobal.delayOff != nullptr && rawGlobal.delayOff->load (std::memory_order_relaxed) > 0.5f;
-    const int xoverMode       = rawGlobal.xoverMode != nullptr ? juce::roundToInt (rawGlobal.xoverMode->load (std::memory_order_relaxed)) : 0;
-    const float xoverFreqHz   = rawGlobal.xoverFreq != nullptr ? rawGlobal.xoverFreq->load (std::memory_order_relaxed) : 350.0f;
-    const int stereoMode      = rawGlobal.stereoMode != nullptr ? juce::roundToInt (rawGlobal.stereoMode->load (std::memory_order_relaxed)) : 0;
-    const float stereoWidth   = rawGlobal.stereoWidth != nullptr ? rawGlobal.stereoWidth->load (std::memory_order_relaxed) : 1.0f;
-    const float grooveSwing   = rawGlobal.grooveSwing != nullptr ? rawGlobal.grooveSwing->load (std::memory_order_relaxed) : 0.0f;
-    const float grooveFeel    = rawGlobal.grooveFeel != nullptr ? rawGlobal.grooveFeel->load (std::memory_order_relaxed) : 0.0f;
-    const float tapSpread     = rawGlobal.tapSpread != nullptr ? rawGlobal.tapSpread->load (std::memory_order_relaxed) : 1.0f;
-    const float tapSkew       = rawGlobal.tapSkew != nullptr ? rawGlobal.tapSkew->load (std::memory_order_relaxed) : 0.0f;
-    const float tapRandom     = rawGlobal.tapRandom != nullptr ? rawGlobal.tapRandom->load (std::memory_order_relaxed) : 0.0f;
-    const int freezeMode      = rawGlobal.freezeMode != nullptr ? juce::roundToInt (rawGlobal.freezeMode->load (std::memory_order_relaxed)) : 0;
-    const bool loopHalfSpeed  = rawGlobal.loopHalfSpeed != nullptr && rawGlobal.loopHalfSpeed->load (std::memory_order_relaxed) > 0.5f;
-    const bool loopReverse    = rawGlobal.loopReverse != nullptr && rawGlobal.loopReverse->load (std::memory_order_relaxed) > 0.5f;
-    const int eraMode         = rawGlobal.eraMode != nullptr ? juce::roundToInt (rawGlobal.eraMode->load (std::memory_order_relaxed)) : 0;
-    const float baseDensity   = rawGlobal.echoDensity != nullptr ? rawGlobal.echoDensity->load (std::memory_order_relaxed) : 0.0f;
-
-    // Zone B expansion parameters (#1, #2, #3, #11, #26)
-    const bool tempoSync      = rawGlobal.tempoSync != nullptr && rawGlobal.tempoSync->load (std::memory_order_relaxed) > 0.5f;
-    const int accentCurve     = rawGlobal.accentCurve != nullptr ? juce::roundToInt (rawGlobal.accentCurve->load (std::memory_order_relaxed)) : 0;
-    const float accentDepth   = rawGlobal.accentDepth != nullptr ? rawGlobal.accentDepth->load (std::memory_order_relaxed) : 0.5f;
-    const float delaySlewMs   = rawGlobal.delaySlewMs != nullptr ? rawGlobal.delaySlewMs->load (std::memory_order_relaxed) : 50.0f;
-    const float rubberSlewMs  = rawGlobal.rubberSlewMs != nullptr ? rawGlobal.rubberSlewMs->load (std::memory_order_relaxed) : 140.0f;
-    const float mashAmt       = rawGlobal.mashAmount != nullptr ? juce::jlimit (0.0f, 1.0f, rawGlobal.mashAmount->load (std::memory_order_relaxed)) : 0.0f;
-
-    const int scaleMode       = rawGlobal.scaleMode != nullptr ? juce::roundToInt (rawGlobal.scaleMode->load (std::memory_order_relaxed)) : 0;
-    const int scaleRoot       = rawGlobal.scaleRoot != nullptr ? juce::roundToInt (rawGlobal.scaleRoot->load (std::memory_order_relaxed)) : 0;
-    const float octSubMix     = rawGlobal.octSubMix != nullptr ? rawGlobal.octSubMix->load (std::memory_order_relaxed) : 0.0f;
-    const float octUp1Mix     = rawGlobal.octUp1Mix != nullptr ? rawGlobal.octUp1Mix->load (std::memory_order_relaxed) : 0.0f;
-    const float octUp2Mix     = rawGlobal.octUp2Mix != nullptr ? rawGlobal.octUp2Mix->load (std::memory_order_relaxed) : 0.0f;
-
-    const float fbEqFreq      = rawGlobal.fbEqFreq != nullptr ? rawGlobal.fbEqFreq->load (std::memory_order_relaxed) : 1000.0f;
-    const float fbEqQ         = rawGlobal.fbEqQ != nullptr ? rawGlobal.fbEqQ->load (std::memory_order_relaxed) : 1.0f;
-    const float fbEqGainDb    = rawGlobal.fbEqGainDb != nullptr ? rawGlobal.fbEqGainDb->load (std::memory_order_relaxed) : 0.0f;
-    const float tiltEqDb      = rawGlobal.tiltEqDb != nullptr ? rawGlobal.tiltEqDb->load (std::memory_order_relaxed) : 0.0f;
-    const float sweepRateHz   = rawGlobal.sweepRateHz != nullptr ? rawGlobal.sweepRateHz->load (std::memory_order_relaxed) : 0.8f;
-    const float baseSweepD    = rawGlobal.sweepDepth != nullptr ? rawGlobal.sweepDepth->load (std::memory_order_relaxed) : 0.0f;
-    const float autopanRateHz = rawGlobal.autopanRateHz != nullptr ? rawGlobal.autopanRateHz->load (std::memory_order_relaxed) : 0.6f;
-    const float autopanDepth  = rawGlobal.autopanDepth != nullptr ? rawGlobal.autopanDepth->load (std::memory_order_relaxed) : 0.0f;
-    const float diffSize      = rawGlobal.diffSize != nullptr ? rawGlobal.diffSize->load (std::memory_order_relaxed) : 1.0f;
-    const float diffModRate   = rawGlobal.diffModRate != nullptr ? rawGlobal.diffModRate->load (std::memory_order_relaxed) : 0.51f;
-    const float diffModDepth  = rawGlobal.diffModDepth != nullptr ? rawGlobal.diffModDepth->load (std::memory_order_relaxed) : 0.25f;
-    const float slurmAmt      = rawGlobal.slurmAmt != nullptr ? rawGlobal.slurmAmt->load (std::memory_order_relaxed) : 0.0f;
-    const float recPanAmt     = rawGlobal.recPanAmt != nullptr ? rawGlobal.recPanAmt->load (std::memory_order_relaxed) : 0.0f;
-    const float stereoRatio   = rawGlobal.stereoRatio != nullptr ? rawGlobal.stereoRatio->load (std::memory_order_relaxed) : 1.0f;
-    const float stereoSpread  = rawGlobal.stereoSpreadMs != nullptr ? rawGlobal.stereoSpreadMs->load (std::memory_order_relaxed) : 0.0f;
-    const int wetPhaseMode    = rawGlobal.wetPhaseMode != nullptr ? juce::roundToInt (rawGlobal.wetPhaseMode->load (std::memory_order_relaxed)) : 0;
-
-    const int psModMode       = rawGlobal.psModMode != nullptr ? juce::roundToInt (rawGlobal.psModMode->load (std::memory_order_relaxed)) : 0;
-    const float psModRateHz   = rawGlobal.psModRateHz != nullptr ? rawGlobal.psModRateHz->load (std::memory_order_relaxed) : 0.4f;
-    const float psModDepth    = rawGlobal.psModDepth != nullptr ? rawGlobal.psModDepth->load (std::memory_order_relaxed) : 0.0f;
-    const bool directLoopTopo = rawGlobal.loopTopology != nullptr && juce::roundToInt (rawGlobal.loopTopology->load (std::memory_order_relaxed)) == 1;
-    const float shThreshold   = rawGlobal.shThreshold != nullptr ? rawGlobal.shThreshold->load (std::memory_order_relaxed) : 0.15f;
-    const bool looperPostFx   = rawGlobal.looperPostFx != nullptr && rawGlobal.looperPostFx->load (std::memory_order_relaxed) > 0.5f;
-    const float tapeAge       = rawGlobal.tapeAge != nullptr ? rawGlobal.tapeAge->load (std::memory_order_relaxed) : 0.0f;
-    const float driveNoise    = rawGlobal.driveNoise != nullptr ? rawGlobal.driveNoise->load (std::memory_order_relaxed) : 0.0f;
-    const bool companderOn    = rawGlobal.companderOn != nullptr && rawGlobal.companderOn->load (std::memory_order_relaxed) > 0.5f;
-
-    const int envTarget       = rawGlobal.envFollowTarget != nullptr ? juce::roundToInt (rawGlobal.envFollowTarget->load (std::memory_order_relaxed)) : 0;
-    const float envDepth      = rawGlobal.envFollowDepth != nullptr ? rawGlobal.envFollowDepth->load (std::memory_order_relaxed) : 0.0f;
-    const float fbPolarity    = rawGlobal.fbPolarity != nullptr ? rawGlobal.fbPolarity->load (std::memory_order_relaxed) : 1.0f;
-    const float crossFb       = rawGlobal.crossFeedback != nullptr ? rawGlobal.crossFeedback->load (std::memory_order_relaxed) : 0.0f;
-    const int leftDivIdx      = rawGlobal.leftClockDiv != nullptr ? juce::jlimit (0, kNumLrClockDivs - 1, juce::roundToInt (rawGlobal.leftClockDiv->load (std::memory_order_relaxed))) : 3;
-    const int rightDivIdx     = rawGlobal.rightClockDiv != nullptr ? juce::jlimit (0, kNumLrClockDivs - 1, juce::roundToInt (rawGlobal.rightClockDiv->load (std::memory_order_relaxed))) : 3;
-    const float leftClkRate   = kLrClockDivTable[static_cast<size_t> (leftDivIdx)].multiplier;
-    const float rightClkRate  = kLrClockDivTable[static_cast<size_t> (rightDivIdx)].multiplier;
-    const bool fadeTimeMode   = rawGlobal.timeChangeMode != nullptr && juce::roundToInt (rawGlobal.timeChangeMode->load (std::memory_order_relaxed)) == 1;
-
-    // DAW BPM Transport Sync with clean fallback to timeMs when host does not report BPM
-    double effectiveBpm = 120.0;
-    bool useHostSync = false;
-    if (activePlayHead != nullptr)
-    {
-        if (const auto pos = activePlayHead->getPosition())
-        {
-            if (const auto bpmOpt = pos->getBpm())
-            {
-                if (std::isfinite (*bpmOpt) && *bpmOpt >= 20.0 && *bpmOpt <= 400.0)
-                {
-                    effectiveBpm = *bpmOpt;
-                    lastHostBpm.store (effectiveBpm, std::memory_order_relaxed);
-                    hostBpmValid.store (true, std::memory_order_relaxed);
-                    useHostSync = tempoSync;
-                }
-                else
-                {
-                    hostBpmValid.store (false, std::memory_order_relaxed);
-                }
-            }
-            else
-            {
-                hostBpmValid.store (false, std::memory_order_relaxed);
-            }
-        }
-        else
-        {
-            hostBpmValid.store (false, std::memory_order_relaxed);
-        }
-    }
-    else
-    {
-        hostBpmValid.store (false, std::memory_order_relaxed);
-    }
+        clearAllDelayState (true);
 
     const bool rubHeld   = momentaryRubber.load (std::memory_order_relaxed);
     const bool brakeHeld = momentaryBrake.load (std::memory_order_relaxed);
     const bool warpHeld  = momentaryWarp.load (std::memory_order_relaxed);
     const bool fsrHeld   = momentaryFsrDrop.load (std::memory_order_relaxed);
 
-    // Zone C Wave 1 (#6, #7, #8) POD configs
-    Layer1Clock::ClockModConfig clockModCfg;
-    clockModCfg.waveMode   = rawGlobal.clockModWave != nullptr ? juce::roundToInt (rawGlobal.clockModWave->load (std::memory_order_relaxed)) : 0;
-    clockModCfg.rateHz     = rawGlobal.clockModRate != nullptr ? rawGlobal.clockModRate->load (std::memory_order_relaxed) : 1.1f;
-    clockModCfg.depth      = rawGlobal.clockModDepth != nullptr ? rawGlobal.clockModDepth->load (std::memory_order_relaxed) : 0.0f;
-    clockModCfg.shape      = rawGlobal.clockModShape != nullptr ? rawGlobal.clockModShape->load (std::memory_order_relaxed) : 0.0f;
-    clockModCfg.randRatio  = rawGlobal.clockModRand != nullptr ? rawGlobal.clockModRand->load (std::memory_order_relaxed) : 0.0f;
-    clockModCfg.glideMs    = rawGlobal.clockModGlide != nullptr ? rawGlobal.clockModGlide->load (std::memory_order_relaxed) : 40.0f;
-    clockModCfg.overModIdx = rawGlobal.overModScale != nullptr ? juce::roundToInt (rawGlobal.overModScale->load (std::memory_order_relaxed)) : 0;
-    clockModCfg.vcoFactor      = rawGlobal.vcoFactor != nullptr ? rawGlobal.vcoFactor->load (std::memory_order_relaxed) : 1.0f;
-    clockModCfg.selfFmAmt      = rawGlobal.selfFmAmt != nullptr ? rawGlobal.selfFmAmt->load (std::memory_order_relaxed) : 0.0f;
-    clockModCfg.stereoPhaseDeg = rawGlobal.clockModStereoPhase != nullptr ? rawGlobal.clockModStereoPhase->load (std::memory_order_relaxed) : 0.0f;
+    Layer1Clock::DegradeConfig degradeCfg = bp.degradeCfg;
+    degradeCfg.fsrClockDrop = fsrHeld;
 
-    Layer1Clock::DegradeConfig degradeCfg;
-    degradeCfg.envWarpAmt     = rawGlobal.envWarpAmt != nullptr ? rawGlobal.envWarpAmt->load (std::memory_order_relaxed) : 0.0f;
-    degradeCfg.envWarpThresh  = rawGlobal.envWarpThresh != nullptr ? rawGlobal.envWarpThresh->load (std::memory_order_relaxed) : 0.25f;
-    degradeCfg.envWarpRunaway = rawGlobal.envWarpRunaway != nullptr && rawGlobal.envWarpRunaway->load (std::memory_order_relaxed) > 0.5f;
-    degradeCfg.degradeAmt     = rawGlobal.degradeAmt != nullptr ? rawGlobal.degradeAmt->load (std::memory_order_relaxed) : 0.0f;
-    degradeCfg.bitCrushBits   = rawGlobal.bitCrushBits != nullptr ? rawGlobal.bitCrushBits->load (std::memory_order_relaxed) : 24.0f;
-    degradeCfg.vhsScrape      = rawGlobal.vhsScrape != nullptr ? rawGlobal.vhsScrape->load (std::memory_order_relaxed) : 0.0f;
-    degradeCfg.burnTape       = rawGlobal.burnTape != nullptr ? rawGlobal.burnTape->load (std::memory_order_relaxed) : 0.0f;
-    degradeCfg.revTremAmt     = rawGlobal.revTremAmt != nullptr ? rawGlobal.revTremAmt->load (std::memory_order_relaxed) : 0.0f;
-    degradeCfg.spliceClick    = rawGlobal.spliceClick != nullptr ? rawGlobal.spliceClick->load (std::memory_order_relaxed) : 0.0f;
-    degradeCfg.fsrClockDrop   = fsrHeld;
-    degradeCfg.tapeDropouts   = rawGlobal.tapeDropouts != nullptr ? rawGlobal.tapeDropouts->load (std::memory_order_relaxed) : 0.0f;
-    degradeCfg.tapeDust       = rawGlobal.tapeDust != nullptr ? rawGlobal.tapeDust->load (std::memory_order_relaxed) : 0.0f;
-
-    Layer4Safety::SpectralFxConfig spectralCfg;
-    spectralCfg.freqShiftHz   = rawGlobal.freqShiftHz != nullptr ? rawGlobal.freqShiftHz->load (std::memory_order_relaxed) : 0.0f;
-    spectralCfg.freqShiftMode = rawGlobal.freqShiftMode != nullptr ? juce::roundToInt (rawGlobal.freqShiftMode->load (std::memory_order_relaxed)) : 0;
-    spectralCfg.freqShiftMix  = rawGlobal.freqShiftMix != nullptr ? rawGlobal.freqShiftMix->load (std::memory_order_relaxed) : 1.0f;
-    spectralCfg.ghostAmt      = rawGlobal.ghostAmt != nullptr ? rawGlobal.ghostAmt->load (std::memory_order_relaxed) : 0.0f;
-    spectralCfg.ghostDetuneHz = rawGlobal.ghostDetuneHz != nullptr ? rawGlobal.ghostDetuneHz->load (std::memory_order_relaxed) : 6.5f;
-    spectralCfg.modMode       = rawGlobal.spectralModMode != nullptr ? juce::roundToInt (rawGlobal.spectralModMode->load (std::memory_order_relaxed)) : 0;
-    spectralCfg.modRateHz     = rawGlobal.spectralModRate != nullptr ? rawGlobal.spectralModRate->load (std::memory_order_relaxed) : 0.35f;
-    spectralCfg.modDepth      = rawGlobal.spectralModDepth != nullptr ? rawGlobal.spectralModDepth->load (std::memory_order_relaxed) : 0.0f;
-    spectralCfg.modFeedback   = rawGlobal.spectralModFb != nullptr ? rawGlobal.spectralModFb->load (std::memory_order_relaxed) : 0.45f;
-    spectralCfg.magicAmt      = rawGlobal.magicAmt != nullptr ? rawGlobal.magicAmt->load (std::memory_order_relaxed) : 0.0f;
-
-    const float runawayBoost = (degradeCfg.envWarpRunaway && degradeCfg.envWarpAmt > 0.01f) ? (0.18f * degradeCfg.envWarpAmt) : 0.0f;
-    const float netWarpAmt   = rawGlobal.netWarpAmt != nullptr ? rawGlobal.netWarpAmt->load (std::memory_order_relaxed) : 0.0f;
-    const float echorecSwellAmt = rawGlobal.echorecSwellAmt != nullptr ? rawGlobal.echorecSwellAmt->load (std::memory_order_relaxed) : 0.0f;
-    const float brokenTapAmt = rawGlobal.brokenTapAmt != nullptr ? rawGlobal.brokenTapAmt->load (std::memory_order_relaxed) : 0.0f;
-    const float masterFuzz   = rawGlobal.masterFuzz != nullptr ? rawGlobal.masterFuzz->load (std::memory_order_relaxed) : 0.0f;
-
-    // Zone C (#27, #28, #29) POD configs
-    CombBbdSpringConfig combCfg;
-    combCfg.combEnable      = rawGlobal.combEnable != nullptr && rawGlobal.combEnable->load (std::memory_order_relaxed) > 0.5f;
-    combCfg.combMidiNote    = rawGlobal.combMidiNote != nullptr ? juce::jlimit (24, 96, juce::roundToInt (rawGlobal.combMidiNote->load (std::memory_order_relaxed))) : 69;
-    combCfg.combDecay       = rawGlobal.combDecay != nullptr ? rawGlobal.combDecay->load (std::memory_order_relaxed) : 0.84f;
-    combCfg.combColor       = rawGlobal.combColor != nullptr ? rawGlobal.combColor->load (std::memory_order_relaxed) : 0.55f;
-    combCfg.combGlimmer     = rawGlobal.combGlimmer != nullptr ? rawGlobal.combGlimmer->load (std::memory_order_relaxed) : 0.0f;
-    combCfg.combModalAmt    = rawGlobal.combModalAmt != nullptr ? rawGlobal.combModalAmt->load (std::memory_order_relaxed) : 0.0f;
-    combCfg.bbdStages       = rawGlobal.bbdStages != nullptr ? juce::jlimit (0, 6, juce::roundToInt (rawGlobal.bbdStages->load (std::memory_order_relaxed))) : 0;
-    combCfg.bbdAaBypass     = rawGlobal.bbdAaBypass != nullptr && rawGlobal.bbdAaBypass->load (std::memory_order_relaxed) > 0.5f;
-    combCfg.bbdClockBleed   = rawGlobal.bbdClockBleed != nullptr ? rawGlobal.bbdClockBleed->load (std::memory_order_relaxed) : 0.0f;
-    combCfg.springMode      = rawGlobal.springMode != nullptr ? juce::jlimit (0, 2, juce::roundToInt (rawGlobal.springMode->load (std::memory_order_relaxed))) : 0;
-    combCfg.springAmt       = rawGlobal.springAmt != nullptr ? rawGlobal.springAmt->load (std::memory_order_relaxed) : 0.0f;
-    combCfg.tubeEnsembleAmt = rawGlobal.tubeEnsembleAmt != nullptr ? rawGlobal.tubeEnsembleAmt->load (std::memory_order_relaxed) : 0.0f;
-
-    CircuitBentReelConfig bentCfg;
-    bentCfg.cdSkipAmt       = rawGlobal.cdSkipAmt != nullptr ? rawGlobal.cdSkipAmt->load (std::memory_order_relaxed) : 0.0f;
-    bentCfg.cdSkipRateHz    = rawGlobal.cdSkipRateHz != nullptr ? rawGlobal.cdSkipRateHz->load (std::memory_order_relaxed) : 8.0f;
-    bentCfg.cmosBendAmt     = rawGlobal.cmosBendAmt != nullptr ? rawGlobal.cmosBendAmt->load (std::memory_order_relaxed) : 0.0f;
-    bentCfg.reelSplices     = rawGlobal.reelSplices != nullptr ? juce::jlimit (1, 8, juce::roundToInt (rawGlobal.reelSplices->load (std::memory_order_relaxed))) : 1;
-    bentCfg.geneSize        = rawGlobal.geneSize != nullptr ? rawGlobal.geneSize->load (std::memory_order_relaxed) : 0.45f;
-    bentCfg.geneSlide       = rawGlobal.geneSlide != nullptr ? rawGlobal.geneSlide->load (std::memory_order_relaxed) : 0.0f;
-    bentCfg.sparScatter     = rawGlobal.sparScatter != nullptr ? rawGlobal.sparScatter->load (std::memory_order_relaxed) : 0.0f;
-    bentCfg.ramMode         = rawGlobal.ramMode != nullptr ? juce::jlimit (0, 2, juce::roundToInt (rawGlobal.ramMode->load (std::memory_order_relaxed))) : 0;
-    bentCfg.ramScrub        = rawGlobal.ramScrub != nullptr ? rawGlobal.ramScrub->load (std::memory_order_relaxed) : 0.0f;
-    bentCfg.ramBend         = rawGlobal.ramBend != nullptr ? rawGlobal.ramBend->load (std::memory_order_relaxed) : 0.0f;
-    bentCfg.halfSpeedBlur   = rawGlobal.halfSpeedBlur != nullptr ? rawGlobal.halfSpeedBlur->load (std::memory_order_relaxed) : 0.0f;
-    bentCfg.overdubWear     = rawGlobal.overdubWear != nullptr ? rawGlobal.overdubWear->load (std::memory_order_relaxed) : 0.0f;
-    bentCfg.motorInertia    = rawGlobal.motorInertia != nullptr ? rawGlobal.motorInertia->load (std::memory_order_relaxed) : 0.0f;
-    bentCfg.dualPtChaos     = rawGlobal.dualPtChaos != nullptr ? rawGlobal.dualPtChaos->load (std::memory_order_relaxed) : 0.0f;
-    bentCfg.chromaAmt       = rawGlobal.chromaAmt != nullptr ? rawGlobal.chromaAmt->load (std::memory_order_relaxed) : 0.0f;
-
-    const int tapPitchResMode = rawGlobal.tapPitchResMode != nullptr ? juce::jlimit (0, 5, juce::roundToInt (rawGlobal.tapPitchResMode->load (std::memory_order_relaxed))) : 0;
-    const float tapPitchResMix = rawGlobal.tapPitchResMix != nullptr ? rawGlobal.tapPitchResMix->load (std::memory_order_relaxed) : 0.0f;
-    std::array<int, kNumPortals> pSrc {}, pDst {};
-    std::array<float, kNumPortals> pLvl {};
-    bool anyPortalActive = false;
-    for (int p = 0; p < kNumPortals; ++p)
-    {
-        const auto pi = static_cast<size_t> (p);
-        pSrc[pi] = rawGlobal.portalSrc[pi] != nullptr ? juce::jlimit (0, kMaxTaps - 1, juce::roundToInt (rawGlobal.portalSrc[pi]->load (std::memory_order_relaxed))) : 0;
-        pDst[pi] = rawGlobal.portalDst[pi] != nullptr ? juce::jlimit (0, kMaxTaps - 1, juce::roundToInt (rawGlobal.portalDst[pi]->load (std::memory_order_relaxed))) : 0;
-        pLvl[pi] = rawGlobal.portalLvl[pi] != nullptr ? juce::jlimit (0.0f, 0.95f, rawGlobal.portalLvl[pi]->load (std::memory_order_relaxed)) : 0.0f;
-        if (pLvl[pi] > 0.001f)
-            anyPortalActive = true;
-    }
-    const float fbGateThreshDb  = rawGlobal.fbGateThreshDb != nullptr ? rawGlobal.fbGateThreshDb->load (std::memory_order_relaxed) : -72.0f;
-    const float fbGateHoldMs    = rawGlobal.fbGateHoldMs != nullptr ? rawGlobal.fbGateHoldMs->load (std::memory_order_relaxed) : 45.0f;
-    const float fbGateRelMs     = rawGlobal.fbGateRelMs != nullptr ? rawGlobal.fbGateRelMs->load (std::memory_order_relaxed) : 120.0f;
-    const float fbReturnDelayMs = rawGlobal.fbReturnDelayMs != nullptr ? rawGlobal.fbReturnDelayMs->load (std::memory_order_relaxed) : 0.0f;
-    const float fbReturnFeel    = rawGlobal.fbReturnFeel != nullptr ? rawGlobal.fbReturnFeel->load (std::memory_order_relaxed) : 0.0f;
-
-    MicroLoopSlicerConfig microCfg;
-    microCfg.microLoopMs      = rawGlobal.microLoopMs != nullptr ? rawGlobal.microLoopMs->load (std::memory_order_relaxed) : 60.0f;
-    microCfg.microLoopMix     = rawGlobal.microLoopMix != nullptr ? rawGlobal.microLoopMix->load (std::memory_order_relaxed) : 0.0f;
-    microCfg.dropperProb      = rawGlobal.dropperProb != nullptr ? rawGlobal.dropperProb->load (std::memory_order_relaxed) : 0.0f;
-    microCfg.trimmerAmt       = rawGlobal.trimmerAmt != nullptr ? rawGlobal.trimmerAmt->load (std::memory_order_relaxed) : 0.0f;
-    microCfg.stretchWeaveAmt  = rawGlobal.stretchWeaveAmt != nullptr ? rawGlobal.stretchWeaveAmt->load (std::memory_order_relaxed) : 0.0f;
-    microCfg.slicerMode       = rawGlobal.slicerMode != nullptr ? juce::jlimit (0, 7, juce::roundToInt (rawGlobal.slicerMode->load (std::memory_order_relaxed))) : 0;
-    microCfg.slicerDepth      = rawGlobal.slicerDepth != nullptr ? rawGlobal.slicerDepth->load (std::memory_order_relaxed) : 0.0f;
-    microCfg.slicerRateHz     = rawGlobal.slicerRateHz != nullptr ? rawGlobal.slicerRateHz->load (std::memory_order_relaxed) : 4.0f;
-    microCfg.tapScannerMode   = rawGlobal.tapScannerMode != nullptr ? juce::jlimit (0, 3, juce::roundToInt (rawGlobal.tapScannerMode->load (std::memory_order_relaxed))) : 0;
-    microCfg.tapScannerRateHz = rawGlobal.tapScannerRateHz != nullptr ? rawGlobal.tapScannerRateHz->load (std::memory_order_relaxed) : 2.0f;
-
-    const float mashFb   = juce::jlimit (0.0f, 1.18f, baseFeedback + 0.35f * mashAmt + runawayBoost);
+    const float mashFb      = juce::jlimit (0.0f, 1.18f, bp.baseFeedback + 0.35f * bp.mashAmt + bp.runawayBoost);
     const float feedbackAmt = warpHeld ? juce::jmax (mashFb, 1.12f) : mashFb;
-    const float echoDensity = juce::jlimit (0.0f, 1.0f, juce::jmax (baseDensity + 0.30f * mashAmt, juce::jmax (spectralCfg.ghostAmt * 0.55f, netWarpAmt * 0.65f)));
-    const float sweepDepth  = juce::jlimit (0.0f, 1.0f, baseSweepD + 0.25f * mashAmt);
+    const float echoDensity = juce::jlimit (0.0f, 1.0f, juce::jmax (bp.baseDensity + 0.30f * bp.mashAmt, juce::jmax (bp.spectralCfg.ghostAmt * 0.55f, bp.netWarpAmt * 0.65f)));
+    const float sweepDepth  = juce::jlimit (0.0f, 1.0f, bp.baseSweepD + 0.25f * bp.mashAmt);
 
     const double sr = clock.getSampleRate();
-    const int activeTaps = getActiveTapCount();
-    routing.setDelaySlewMs (delaySlewMs);
+    const int activeTaps = bp.activeTaps;
+    routing.setDelaySlewMs (bp.delaySlewMs);
 
-    // Zone C (#4 & #5) Physics & Memory Lab parameters
-    const int playheadPitchMode = rawGlobal.playheadPitchMode != nullptr ? juce::jlimit (0, 2, juce::roundToInt (rawGlobal.playheadPitchMode->load (std::memory_order_relaxed))) : 0;
-    const int cooperMode        = rawGlobal.cooperMode != nullptr ? juce::jlimit (0, 4, juce::roundToInt (rawGlobal.cooperMode->load (std::memory_order_relaxed))) : 0;
-    const float cooperMix       = rawGlobal.cooperMix != nullptr ? rawGlobal.cooperMix->load (std::memory_order_relaxed) : 0.0f;
-    const bool adtEnable        = rawGlobal.adtEnable != nullptr && rawGlobal.adtEnable->load (std::memory_order_relaxed) > 0.5f;
-    const float adtOffsetMs     = rawGlobal.adtOffsetMs != nullptr ? rawGlobal.adtOffsetMs->load (std::memory_order_relaxed) : 0.0f;
-    const float adtRateHz       = rawGlobal.adtRateHz != nullptr ? rawGlobal.adtRateHz->load (std::memory_order_relaxed) : 0.45f;
-    const float adtDepth        = rawGlobal.adtDepth != nullptr ? rawGlobal.adtDepth->load (std::memory_order_relaxed) : 0.35f;
-    const float steedEqAmt      = rawGlobal.steedEqAmt != nullptr ? rawGlobal.steedEqAmt->load (std::memory_order_relaxed) : 0.0f;
-    const int satinIps          = rawGlobal.satinIps != nullptr ? juce::jlimit (0, 5, juce::roundToInt (rawGlobal.satinIps->load (std::memory_order_relaxed))) : 0;
-    const float satinAzimuthMs  = rawGlobal.satinAzimuthMs != nullptr ? rawGlobal.satinAzimuthMs->load (std::memory_order_relaxed) : 0.0f;
-    const float satinCrosstalk  = rawGlobal.satinCrosstalk != nullptr ? rawGlobal.satinCrosstalk->load (std::memory_order_relaxed) : 0.0f;
-    const bool satinDolbyA      = rawGlobal.satinDolbyA != nullptr && rawGlobal.satinDolbyA->load (std::memory_order_relaxed) > 0.5f;
-
-    const bool memScanEnable    = rawGlobal.memScanEnable != nullptr && rawGlobal.memScanEnable->load (std::memory_order_relaxed) > 0.5f;
-    const float memScanPos      = rawGlobal.memScanPos != nullptr ? rawGlobal.memScanPos->load (std::memory_order_relaxed) : 0.25f;
-    const float memScanWander   = rawGlobal.memScanWander != nullptr ? rawGlobal.memScanWander->load (std::memory_order_relaxed) : 0.0f;
-    const float memScanMix      = rawGlobal.memScanMix != nullptr ? rawGlobal.memScanMix->load (std::memory_order_relaxed) : 0.0f;
-    const bool midiPitchEnable  = rawGlobal.midiPitchEnable != nullptr && rawGlobal.midiPitchEnable->load (std::memory_order_relaxed) > 0.5f;
-    const int apvtsMidiNote     = rawGlobal.midiPitchNote != nullptr ? juce::jlimit (24, 96, juce::roundToInt (rawGlobal.midiPitchNote->load (std::memory_order_relaxed))) : 60;
-    const int midiPitchRoot     = rawGlobal.midiPitchRoot != nullptr ? juce::jlimit (24, 96, juce::roundToInt (rawGlobal.midiPitchRoot->load (std::memory_order_relaxed))) : 60;
-    if (apvtsMidiNote != lastApvtsMidiNote)
+    if (bp.apvtsMidiNote != lastApvtsMidiNote)
     {
-        lastApvtsMidiNote = apvtsMidiNote;
+        lastApvtsMidiNote = bp.apvtsMidiNote;
         useLiveMidiNote.store (false, std::memory_order_relaxed);
     }
     const int activeMidiNote = useLiveMidiNote.load (std::memory_order_relaxed)
                                    ? liveMidiNote.load (std::memory_order_relaxed)
-                                   : apvtsMidiNote;
-    const int midiSemiDelta = midiPitchEnable ? juce::jlimit (-24, 24, activeMidiNote - midiPitchRoot) : 0;
+                                   : bp.apvtsMidiNote;
+    const int midiSemiDelta = bp.midiPitchEnable ? juce::jlimit (-24, 24, activeMidiNote - bp.midiPitchRoot) : 0;
 
-    Layer1Clock::LoopMemoryConfig loopMemCfg;
-    loopMemCfg.loopEditWindow  = rawGlobal.loopEditWindow != nullptr && rawGlobal.loopEditWindow->load (std::memory_order_relaxed) > 0.5f;
-    loopMemCfg.loopStartTrimMs = rawGlobal.loopStartTrimMs != nullptr ? rawGlobal.loopStartTrimMs->load (std::memory_order_relaxed) : 0.0f;
-    loopMemCfg.loopEndTrimMs   = rawGlobal.loopEndTrimMs != nullptr ? rawGlobal.loopEndTrimMs->load (std::memory_order_relaxed) : 0.0f;
-    loopMemCfg.midiPitchRatio  = midiPitchEnable ? static_cast<float> (std::pow (2.0, static_cast<double> (activeMidiNote - midiPitchRoot) / 12.0)) : 1.0f;
-    loopMemCfg.bufJumpMode     = rawGlobal.bufJumpMode != nullptr ? juce::jlimit (0, 3, juce::roundToInt (rawGlobal.bufJumpMode->load (std::memory_order_relaxed))) : 0;
-    loopMemCfg.bufJumpRate     = rawGlobal.bufJumpRate != nullptr ? rawGlobal.bufJumpRate->load (std::memory_order_relaxed) : 2.0f;
-    loopMemCfg.bufJumpProb     = rawGlobal.bufJumpProb != nullptr ? rawGlobal.bufJumpProb->load (std::memory_order_relaxed) : 0.5f;
+    Layer1Clock::LoopMemoryConfig loopMemCfg = bp.loopMemCfg;
+    loopMemCfg.midiPitchRatio = bp.midiPitchEnable
+                                    ? static_cast<float> (std::pow (2.0, static_cast<double> (activeMidiNote - bp.midiPitchRoot) / 12.0))
+                                    : 1.0f;
 
     juce::AudioBuffer<float> adtScratchView (adtScratchBuf.getArrayOfWritePointers(), 2, n);
-    if (adtEnable)
+    if (bp.adtEnable)
     {
         juce::AudioBuffer<float> dryPreView (dryBuf.getArrayOfWritePointers(), 2, n);
-        adtSteed.processDryAndAdt (dryPreView, adtScratchView, n, adtOffsetMs, adtRateHz, adtDepth, steedEqAmt);
+        adtSteed.processDryAndAdt (dryPreView, adtScratchView, n, bp.adtOffsetMs, bp.adtRateHz, bp.adtDepth, bp.steedEqAmt);
         wasAdtEnabled = true;
     }
     else if (wasAdtEnabled)
@@ -1345,8 +1929,8 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
     float* dryL = dryBuf.getWritePointer (0);
     float* dryR = dryBuf.getWritePointer (1);
 
-    // Track key input envelope peak for Per-Knob "Robot" Env / RevEnv modulators (#10)
-    // Uses External Sidechain when enabled and routed, otherwise main dry input.
+    // Track key input envelope peak only when a Robot uses Env / RevEnv (#10, P4)
+    if (bp.anyRobotUsesEnv)
     {
         const float* envSrcL = chunkHasExternalSidechain ? sidechainBuf.getReadPointer (0) : dryL;
         const float* envSrcR = chunkHasExternalSidechain ? sidechainBuf.getReadPointer (1) : dryR;
@@ -1358,56 +1942,74 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
         liveInputEnvPeak.store (juce::jlimit (0.0f, 1.0f, smoothed), std::memory_order_relaxed);
     }
 
-    // Audio-Strummed Tap Pattern Capture (zero-allocation transient onset detector)
-    if (strumArmed.load (std::memory_order_acquire) && ! isBypassed && sr > 0.0)
+    // Audio-Strummed Tap Pattern Capture (atomic state machine — only audio thread touches counters/arrays)
     {
-        const int64_t refractory = juce::jmax<int64_t> (64, static_cast<int64_t> (std::round (0.042 * sr)));
-        const int64_t silenceEnd = static_cast<int64_t> (std::round (1.20 * sr));
-        const int64_t maxWindow  = static_cast<int64_t> (std::round (5.00 * sr));
-        const float slowDecay = static_cast<float> (std::exp (-1.0 / (0.030 * sr)));
-        const int maxHits = juce::jmin (kMaxTaps + 1, activeTaps + 1);
-
-        int count = strumCount.load (std::memory_order_relaxed);
-        for (int s = 0; s < n; ++s)
+        int curStrum = strumState.load (std::memory_order_acquire);
+        if (curStrum == static_cast<int> (StrumState::ArmRequested))
         {
-            const float pk = juce::jmax (std::abs (dryL[s]), std::abs (dryR[s]));
-            if (count < maxHits && (strumSampleCounter - strumLastHitSample) >= refractory
-                && pk > strumSlowEnv * 2.8f + 0.045f)
+            strumCount.store (0, std::memory_order_relaxed);
+            strumSampleCounter = 0;
+            strumLastHitSample = -1000000;
+            strumSlowEnv = 0.0f;
+            if (strumState.compare_exchange_strong (curStrum, static_cast<int> (StrumState::Armed), std::memory_order_acq_rel))
+                curStrum = static_cast<int> (StrumState::Armed);
+        }
+
+        if (curStrum == static_cast<int> (StrumState::DisarmRequested))
+        {
+            const int cnt = strumCount.load (std::memory_order_relaxed);
+            const int nextSt = (cnt >= 2) ? static_cast<int> (StrumState::ReadyToCommit)
+                                          : static_cast<int> (StrumState::Idle);
+            strumState.compare_exchange_strong (curStrum, nextSt, std::memory_order_acq_rel);
+        }
+        else if (curStrum == static_cast<int> (StrumState::Armed) && ! isBypassed && sr > 0.0)
+        {
+            const int64_t refractory = juce::jmax<int64_t> (64, static_cast<int64_t> (std::round (0.042 * sr)));
+            const int64_t silenceEnd = static_cast<int64_t> (std::round (1.20 * sr));
+            const int64_t maxWindow  = static_cast<int64_t> (std::round (5.00 * sr));
+            const float slowDecay = static_cast<float> (std::exp (-1.0 / (0.030 * sr)));
+            const int maxHits = juce::jmin (kMaxTaps + 1, activeTaps + 1);
+
+            int count = strumCount.load (std::memory_order_relaxed);
+            for (int s = 0; s < n; ++s)
             {
-                const float ms = static_cast<float> ((static_cast<double> (strumSampleCounter) / sr) * 1000.0);
-                strumHitTimeMs[static_cast<size_t> (count)] = ms;
-                strumHitVel[static_cast<size_t> (count)] = juce::jlimit (0.15f, 1.0f, pk);
-                strumLastHitSample = strumSampleCounter;
-                ++count;
-                strumCount.store (count, std::memory_order_release);
-                if (count >= maxHits)
+                const float pk = juce::jmax (std::abs (dryL[s]), std::abs (dryR[s]));
+                if (count < maxHits && (strumSampleCounter - strumLastHitSample) >= refractory
+                    && pk > strumSlowEnv * 2.8f + 0.045f)
                 {
-                    strumArmed.store (false, std::memory_order_release);
-                    strumReadyToCommit.store (true, std::memory_order_release);
+                    const float ms = static_cast<float> ((static_cast<double> (strumSampleCounter) / sr) * 1000.0);
+                    strumHitTimeMs[static_cast<size_t> (count)] = ms;
+                    strumHitVel[static_cast<size_t> (count)] = juce::jlimit (0.15f, 1.0f, pk);
+                    strumLastHitSample = strumSampleCounter;
+                    ++count;
+                    strumCount.store (count, std::memory_order_release);
+                    if (count >= maxHits)
+                    {
+                        strumState.store (static_cast<int> (StrumState::ReadyToCommit), std::memory_order_release);
+                        break;
+                    }
+                }
+                strumSlowEnv = slowDecay * strumSlowEnv + (1.0f - slowDecay) * pk;
+                ++strumSampleCounter;
+
+                if (count >= 2 && ((strumSampleCounter - strumLastHitSample) >= silenceEnd || strumSampleCounter >= maxWindow))
+                {
+                    strumState.store (static_cast<int> (StrumState::ReadyToCommit), std::memory_order_release);
                     break;
                 }
-            }
-            strumSlowEnv = slowDecay * strumSlowEnv + (1.0f - slowDecay) * pk;
-            ++strumSampleCounter;
-
-            if (count >= 2 && ((strumSampleCounter - strumLastHitSample) >= silenceEnd || strumSampleCounter >= maxWindow))
-            {
-                strumArmed.store (false, std::memory_order_release);
-                strumReadyToCommit.store (true, std::memory_order_release);
-                break;
             }
         }
     }
 
     // Update hybrid P/S blend modulator (LFO or input transient envelope)
     float psModOffset = 0.0f;
-    if (psModMode > 0 && psModDepth > 0.001f && sr > 0.0)
+    if (bp.psModMode > 0 && bp.psModDepth > 0.001f && sr > 0.0)
     {
-        if (psModMode == 1) // LFO
+        if (bp.psModMode == 1) // LFO
         {
-            psModLfoPhase += juce::MathConstants<double>::twoPi * juce::jlimit (0.05, 6.0, static_cast<double> (psModRateHz)) * static_cast<double> (n) / sr;
+            psModLfoPhase += juce::MathConstants<double>::twoPi * juce::jlimit (0.05, 6.0, static_cast<double> (bp.psModRateHz)) * static_cast<double> (n) / sr;
             psModLfoPhase = std::fmod (psModLfoPhase, juce::MathConstants<double>::twoPi);
-            psModOffset = psModDepth * static_cast<float> (std::sin (psModLfoPhase));
+            psModOffset = bp.psModDepth * static_cast<float> (std::sin (psModLfoPhase));
         }
         else // Envelope follower on dry input
         {
@@ -1417,13 +2019,13 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
             const float att = static_cast<float> (std::exp (-static_cast<double> (n) / (0.008 * sr)));
             const float rel = static_cast<float> (std::exp (-static_cast<double> (n) / (0.140 * sr)));
             psModEnvState = (pk > psModEnvState) ? (att * psModEnvState + (1.0f - att) * pk) : (rel * psModEnvState + (1.0f - rel) * pk);
-            psModOffset = juce::jlimit (0.0f, 1.0f, psModEnvState * 1.8f) * psModDepth;
+            psModOffset = juce::jlimit (0.0f, 1.0f, psModEnvState * 1.8f) * bp.psModDepth;
         }
     }
 
-    const float effBaseMs = useHostSync ? static_cast<float> (60000.0 / effectiveBpm) : masterTimeMs;
+    const float effBaseMs = bp.useHostSync ? static_cast<float> (60000.0 / bp.effectiveBpm) : bp.masterTimeMs;
     float freezeLoopSamples = static_cast<float> (effBaseMs * 0.001 * sr);
-    if (freezeEnabled)
+    if (bp.freezeEnabled)
     {
         float maxTapSamples = 0.0f;
         for (int i = 0; i < activeTaps; ++i)
@@ -1437,9 +2039,9 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
             const int clkIdx = rp.clkRate != nullptr ? juce::jlimit (0, kNumTapClockRates - 1, juce::roundToInt (rp.clkRate->load (std::memory_order_relaxed))) : 3;
             const float tapClk = kTapClockRateTable[static_cast<size_t> (clkIdx)].multiplier;
             const float s = routing.computeTapDelaySamples (
-                sr, masterTimeMs, useHostSync, effectiveBpm, subdivMult, 0, false,
-                clock.getMaxDelaySamples(), spacingMode, i, activeTaps, dragAmt, false, 1.0f,
-                grooveSwing, grooveFeel, tapSpread, tapSkew, tapRandom, tapClk);
+                sr, bp.masterTimeMs, bp.useHostSync, bp.effectiveBpm, subdivMult, 0, false,
+                clock.getMaxDelaySamples(), bp.spacingMode, i, activeTaps, bp.dragAmt, false, 1.0f,
+                bp.grooveSwing, bp.grooveFeel, bp.tapSpread, bp.tapSkew, bp.tapRandom, tapClk, bp.netWarpAmt);
             maxTapSamples = juce::jmax (maxTapSamples, s);
         }
         if (maxTapSamples >= 64.0f)
@@ -1480,21 +2082,21 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
             sendR[i] = dryR[i] * sendGain;
         }
     }
-    if (memScanEnable && rollingMemory.isAllocated())
-        rollingMemory.processAudioThread (dryL, dryR, sendL, sendR, n, memScanPos, memScanWander, memScanMix);
+    if (bp.memScanEnable && rollingMemory.isAllocated())
+        rollingMemory.processAudioThread (dryL, dryR, sendL, sendR, n, bp.memScanPos, bp.memScanWander, bp.memScanMix);
 
     // Zone C (#27): Pre-delay Spring Tank dispersion (Strymon Magneto / Endorphin.es Ghost)
-    if (combCfg.springMode == 1 && combCfg.springAmt > 0.001f)
+    if (bp.combCfg.springMode == 1 && bp.combCfg.springAmt > 0.001f)
     {
         juce::AudioBuffer<float> clockInView (clockInBuf.getArrayOfWritePointers(), 2, n);
-        springEnsemble.processSpring (clockInView, n, combCfg.springAmt);
+        springEnsemble.processSpring (clockInView, n, bp.combCfg.springAmt);
     }
 
-    clock.beginBlock (sendL, sendR, n, 1.0f, preampModel, preampDrive, inputSwell,
-                      dacModel, clockMult, freezeEnabled, rubHeld, brakeHeld, freezeLoopSamples,
-                      stereoMode, freezeMode, loopHalfSpeed, loopReverse, eraMode,
-                      tapeAge, driveNoise, companderOn, shThreshold, rubberSlewMs, mashAmt, looperPostFx,
-                      clockModCfg, degradeCfg, loopMemCfg);
+    clock.beginBlock (sendL, sendR, n, 1.0f, bp.preampModel, bp.preampDrive, bp.inputSwell,
+                      bp.dacModel, bp.clockMult, bp.freezeEnabled, rubHeld, brakeHeld, freezeLoopSamples,
+                      bp.stereoMode, bp.freezeMode, bp.loopHalfSpeed, bp.loopReverse, bp.eraMode,
+                      bp.tapeAge, bp.driveNoise, bp.companderOn, bp.shThreshold, bp.rubberSlewMs, bp.mashAmt, bp.looperPostFx,
+                      bp.clockModCfg, degradeCfg, loopMemCfg);
 
     juce::AudioBuffer<float> tapView (tapBuf.getArrayOfWritePointers(), 2, n);
     juce::AudioBuffer<float> preVstView (preVstTapBuf.getArrayOfWritePointers(), 2, n);
@@ -1509,43 +2111,41 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
     juce::AudioBuffer<float> swellView (swellSumBuf.getArrayOfWritePointers(), 2, n);
 
     wetView.clear();
-    lastView.clear();
-    if (echorecSwellAmt > 0.001f)
+    if (! bp.fbAllTaps)
+        lastView.clear();
+    if (bp.echorecSwellAmt > 0.001f)
         swellView.clear();
     std::array<float, kMaxTaps> scannerTapGains {};
-    microSlicer.advanceTapScanner (n, activeTaps, microCfg.tapScannerMode, microCfg.tapScannerRateHz, scannerTapGains);
-    if (directLoopTopo || envTarget == 3)
+    microSlicer.advanceTapScanner (n, activeTaps, bp.microCfg.tapScannerMode, bp.microCfg.tapScannerRateHz, scannerTapGains);
+    if (bp.directLoopTopo || bp.envTarget == 3)
     {
         cleanWetView.clear();
         cleanLastView.clear();
     }
 
     const float perfScale = clock.getPerformanceTimeScale();
-
-    bool anySolo = false;
-    for (int i = 0; i < activeTaps; ++i)
-    {
-        if (rawTaps[static_cast<size_t> (i)].solo->load (std::memory_order_relaxed) > 0.5f)
-        {
-            anySolo = true;
-            break;
-        }
-    }
-
     const double invBlockBudgetPct = (n > 0 && sr > 0.0) ? (100.0 * sr / static_cast<double> (n)) : 0.0;
     const float maxDelaySamp = clock.getMaxDelaySamples();
-    const float halfSpreadSamp = static_cast<float> (0.5 * static_cast<double> (stereoSpread) * 0.001 * sr);
+    const float halfSpreadSamp = static_cast<float> (0.5 * static_cast<double> (bp.stereoSpread) * 0.001 * sr);
 
-    // Pre-pass: compute raw tap delays and active hosted plugin latencies so uncompensated latency
-    // is reported to the host and aligned across dry and wet paths.
+    // Pre-pass: compute per-tap delays, stereo L/R delays, and stable PDC layout without calling setLatencySamples() on audio thread.
     std::array<float, kNumTaps> rawTapDelays {};
+    std::array<float, kNumTaps> targetDelaysL {};
+    std::array<float, kNumTaps> targetDelaysR {};
+    std::array<float, kNumTaps> stableMinLrDelays {};
+    std::array<float, kNumTaps> baseSerialBlends {};
     std::array<float, kNumTaps> tapSerialBlends {};
     std::array<int, kNumTaps> tapPluginLats {};
-    std::array<int, kNumTaps> chainTotalLat {};
+    std::array<int, kNumTaps> tapCompSubLat {};
+    std::array<bool, kNumTaps> tapHostBypass {};
+    std::array<bool, kNumTaps> tapMuted {};
+    std::array<bool, kNumTaps> tapSoloed {};
+    std::array<bool, kNumTaps> tapAudible {};
 
     for (int i = 0; i < activeTaps; ++i)
     {
-        const auto& rp = rawTaps[static_cast<size_t> (i)];
+        const auto idx = static_cast<size_t> (i);
+        const auto& rp = rawTaps[idx];
         const int subdivIdx = juce::jlimit (0, kNumSubdivs - 1, juce::roundToInt (rp.subdiv->load (std::memory_order_relaxed)));
         const bool useFree = rp.freeTime != nullptr && rp.freeTime->load (std::memory_order_relaxed) > 0.5f;
         const float subdivMult = (useFree && rp.freeRatio != nullptr)
@@ -1554,18 +2154,46 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
         const int clkIdx = rp.clkRate != nullptr ? juce::jlimit (0, kNumTapClockRates - 1, juce::roundToInt (rp.clkRate->load (std::memory_order_relaxed))) : 3;
         const float tapClk = kTapClockRateTable[static_cast<size_t> (clkIdx)].multiplier;
         const bool hostBypass = rp.bypass->load (std::memory_order_relaxed) > 0.5f;
-        auto& tap = taps[static_cast<size_t> (i)];
+        const bool muted      = rp.mute->load (std::memory_order_relaxed) > 0.5f;
+        const bool soloed     = rp.solo->load (std::memory_order_relaxed) > 0.5f;
+        tapHostBypass[idx] = hostBypass;
+        tapMuted[idx]      = muted;
+        tapSoloed[idx]     = soloed;
+        tapAudible[idx]    = ! muted && (! bp.anySolo || soloed);
+
+        auto& tap = taps[idx];
         const bool pluginActive = tap.getSlot().hasInstance() && ! hostBypass;
+        tapPluginLats[idx] = pluginActive ? juce::jmax (0, tap.getSlot().getLatencySamples()) : 0;
 
-        rawTapDelays[static_cast<size_t> (i)] = routing.computeTapDelaySamples (
-            sr, masterTimeMs, useHostSync, effectiveBpm, subdivMult,
+        const float stableBaseD = routing.computeTapDelaySamples (
+            sr, bp.masterTimeMs, bp.useHostSync, bp.effectiveBpm, subdivMult,
             0, false, maxDelaySamp,
-            spacingMode, i, activeTaps, dragAmt, delayOff, perfScale,
-            grooveSwing, grooveFeel, tapSpread, tapSkew, tapRandom, tapClk, netWarpAmt);
+            bp.spacingMode, i, activeTaps, bp.dragAmt, bp.delayOff, 1.0f,
+            bp.grooveSwing, bp.grooveFeel, bp.tapSpread, bp.tapSkew, bp.tapRandom, tapClk, bp.netWarpAmt);
 
-        const float baseSb = (i == 0 || rp.serial == nullptr) ? 0.0f : rp.serial->load (std::memory_order_relaxed);
-        tapSerialBlends[static_cast<size_t> (i)] = (i == 0) ? 0.0f : juce::jlimit (0.0f, 1.0f, baseSb + psModOffset);
-        tapPluginLats[static_cast<size_t> (i)] = pluginActive ? juce::jmax (0, tap.getSlot().getLatencySamples()) : 0;
+        const float rawD = (std::abs (perfScale - 1.0f) < 1.0e-5f || bp.delayOff)
+                               ? stableBaseD
+                               : juce::jlimit (0.0f, maxDelaySamp, stableBaseD * juce::jlimit (0.125f, 4.0f, perfScale));
+        rawTapDelays[idx] = rawD;
+
+        if (bp.delayOff)
+        {
+            targetDelaysL[idx] = 0.0f;
+            targetDelaysR[idx] = 0.0f;
+            stableMinLrDelays[idx] = 0.0f;
+        }
+        else
+        {
+            targetDelaysL[idx] = juce::jlimit (0.0f, maxDelaySamp, (rawD / bp.leftClkRate) - halfSpreadSamp);
+            targetDelaysR[idx] = juce::jlimit (0.0f, maxDelaySamp, ((rawD * bp.stereoRatio) / bp.rightClkRate) + halfSpreadSamp);
+            const float stL = juce::jlimit (0.0f, maxDelaySamp, (stableBaseD / bp.leftClkRate) - halfSpreadSamp);
+            const float stR = juce::jlimit (0.0f, maxDelaySamp, ((stableBaseD * bp.stereoRatio) / bp.rightClkRate) + halfSpreadSamp);
+            stableMinLrDelays[idx] = juce::jmin (stL, stR);
+        }
+
+        const float baseSb = (i == 0 || rp.serial == nullptr) ? 0.0f : juce::jlimit (0.0f, 1.0f, rp.serial->load (std::memory_order_relaxed));
+        baseSerialBlends[idx] = baseSb;
+        tapSerialBlends[idx] = (i == 0) ? 0.0f : juce::jlimit (0.0f, 1.0f, baseSb + psModOffset);
     }
 
     int hostPdcSamples = 0;
@@ -1574,41 +2202,56 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
         while (i < activeTaps)
         {
             const int root = i;
-            int sumLat = tapPluginLats[static_cast<size_t> (root)];
             int end = root;
-            while (end + 1 < activeTaps && tapSerialBlends[static_cast<size_t> (end + 1)] >= 0.5f)
-            {
+            while (end + 1 < activeTaps && baseSerialBlends[static_cast<size_t> (end + 1)] >= 0.5f)
                 ++end;
-                sumLat += tapPluginLats[static_cast<size_t> (end)];
-            }
+
+            int prefixLat = 0;
+            int firstAudiblePrefixLat = tapPluginLats[static_cast<size_t> (root)];
+            bool foundAudible = false;
+            const int rootFloor = static_cast<int> (std::floor (stableMinLrDelays[static_cast<size_t> (root)]));
 
             for (int k = root; k <= end; ++k)
-                chainTotalLat[static_cast<size_t> (k)] = sumLat;
-
-            bool chainAudible = false;
-            for (int k = root; k <= end; ++k)
             {
-                const auto& rpk = rawTaps[static_cast<size_t> (k)];
-                const bool mk = rpk.mute->load (std::memory_order_relaxed) > 0.5f;
-                const bool sk = rpk.solo->load (std::memory_order_relaxed) > 0.5f;
-                if (! mk && (! anySolo || sk))
-                    chainAudible = true;
+                const auto ki = static_cast<size_t> (k);
+                prefixLat += tapPluginLats[ki];
+                if (tapAudible[ki])
+                {
+                    if (! foundAudible)
+                    {
+                        firstAudiblePrefixLat = prefixLat;
+                        foundAudible = true;
+                    }
+                    if (k == root)
+                        hostPdcSamples = juce::jmax (hostPdcSamples, juce::jmax (0, tapPluginLats[ki] - rootFloor));
+                    else
+                    {
+                        hostPdcSamples = juce::jmax (hostPdcSamples, juce::jmax (0, prefixLat - rootFloor));
+                        if (baseSerialBlends[ki] < 0.999f)
+                        {
+                            const int kFloor = static_cast<int> (std::floor (stableMinLrDelays[ki]));
+                            hostPdcSamples = juce::jmax (hostPdcSamples, juce::jmax (0, tapPluginLats[ki] - kFloor));
+                        }
+                    }
+                }
             }
 
-            if (chainAudible)
-            {
-                const int rawFloor = static_cast<int> (std::floor (rawTapDelays[static_cast<size_t> (root)]));
-                hostPdcSamples = juce::jmax (hostPdcSamples, juce::jmax (0, sumLat - rawFloor));
-            }
+            // Root tap compensates only up to the first audible tap in the serial chain (never shifting an audible upstream tap early).
+            tapCompSubLat[static_cast<size_t> (root)] = foundAudible ? firstAudiblePrefixLat : tapPluginLats[static_cast<size_t> (root)];
+            // Downstream hybrid/parallel feeds only pass through their own slot's plugin latency.
+            for (int k = root + 1; k <= end; ++k)
+                tapCompSubLat[static_cast<size_t> (k)] = tapPluginLats[static_cast<size_t> (k)];
+
             i = end + 1;
         }
     }
     hostPdcSamples = juce::jlimit (0, kMaxPdcRingSamples - 8, hostPdcSamples);
-    const int totalReportedLatency = hostPdcSamples + (adtEnable ? adtSteed.getLookaheadSamples() : 0);
-    if (totalReportedLatency != lastReportedHostLatency)
+    const int totalReportedLatency = hostPdcSamples + (bp.adtEnable ? adtSteed.getLookaheadSamples() : 0);
+    lastReportedHostLatency = totalReportedLatency;
+    if (pendingReportedLatency.load (std::memory_order_relaxed) != totalReportedLatency)
     {
-        lastReportedHostLatency = totalReportedLatency;
-        setLatencySamples (totalReportedLatency);
+        pendingReportedLatency.store (totalReportedLatency, std::memory_order_release);
+        latencySyncNeeded.store (true, std::memory_order_release);
     }
 
     // Snapshot active polyphonic / MPE MIDI chord voices on stack (zero allocations)
@@ -1616,7 +2259,7 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
     std::array<float, kMaxPolyVoices> polyChordNotes { 69.0f, 69.0f, 69.0f, 69.0f };
     std::array<float, kMaxPolyVoices> polyChordTimbre { 0.0f, 0.0f, 0.0f, 0.0f };
     std::array<float, kMaxPolyVoices> polyChordPressure { 0.0f, 0.0f, 0.0f, 0.0f };
-    if (midiPitchEnable)
+    if (bp.midiPitchEnable)
     {
         for (const auto& voice : polyVoices)
         {
@@ -1632,21 +2275,22 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
 
     float sumAudibleTapGain = 0.0f;
     const uint32_t cpuSampleMask = (n <= 64) ? 7u : 3u;
-    const bool sampleTapCpuThisChunk = ((tapCpuMeterTick++ & cpuSampleMask) == 0u);
+    const bool sampleTapCpuThisChunk = (activeEditorCount.load (std::memory_order_relaxed) > 0)
+                                    && ((tapCpuMeterTick++ & cpuSampleMask) == 0u);
 
     for (int i = 0; i < activeTaps; ++i)
     {
         const auto tStart = sampleTapCpuThisChunk ? std::chrono::steady_clock::now()
                                                   : std::chrono::steady_clock::time_point {};
 
-        const auto& rp = rawTaps[static_cast<size_t> (i)];
-        const bool hostBypass = rp.bypass->load (std::memory_order_relaxed) > 0.5f;
+        const auto idx = static_cast<size_t> (i);
+        const auto& rp = rawTaps[idx];
+        const bool hostBypass = tapHostBypass[idx];
         const float loCutHz   = rp.loCut->load (std::memory_order_relaxed);
         const float hiCutHz   = rp.hiCut->load (std::memory_order_relaxed);
         const float pan       = rp.pan->load (std::memory_order_relaxed);
         const bool phaseFlip  = rp.phase->load (std::memory_order_relaxed) > 0.5f;
-        const bool muted      = rp.mute->load (std::memory_order_relaxed) > 0.5f;
-        const bool soloed     = rp.solo->load (std::memory_order_relaxed) > 0.5f;
+        const bool muted      = tapMuted[idx];
         const float rawGain   = rp.gain->load (std::memory_order_relaxed);
         const bool autoSleep  = rp.autoSleep->load (std::memory_order_relaxed) > 0.5f;
 
@@ -1654,12 +2298,12 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
         const int pitchIdx    = rp.pitch != nullptr ? juce::jlimit (0, kNumPitchChoices - 1, juce::roundToInt (rp.pitch->load (std::memory_order_relaxed))) : 3;
         const int chromSemi   = kPitchSemitoneTable[static_cast<size_t> (pitchIdx)];
         const int scaleDeg    = rp.scaleDeg != nullptr ? juce::jlimit (-7, 7, juce::roundToInt (rp.scaleDeg->load (std::memory_order_relaxed))) : 0;
-        const int basePitchSemi = (scaleMode > 0)
+        const int basePitchSemi = (bp.scaleMode > 0)
                                       ? ((scaleDeg != 0)
-                                             ? juce::jlimit (-24, 24, chromSemi + Layer3TapStrip::computeScaleDegreeSemitones (scaleMode, scaleRoot, scaleDeg))
-                                             : Layer3TapStrip::quantizeSemitoneToScale (chromSemi, scaleMode, scaleRoot))
+                                             ? juce::jlimit (-24, 24, chromSemi + Layer3TapStrip::computeScaleDegreeSemitones (bp.scaleMode, bp.scaleRoot, scaleDeg))
+                                             : Layer3TapStrip::quantizeSemitoneToScale (chromSemi, bp.scaleMode, bp.scaleRoot))
                                       : chromSemi;
-        const int pitchSemi = freezeEnabled ? basePitchSemi : juce::jlimit (-24, 24, basePitchSemi + midiSemiDelta);
+        const int pitchSemi = bp.freezeEnabled ? basePitchSemi : juce::jlimit (-24, 24, basePitchSemi + midiSemiDelta);
         const float detuneCt  = rp.detune != nullptr ? rp.detune->load (std::memory_order_relaxed) : 0.0f;
         const bool transRev   = rp.transRev != nullptr && rp.transRev->load (std::memory_order_relaxed) > 0.5f;
 
@@ -1677,9 +2321,9 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
             effXoverBand = 1;
         else if (bandChoice == 3)
             effXoverBand = 2;
-        else if (xoverMode == 1)
+        else if (bp.xoverMode == 1)
             effXoverBand = (i < juce::jmax (1, activeTaps / 2)) ? 1 : 2;
-        else if (xoverMode == 2)
+        else if (bp.xoverMode == 2)
             effXoverBand = (i % 2 == 0) ? 1 : 2;
 
         int effChanMode = 0; // 0 = Normal, 1 = Swap L/R, 2 = Mid, 3 = Side, 4 = Haas Lag-R, 5 = Haas Lag-L
@@ -1691,61 +2335,52 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
             effChanMode = 3;
         else if (msChoice == 4)
             effChanMode = 1;
-        else if (stereoMode == 1 || stereoMode == 2)
+        else if (bp.stereoMode == 1 || bp.stereoMode == 2)
             effChanMode = (i % 2 == 1) ? 1 : 0;
-        else if (stereoMode == 3)
+        else if (bp.stereoMode == 3)
             effChanMode = (i % 2 == 0) ? 2 : 3;
-        else if (stereoMode == 4)
+        else if (bp.stereoMode == 4)
             effChanMode = (i % 2 == 0) ? 4 : 5;
 
-        const float taperG = Layer2Routing::computeTaperGain (taperAmt, i, activeTaps);
-        const float accentG = Layer2Routing::computeAccentGain (accentCurve, accentDepth, i, activeTaps);
+        const float taperG = Layer2Routing::computeTaperGain (bp.taperAmt, i, activeTaps);
+        const float accentG = Layer2Routing::computeAccentGain (bp.accentCurve, bp.accentDepth, i, activeTaps);
         const float taperedGain = juce::jlimit (0.0f, 2.0f, rawGain * taperG * accentG);
 
-        auto& tap = taps[static_cast<size_t> (i)];
-        const float baseDelay = rawTapDelays[static_cast<size_t> (i)];
-        float targetDelayL = baseDelay;
-        float targetDelayR = baseDelay;
-        if (! delayOff)
-        {
-            targetDelayL = juce::jlimit (0.0f, maxDelaySamp, (baseDelay / leftClkRate) - halfSpreadSamp);
-            targetDelayR = juce::jlimit (0.0f, maxDelaySamp, ((baseDelay * stereoRatio) / rightClkRate) + halfSpreadSamp);
-        }
-
-        const float serialBlend = tapSerialBlends[static_cast<size_t> (i)];
-        const float pdcClockOffset = static_cast<float> (hostPdcSamples - chainTotalLat[static_cast<size_t> (i)]);
+        auto& tap = taps[idx];
+        const float serialBlend = tapSerialBlends[idx];
+        const float pdcClockOffset = static_cast<float> (hostPdcSamples - tapCompSubLat[idx]);
         routing.setTapSerialBlend (i, serialBlend);
-        routing.fillTapInputStereo (i, clock, targetDelayL, targetDelayR, serialView, tapView, n, pdcClockOffset, fadeTimeMode);
+        routing.fillTapInputStereo (i, clock, targetDelaysL[idx], targetDelaysR[idx], serialView, tapView, n, pdcClockOffset, bp.fadeTimeMode);
 
         // Zone C (#29): 3x Arbitrary / Nested Tap -> Tap Feedback Portals (recirculating at Dst tap's musical delay)
-        if (anyPortalActive && portalRingSize > n + 8)
+        if (bp.anyPortalActive && portalRingSize > n + 8)
         {
             for (int p = 0; p < kNumPortals; ++p)
             {
                 const auto pi = static_cast<size_t> (p);
-                if (pLvl[pi] > 0.001f && pDst[pi] == i && pSrc[pi] < activeTaps && portalDelayRings[pi].getNumSamples() >= portalRingSize)
+                if (bp.pLvl[pi] > 0.001f && bp.pDst[pi] == i && bp.pSrc[pi] < activeTaps && portalDelayRings[pi].getNumSamples() >= portalRingSize)
                 {
                     const int dSamp = juce::jlimit (n + 1, portalRingSize - 8,
-                                                    juce::jmax (n + 1, static_cast<int> (std::round (rawTapDelays[static_cast<size_t> (i)]))));
+                                                    juce::jmax (n + 1, static_cast<int> (std::round (rawTapDelays[idx]))));
                     const float* rL = portalDelayRings[pi].getReadPointer (0);
                     const float* rR = portalDelayRings[pi].getReadPointer (1);
                     float* dL = tapView.getWritePointer (0);
                     float* dR = tapView.getWritePointer (1);
-                    const float lvl = pLvl[pi];
+                    const float lvl = bp.pLvl[pi];
                     int wp = portalRingWrite[pi];
-                    auto& dcX = portalDcX1[static_cast<size_t> (i)];
-                    auto& dcY = portalDcY1[static_cast<size_t> (i)];
+                    auto& dcX = portalDcX1[pi];
+                    auto& dcY = portalDcY1[pi];
                     for (int s = 0; s < n; ++s)
                     {
                         int rd = (wp + s) - dSamp;
-                        while (rd < 0) rd += portalRingSize;
-                        rd %= portalRingSize;
+                        if (rd < 0) rd += portalRingSize;
+                        else if (rd >= portalRingSize) rd -= portalRingSize;
                         const float pInL = Layer4Safety::sanitizeSample (rL[rd]);
                         const float pInR = Layer4Safety::sanitizeSample (rR[rd]);
                         const float fL = pInL - dcX[0] + 0.995f * dcY[0]; dcX[0] = pInL; dcY[0] = fL;
                         const float fR = pInR - dcX[1] + 0.995f * dcY[1]; dcX[1] = pInR; dcY[1] = fR;
-                        dL[s] = std::tanh (dL[s] + std::tanh (fL) * lvl);
-                        dR[s] = std::tanh (dR[s] + std::tanh (fR) * lvl);
+                        dL[s] = fastTanh (dL[s] + fastTanh (fL) * lvl);
+                        dR[s] = fastTanh (dR[s] + fastTanh (fR) * lvl);
                     }
                 }
             }
@@ -1760,18 +2395,18 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
         tap.processBlock (tapView, scratchMidi, activePlayHead, hostBypass,
                           loCutHz, hiCutHz, phaseFlip, pan, taperedGain, muted, autoSleep,
                           revPlay, pitchSemi, fltMode, fltRes, dispAmt, atkAmt,
-                          effXoverBand, xoverFreqHz, effChanMode,
-                          detuneCt, transRev, envTarget, envDepth, (i % 2 == 0) ? -1.0f : 1.0f,
-                          directLoopTopo ? &preVstView : nullptr,
-                          playheadPitchMode,
+                          effXoverBand, bp.xoverFreqHz, effChanMode,
+                          detuneCt, transRev, bp.envTarget, bp.envDepth, (i % 2 == 0) ? -1.0f : 1.0f,
+                          bp.directLoopTopo ? &preVstView : nullptr,
+                          bp.playheadPitchMode,
                           tModTgt, tModWav, tModRt, tModDep, slotMix);
 
         // Zone C (#29): Unified Note/Scale-Quantized 5-Mode Per-Tap Pitch Bank (with Polyphonic/MPE chord voicing)
-        if (tapPitchResMode > 0 && tapPitchResMix > 0.0005f)
+        if (bp.tapPitchResMode > 0 && bp.tapPitchResMix > 0.0005f)
         {
             float rootHz = 261.6256f;
             float targetHz = 261.6256f;
-            if (midiPitchEnable && polyChordCount > 0)
+            if (bp.midiPitchEnable && polyChordCount > 0)
             {
                 const float rootNote = polyChordNotes[0];
                 const float tapNote = polyChordNotes[static_cast<size_t> (i % polyChordCount)];
@@ -1780,33 +2415,34 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
             }
             else
             {
-                const int effScale = (scaleMode > 0) ? scaleMode : 1; // default Major chord spread if Chromatic
+                const int effScale = (bp.scaleMode > 0) ? bp.scaleMode : 1; // default Major chord spread if Chromatic
                 const int deg = (scaleDeg != 0) ? scaleDeg : (i % 8);
-                const int semi = Layer3TapStrip::computeScaleDegreeSemitones (effScale, scaleRoot, deg);
-                const int rootMidi = 60 + ((scaleRoot % 12 + 12) % 12);
+                const int semi = Layer3TapStrip::computeScaleDegreeSemitones (effScale, bp.scaleRoot, deg);
+                const int rootMidi = 60 + ((bp.scaleRoot % 12 + 12) % 12);
                 rootHz = static_cast<float> (440.0 * std::pow (2.0, static_cast<double> (rootMidi - 69) / 12.0));
                 targetHz = static_cast<float> (440.0 * std::pow (2.0, static_cast<double> (rootMidi + semi - 69) / 12.0));
             }
-            tapPitchBank.processTap (i, tapView, n, tapPitchResMode, tapPitchResMix, targetHz, rootHz);
+            tapPitchBank.processTap (i, tapView, n, bp.tapPitchResMode, bp.tapPitchResMix, targetHz, rootHz);
         }
 
         // Record tap output into portal history ring for arbitrary forward/backward/nested portals
-        if (anyPortalActive && portalTapHistory[static_cast<size_t> (i)].getNumSamples() >= n)
+        if (bp.anyPortalActive && portalTapHistory[idx].getNumSamples() >= n)
         {
-            portalTapHistory[static_cast<size_t> (i)].copyFrom (0, 0, tapView, 0, 0, n);
-            portalTapHistory[static_cast<size_t> (i)].copyFrom (1, 0, tapView, 1, 0, n);
+            portalTapHistory[idx].copyFrom (0, 0, tapView, 0, 0, n);
+            portalTapHistory[idx].copyFrom (1, 0, tapView, 1, 0, n);
         }
 
         // Zone C (#9): Cross-tap stretched grain weaving (Drolo Stamme[n] / Stretch Weaver)
-        microSlicer.processTapStretchWeave (i, activeTaps, tapView, n, microCfg.stretchWeaveAmt);
+        if (bp.microCfg.stretchWeaveAmt > 0.001f)
+            microSlicer.processTapStretchWeave (i, activeTaps, tapView, n, bp.microCfg.stretchWeaveAmt);
 
         // Zone C (#9 & #10): Sequential Tap Scanner gating + Ursa Major SST-282 Broken Tap aging
-        const float scanG = scannerTapGains[static_cast<size_t> (i)];
+        const float scanG = scannerTapGains[idx];
         float ageGainL = scanG;
         float ageGainR = scanG;
-        if (brokenTapAmt > 0.001f)
+        if (bp.brokenTapAmt > 0.001f)
         {
-            const float bt = juce::jlimit (0.0f, 1.0f, brokenTapAmt);
+            const float bt = juce::jlimit (0.0f, 1.0f, bp.brokenTapAmt);
             const bool dropL = (i % 4 == 2) || (i % 7 == 5);
             const bool dropR = (i % 4 == 1) || (i % 5 == 3);
             const float highDecay = 1.0f - bt * 0.32f * (static_cast<float> (i) / static_cast<float> (juce::jmax (1, activeTaps - 1)));
@@ -1818,36 +2454,45 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
         if (std::abs (ageGainR - 1.0f) > 1.0e-4f)
             tapView.applyGain (1, 0, n, ageGainR);
 
-        serialView.copyFrom (0, 0, tapView, 0, 0, n);
-        serialView.copyFrom (1, 0, tapView, 1, 0, n);
+        // Only copy into serialView when the next tap actually consumes any serial blend (P4).
+        if (i + 1 < activeTaps && (tapSerialBlends[static_cast<size_t> (i + 1)] > 0.0001f || bp.psModMode > 0))
+        {
+            serialView.copyFrom (0, 0, tapView, 0, 0, n);
+            serialView.copyFrom (1, 0, tapView, 1, 0, n);
+        }
 
-        const bool audible = ! muted && (! anySolo || soloed);
-        if (audible)
+        if (tapAudible[idx])
         {
             sumAudibleTapGain += taperedGain;
             wetView.addFrom (0, 0, tapView, 0, 0, n);
             wetView.addFrom (1, 0, tapView, 1, 0, n);
-            lastView.copyFrom (0, 0, tapView, 0, 0, n);
-            lastView.copyFrom (1, 0, tapView, 1, 0, n);
-            if (echorecSwellAmt > 0.001f)
+            if (! bp.fbAllTaps)
+            {
+                lastView.copyFrom (0, 0, tapView, 0, 0, n);
+                lastView.copyFrom (1, 0, tapView, 1, 0, n);
+            }
+            if (bp.echorecSwellAmt > 0.001f)
             {
                 const float headWeight = std::pow (0.86f, static_cast<float> (i)) / juce::jmax (1.0f, std::sqrt (static_cast<float> (activeTaps)));
                 swellView.addFrom (0, 0, tapView, 0, 0, n, headWeight);
                 swellView.addFrom (1, 0, tapView, 1, 0, n, headWeight);
             }
 
-            if (directLoopTopo || envTarget == 3)
+            if (bp.directLoopTopo || bp.envTarget == 3)
             {
-                const auto& fbSrc = directLoopTopo ? preVstView : tapView;
-                const float envFbW = (envTarget == 3)
-                                         ? juce::jlimit (0.1f, 2.0f, 1.0f + envDepth * (tap.getEnvelopeLevel() - 0.30f) * 1.8f)
+                const auto& fbSrc = bp.directLoopTopo ? preVstView : tapView;
+                const float envFbW = (bp.envTarget == 3)
+                                         ? juce::jlimit (0.1f, 2.0f, 1.0f + bp.envDepth * (tap.getEnvelopeLevel() - 0.30f) * 1.8f)
                                          : 1.0f;
                 cleanWetView.addFrom (0, 0, fbSrc, 0, 0, n, envFbW);
                 cleanWetView.addFrom (1, 0, fbSrc, 1, 0, n, envFbW);
-                cleanLastView.copyFrom (0, 0, fbSrc, 0, 0, n);
-                cleanLastView.copyFrom (1, 0, fbSrc, 1, 0, n);
-                if (std::abs (envFbW - 1.0f) > 1.0e-4f)
-                    cleanLastView.applyGain (0, n, envFbW);
+                if (! bp.fbAllTaps)
+                {
+                    cleanLastView.copyFrom (0, 0, fbSrc, 0, 0, n);
+                    cleanLastView.copyFrom (1, 0, fbSrc, 1, 0, n);
+                    if (std::abs (envFbW - 1.0f) > 1.0e-4f)
+                        cleanLastView.applyGain (0, n, envFbW);
+                }
             }
         }
         else
@@ -1860,9 +2505,9 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
             const auto tEnd = std::chrono::steady_clock::now();
             const double elapsedSec = std::chrono::duration<double> (tEnd - tStart).count();
             const float instPct = juce::jlimit (0.0f, 999.0f, static_cast<float> (elapsedSec * invBlockBudgetPct));
-            auto& sm = tapCpuSmoothed[static_cast<size_t> (i)];
+            auto& sm = tapCpuSmoothed[idx];
             sm = sm * 0.85f + instPct * 0.15f;
-            tapCpuPct[static_cast<size_t> (i)].store (sm, std::memory_order_relaxed);
+            tapCpuPct[idx].store (sm, std::memory_order_relaxed);
         }
     }
 
@@ -1873,17 +2518,17 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
     }
 
     // Push processed source tap audio into each active Portal's musical delay ring (#29)
-    if (anyPortalActive && portalRingSize > n + 8)
+    if (bp.anyPortalActive && portalRingSize > n + 8)
     {
         for (int p = 0; p < kNumPortals; ++p)
         {
             const auto pi = static_cast<size_t> (p);
-            if (pLvl[pi] > 0.001f && pSrc[pi] < activeTaps
+            if (bp.pLvl[pi] > 0.001f && bp.pSrc[pi] < activeTaps
                 && portalDelayRings[pi].getNumSamples() >= portalRingSize
-                && portalTapHistory[static_cast<size_t> (pSrc[pi])].getNumSamples() >= n)
+                && portalTapHistory[static_cast<size_t> (bp.pSrc[pi])].getNumSamples() >= n)
             {
-                const float* sL = portalTapHistory[static_cast<size_t> (pSrc[pi])].getReadPointer (0);
-                const float* sR = portalTapHistory[static_cast<size_t> (pSrc[pi])].getReadPointer (1);
+                const float* sL = portalTapHistory[static_cast<size_t> (bp.pSrc[pi])].getReadPointer (0);
+                const float* sR = portalTapHistory[static_cast<size_t> (bp.pSrc[pi])].getReadPointer (1);
                 float* rL = portalDelayRings[pi].getWritePointer (0);
                 float* rR = portalDelayRings[pi].getWritePointer (1);
                 int wp = portalRingWrite[pi];
@@ -1898,8 +2543,8 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
         }
     }
 
-    // Keep dry PDC ring warm and delay dryView by hostPdcSamples when uncompensated hosted latency is active
-    if (dryPdcRing.getNumSamples() >= kMaxPdcRingSamples)
+    // Delay dryView (and adtScratchView if active) by hostPdcSamples only when PDC > 0 (P4).
+    if ((hostPdcSamples > 0 || lastReportedHostLatency > 0) && dryPdcRing.getNumSamples() >= kMaxPdcRingSamples)
     {
         float* ringL = dryPdcRing.getWritePointer (0);
         float* ringR = dryPdcRing.getWritePointer (1);
@@ -1923,12 +2568,32 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
                 dryPdcWritePos = 0;
         }
     }
+    if (bp.adtEnable && hostPdcSamples > 0 && adtPdcRing.getNumSamples() >= kMaxPdcRingSamples)
+    {
+        float* ringL = adtPdcRing.getWritePointer (0);
+        float* ringR = adtPdcRing.getWritePointer (1);
+        float* aViewL = adtScratchView.getWritePointer (0);
+        float* aViewR = adtScratchView.getWritePointer (1);
+        for (int s = 0; s < n; ++s)
+        {
+            ringL[adtPdcWritePos] = aViewL[s];
+            ringR[adtPdcWritePos] = aViewR[s];
+            int rd = adtPdcWritePos - hostPdcSamples;
+            if (rd < 0)
+                rd += kMaxPdcRingSamples;
+            aViewL[s] = ringL[rd];
+            aViewR[s] = ringR[rd];
+            if (++adtPdcWritePos >= kMaxPdcRingSamples)
+                adtPdcWritePos = 0;
+        }
+    }
 
     // Zone C (#4 & #27): Satin Tape Mechanics, Cooper Time Cube, Raw BBD Stages & Karplus-Strong 1V/Oct / Modal Comb
-    satinTape.processBlock (wetView, n, satinIps, satinAzimuthMs, satinCrosstalk, satinDolbyA);
-    cooperCube.processBlock (wetView, n, cooperMode, cooperMix);
-    rawBbdStages.processBlock (wetView, n, effBaseMs, combCfg.bbdStages, combCfg.bbdAaBypass, combCfg.bbdClockBleed);
-    if (midiPitchEnable)
+    satinTape.processBlock (wetView, n, bp.satinIps, bp.satinAzimuthMs, bp.satinCrosstalk, bp.satinDolbyA);
+    cooperCube.processBlock (wetView, n, bp.cooperMode, bp.cooperMix);
+    rawBbdStages.processBlock (wetView, n, effBaseMs, bp.combCfg.bbdStages, bp.combCfg.bbdAaBypass, bp.combCfg.bbdClockBleed);
+    CombBbdSpringConfig combCfg = bp.combCfg;
+    if (bp.midiPitchEnable)
     {
         if (polyChordCount > 0)
         {
@@ -1952,13 +2617,13 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
     }
     karplusComb.processBlock (wetView, n, combCfg);
 
-    safety.processWetToneAndOctaves (wetView, n, fbEqFreq, fbEqQ, fbEqGainDb, tiltEqDb,
-                                     sweepRateHz, sweepDepth, octSubMix, octUp1Mix, octUp2Mix, slurmAmt);
-    safety.processEchoVerbDiffusion (wetView, n, echoDensity, diffSize, diffModRate, diffModDepth);
+    safety.processWetToneAndOctaves (wetView, n, bp.fbEqFreq, bp.fbEqQ, bp.fbEqGainDb, bp.tiltEqDb,
+                                     bp.sweepRateHz, sweepDepth, bp.octSubMix, bp.octUp1Mix, bp.octUp2Mix, bp.slurmAmt);
+    safety.processEchoVerbDiffusion (wetView, n, echoDensity, bp.diffSize, bp.diffModRate, bp.diffModDepth);
 
     const float allTapsNorm = 1.0f / juce::jmax (1.0f, sumAudibleTapGain);
-    const bool separateFbBuf = directLoopTopo || envTarget == 3;
-    if (fbAllTaps)
+    const bool separateFbBuf = bp.directLoopTopo || bp.envTarget == 3;
+    if (bp.fbAllTaps)
     {
         // Grab feedback before wet Shift-Once SSB shift so Shift-Once does not compound across repeats
         const auto& src = separateFbBuf ? cleanWetView : wetView;
@@ -1966,17 +2631,17 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
         fbView.copyFrom (1, 0, src, 1, 0, n);
         fbView.applyGain (0, n, allTapsNorm);
         if (separateFbBuf)
-            safety.processFeedbackTone (fbView, n, fbEqFreq, fbEqQ, fbEqGainDb, tiltEqDb, sweepRateHz, sweepDepth);
+            safety.processFeedbackTone (fbView, n, bp.fbEqFreq, bp.fbEqQ, bp.fbEqGainDb, bp.tiltEqDb, bp.sweepRateHz, sweepDepth);
     }
     else
     {
         const auto& src = separateFbBuf ? cleanLastView : lastView;
         fbView.copyFrom (0, 0, src, 0, 0, n);
         fbView.copyFrom (1, 0, src, 1, 0, n);
-        safety.processFeedbackTone (fbView, n, fbEqFreq, fbEqQ, fbEqGainDb, tiltEqDb, sweepRateHz, sweepDepth);
+        safety.processFeedbackTone (fbView, n, bp.fbEqFreq, bp.fbEqQ, bp.fbEqGainDb, bp.tiltEqDb, bp.sweepRateHz, sweepDepth);
 
-        const float maxOct = juce::jmax (octSubMix, octUp1Mix, octUp2Mix);
-        if (! directLoopTopo && (echoDensity > 0.001f || maxOct > 0.001f))
+        const float maxOct = juce::jmax (bp.octSubMix, bp.octUp1Mix, bp.octUp2Mix);
+        if (! bp.directLoopTopo && (echoDensity > 0.001f || maxOct > 0.001f))
         {
             const float fdnFeed = juce::jlimit (0.0f, 0.72f, 0.62f * echoDensity + 0.35f * maxOct) * allTapsNorm;
             fbView.addFrom (0, 0, wetView, 0, 0, n, fdnFeed);
@@ -1985,15 +2650,15 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
     }
     // Apply Binson Echorec Swell Bus (#10), Overdub Wear / Dual-PT2399 / Chroma (#28),
     // Continuous spiral frequency shifting (#8), and Feedback Noise Gate + Return Delay (#29)
-    if (echorecSwellAmt > 0.001f)
-        echorecSwell.processAddToFeedback (fbView, swellView, n, echorecSwellAmt);
-    circuitBentReel.processFeedbackBlock (fbView, n, bentCfg);
-    safety.processFeedbackSpectralFx (fbView, n, spectralCfg);
+    if (bp.echorecSwellAmt > 0.001f)
+        echorecSwell.processAddToFeedback (fbView, swellView, n, bp.echorecSwellAmt);
+    circuitBentReel.processFeedbackBlock (fbView, n, bp.bentCfg);
+    safety.processFeedbackSpectralFx (fbView, n, bp.spectralCfg);
     juce::AudioBuffer<float> scKeyView (sidechainBuf.getArrayOfWritePointers(), 2, n);
     const juce::AudioBuffer<float>* extKeyPtr = chunkHasExternalSidechain ? &scKeyView : nullptr;
-    fbGateReturn.processBlock (fbView, n, fbGateThreshDb, fbGateHoldMs, fbGateRelMs, fbReturnDelayMs, fbReturnFeel, extKeyPtr);
-    safety.processFeedbackReturn (fbView, n, feedbackAmt, fbComp, stereoMode, fbPolarity, crossFb, recPanAmt);
-    clock.pushFeedback (fbView.getReadPointer (0), fbView.getReadPointer (1), n, freezeEnabled && ! looperPostFx);
+    fbGateReturn.processBlock (fbView, n, bp.fbGateThreshDb, bp.fbGateHoldMs, bp.fbGateRelMs, bp.fbReturnDelayMs, bp.fbReturnFeel, extKeyPtr);
+    safety.processFeedbackReturn (fbView, n, feedbackAmt, bp.fbComp, bp.stereoMode, bp.fbPolarity, bp.crossFb, bp.recPanAmt);
+    clock.pushFeedback (fbView.getReadPointer (0), fbView.getReadPointer (1), n, bp.freezeEnabled && ! bp.looperPostFx);
 
     // Update scrolling magnetic tape-signal visualizer ring (REC head flux = input send + recirculating feedback)
     {
@@ -2019,35 +2684,35 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
 
     // Apply Spectral FX (#8), Micro-Loops / Slicer (#9), Circuit-Bent / Reel Microsound / A-Law RAM (#28),
     // and Post Spring-Tank + Tube Ensemble (#27) on wet bus
-    safety.processSpectralFx (wetView, n, spectralCfg);
-    microSlicer.processWetBlock (wetView, n, microCfg);
-    circuitBentReel.processWetBlock (wetView, n, bentCfg);
-    if (combCfg.springMode == 2 && combCfg.springAmt > 0.001f)
-        springEnsemble.processSpring (wetView, n, combCfg.springAmt);
-    if (combCfg.tubeEnsembleAmt > 0.001f)
-        springEnsemble.processTubeEnsemble (wetView, n, combCfg.tubeEnsembleAmt);
+    safety.processSpectralFx (wetView, n, bp.spectralCfg);
+    microSlicer.processWetBlock (wetView, n, bp.microCfg);
+    circuitBentReel.processWetBlock (wetView, n, bp.bentCfg);
+    if (bp.combCfg.springMode == 2 && bp.combCfg.springAmt > 0.001f)
+        springEnsemble.processSpring (wetView, n, bp.combCfg.springAmt);
+    if (bp.combCfg.tubeEnsembleAmt > 0.001f)
+        springEnsemble.processTubeEnsemble (wetView, n, bp.combCfg.tubeEnsembleAmt);
 
-    if (looperPostFx)
+    if (bp.looperPostFx)
     {
         clock.processPostFxLooper (wetView, dryView.getReadPointer (0), dryView.getReadPointer (1),
-                                   n, freezeEnabled, freezeMode, loopHalfSpeed, loopReverse,
-                                   freezeLoopSamples, shThreshold, loopMemCfg);
+                                   n, bp.freezeEnabled, bp.freezeMode, bp.loopHalfSpeed, bp.loopReverse,
+                                   freezeLoopSamples, bp.shThreshold, loopMemCfg);
     }
 
     // Zone C (#4): Blend Abbey Road Negative-Delay ADT voice or standalone RS127 S.T.E.E.D. EQ
-    if (adtEnable)
+    if (bp.adtEnable)
     {
         wetView.addFrom (0, 0, adtScratchView, 0, 0, n, 0.78f);
         wetView.addFrom (1, 0, adtScratchView, 1, 0, n, 0.78f);
     }
-    else if (steedEqAmt > 0.001f)
+    else if (bp.steedEqAmt > 0.001f)
     {
-        adtSteed.applySteedFilter (wetView, n, steedEqAmt);
+        adtSteed.applySteedFilter (wetView, n, bp.steedEqAmt);
     }
 
-    safety.processMasterOutput (outView, dryView, wetView, n, mixAmt, killDry, duckAmt,
-                                stereoMode, stereoWidth, wetPhaseMode, autopanRateHz, autopanDepth, companderOn,
-                                masterFuzz, extKeyPtr);
+    safety.processMasterOutput (outView, dryView, wetView, n, bp.mixAmt, bp.killDry, bp.duckAmt,
+                                bp.stereoMode, bp.stereoWidth, bp.wetPhaseMode, bp.autopanRateHz, bp.autopanDepth, bp.companderOn,
+                                bp.masterFuzz, extKeyPtr);
 }
 
 bool MegaDelayProcessor::loadPluginOnTap (int tapIndex, const juce::PluginDescription& desc, juce::String* errorOut)
@@ -2056,9 +2721,12 @@ bool MegaDelayProcessor::loadPluginOnTap (int tapIndex, const juce::PluginDescri
         return false;
 
     tapMacroParamIndices[static_cast<size_t> (tapIndex)].store (-1, std::memory_order_release);
-    return taps[static_cast<size_t> (tapIndex)].getSlot().loadPlugin (
-        desc, formatManager, getPreparedSampleRate(), getPreparedBlockSize(),
+    const bool ok = taps[static_cast<size_t> (tapIndex)].getSlot().loadPlugin (
+        desc, getFormatManager(), getPreparedSampleRate(), kMaxInternalChunk,
         &deletionPool, nullptr, errorOut);
+    if (ok)
+        bumpStateRevision();
+    return ok;
 }
 
 void MegaDelayProcessor::clearPluginOnTap (int tapIndex)
@@ -2068,6 +2736,7 @@ void MegaDelayProcessor::clearPluginOnTap (int tapIndex)
 
     tapMacroParamIndices[static_cast<size_t> (tapIndex)].store (-1, std::memory_order_release);
     taps[static_cast<size_t> (tapIndex)].getSlot().unload (&deletionPool);
+    bumpStateRevision();
 }
 
 int MegaDelayProcessor::getActiveTapCount() const noexcept
@@ -2091,19 +2760,19 @@ void MegaDelayProcessor::setActiveTapCount (int count)
 
 bool MegaDelayProcessor::isAutoScanning() const noexcept
 {
-    return autoScanner != nullptr && autoScanner->isScanning();
+    return sharedEnv != nullptr && sharedEnv->env->isAutoScanning();
 }
 
 void MegaDelayProcessor::startDefaultPluginScanIfEmpty()
 {
-    if (knownPlugins.getNumTypes() > 0)
+    if (sharedEnv == nullptr || sharedEnv->env->knownPlugins.getNumTypes() > 0)
         return;
 
     juce::WeakReference<MegaDelayProcessor> safeThis (this);
     juce::MessageManager::callAsync ([safeThis]
     {
-        if (safeThis != nullptr && safeThis->knownPlugins.getNumTypes() == 0 && safeThis->autoScanner == nullptr)
-            safeThis->autoScanner = std::make_unique<AutoPluginScanner> (*safeThis);
+        if (safeThis != nullptr && safeThis->sharedEnv != nullptr)
+            safeThis->sharedEnv->env->startDefaultPluginScanIfEmpty();
     });
 }
 
@@ -2226,6 +2895,7 @@ void MegaDelayProcessor::setTapMacroParamIndex (int tapIndex, int paramIndex) no
     if (tapIndex < 0 || tapIndex >= kNumTaps)
         return;
     tapMacroParamIndices[static_cast<size_t> (tapIndex)].store (juce::jmax (-1, paramIndex), std::memory_order_release);
+    bumpStateRevision();
 }
 
 float MegaDelayProcessor::getTapMacroMin (int tapIndex) const noexcept
@@ -2334,7 +3004,7 @@ bool MegaDelayProcessor::hasActiveTempoSettings() const noexcept
     const float rub  = rawGlobal.rubberSlewMs != nullptr ? rawGlobal.rubberSlewMs->load (std::memory_order_relaxed) : 140.0f;
     const float mash = rawGlobal.mashAmount != nullptr ? rawGlobal.mashAmount->load (std::memory_order_relaxed) : 0.0f;
     const int tcm    = rawGlobal.timeChangeMode != nullptr ? juce::roundToInt (rawGlobal.timeChangeMode->load (std::memory_order_relaxed)) : 0;
-    return sync || strumArmed.load (std::memory_order_relaxed)
+    return sync || isStrumCaptureArmed()
         || std::abs (slew - 50.0f) > 1.0f || std::abs (rub - 140.0f) > 2.0f
         || mash > 0.005f || (tcm != 0);
 }
@@ -2428,9 +3098,10 @@ bool MegaDelayProcessor::hasActiveZoneCLabSettings() const noexcept
     bool anyRobot = false;
     for (int r = 0; r < kNumRobots; ++r)
     {
-        const int rt = rawGlobal.robotTarget[static_cast<size_t> (r)] != nullptr ? juce::roundToInt (rawGlobal.robotTarget[static_cast<size_t> (r)]->load (std::memory_order_relaxed)) : 0;
-        const float rd = rawGlobal.robotDepth[static_cast<size_t> (r)] != nullptr ? rawGlobal.robotDepth[static_cast<size_t> (r)]->load (std::memory_order_relaxed) : 0.0f;
-        if (rt != 0 && std::abs (rd) > 0.005f)
+        const auto idx = static_cast<size_t> (r);
+        const int rt = rawGlobal.robotTarget[idx] != nullptr ? juce::roundToInt (rawGlobal.robotTarget[idx]->load (std::memory_order_relaxed)) : 0;
+        const float rd = rawGlobal.robotDepth[idx] != nullptr ? rawGlobal.robotDepth[idx]->load (std::memory_order_relaxed) : 0.0f;
+        if ((rt != 0 || robotHasCustomTarget[idx].load (std::memory_order_relaxed)) && std::abs (rd) > 0.005f)
             anyRobot = true;
     }
     const bool combOn = rawGlobal.combEnable != nullptr && rawGlobal.combEnable->load (std::memory_order_relaxed) > 0.5f;
@@ -2655,24 +3326,24 @@ void MegaDelayProcessor::armStrumCapture (bool armed) noexcept
 {
     if (armed)
     {
-        strumReadyToCommit.store (false, std::memory_order_release);
-        strumCount.store (0, std::memory_order_release);
-        strumSampleCounter = 0;
-        strumLastHitSample = -1000000;
-        strumSlowEnv = 0.0f;
-        strumArmed.store (true, std::memory_order_release);
+        // Only the audio thread resets counters/arrays when it observes ArmRequested -> Armed.
+        strumState.store (static_cast<int> (StrumState::ArmRequested), std::memory_order_release);
     }
     else
     {
-        strumArmed.store (false, std::memory_order_release);
-        if (strumCount.load (std::memory_order_acquire) >= 2)
-            strumReadyToCommit.store (true, std::memory_order_release);
+        int expected = static_cast<int> (StrumState::ArmRequested);
+        if (strumState.compare_exchange_strong (expected, static_cast<int> (StrumState::Idle), std::memory_order_acq_rel))
+            return;
+
+        expected = static_cast<int> (StrumState::Armed);
+        strumState.compare_exchange_strong (expected, static_cast<int> (StrumState::DisarmRequested), std::memory_order_acq_rel);
     }
 }
 
 bool MegaDelayProcessor::commitPendingStrumCapture()
 {
-    if (! strumReadyToCommit.exchange (false, std::memory_order_acq_rel))
+    int expected = static_cast<int> (StrumState::ReadyToCommit);
+    if (! strumState.compare_exchange_strong (expected, static_cast<int> (StrumState::Idle), std::memory_order_acq_rel))
         return false;
 
     const int count = juce::jlimit (0, kMaxTaps + 1, strumCount.load (std::memory_order_acquire));
@@ -2924,7 +3595,65 @@ namespace
 bool isMorphExcludedParamId (const juce::String& id)
 {
     return id == "abMorph" || id == "metaScan" || id == "numTaps" || id == "killDry" || id == "trails" || id == "freeze"
-        || id == "seqMode" || id == "seqRateHz" || id == "seqSmooth" || id.startsWith ("robot");
+        || id == "seqMode" || id == "seqRateHz" || id == "seqSmooth" || id == "presetLockCore"
+        || id.startsWith ("robot") || id.startsWith ("rigMacro");
+}
+
+void blendSnapshotPairsById (juce::AudioProcessorValueTreeState& apvts,
+                             const std::vector<std::pair<juce::String, float>>& a,
+                             const std::vector<std::pair<juce::String, float>>& b,
+                             float t)
+{
+    const float clampedT = juce::jlimit (0.0f, 1.0f, t);
+    bool aligned = (a.size() == b.size());
+    if (aligned)
+    {
+        for (size_t i = 0; i < a.size(); ++i)
+        {
+            if (a[i].first != b[i].first)
+            {
+                aligned = false;
+                break;
+            }
+        }
+    }
+
+    if (aligned)
+    {
+        for (size_t i = 0; i < a.size(); ++i)
+        {
+            if (auto* ranged = apvts.getParameter (a[i].first))
+            {
+                const float v0 = a[i].second;
+                const float v1 = b[i].second;
+                const float targetPlain = (dynamic_cast<juce::AudioParameterFloat*> (ranged) != nullptr)
+                                              ? (v0 + clampedT * (v1 - v0))
+                                              : ((clampedT < 0.5f) ? v0 : v1);
+                ranged->setValueNotifyingHost (ranged->convertTo0to1 (targetPlain));
+            }
+        }
+        return;
+    }
+
+    // Fallback for XML snapshots whose parameter lists differ in size or order.
+    std::unordered_map<std::string, float> bMap;
+    bMap.reserve (b.size());
+    for (const auto& kv : b)
+        bMap[kv.first.toStdString()] = kv.second;
+
+    for (const auto& kv : a)
+    {
+        if (auto* ranged = apvts.getParameter (kv.first))
+        {
+            const float v0 = kv.second;
+            const auto it = bMap.find (kv.first.toStdString());
+            const float v1 = (it != bMap.end()) ? it->second : v0;
+            const float targetPlain = (dynamic_cast<juce::AudioParameterFloat*> (ranged) != nullptr)
+                                          ? (v0 + clampedT * (v1 - v0))
+                                          : ((clampedT < 0.5f) ? v0 : v1);
+            ranged->setValueNotifyingHost (ranged->convertTo0to1 (targetPlain));
+        }
+    }
 }
 } // namespace
 
@@ -2989,25 +3718,14 @@ void MegaDelayProcessor::applyMorphPosition (float morphNormalized)
         morphParam->setValueNotifyingHost (t);
     suppressMorphPoll = false;
 
-    if (! snapA.valid || ! snapB.valid || snapA.values.size() != snapB.values.size())
+    if (! snapA.valid || ! snapB.valid || snapA.values.empty() || snapB.values.empty())
         return;
 
-    for (size_t i = 0; i < snapA.values.size(); ++i)
-    {
-        const auto& id = snapA.values[i].first;
-        const float valA = snapA.values[i].second;
-        const float valB = snapB.values[i].second;
-        if (auto* ranged = apvts.getParameter (id))
-        {
-            float targetPlain = valA;
-            if (dynamic_cast<juce::AudioParameterFloat*> (ranged) != nullptr)
-                targetPlain = valA + t * (valB - valA);
-            else
-                targetPlain = (t < 0.5f) ? valA : valB;
-
-            ranged->setValueNotifyingHost (ranged->convertTo0to1 (targetPlain));
-        }
-    }
+    const juce::ScopedValueSetter<bool> rigGuard (suppressRigMacroPoll, true);
+    blendSnapshotPairsById (apvts, snapA.values, snapB.values, t);
+    for (int m = 0; m < kNumRigMacros; ++m)
+        if (auto* raw = rawGlobal.rigMacros[static_cast<size_t> (m)])
+            lastAppliedRigMacros[static_cast<size_t> (m)] = raw->load (std::memory_order_relaxed);
 
     if (rawGlobal.vstMacro != nullptr)
         applyVstMacroEscalation (rawGlobal.vstMacro->load (std::memory_order_relaxed));
@@ -3059,13 +3777,18 @@ bool MegaDelayProcessor::hasMetaSnapshot (int slotIndex) const
 
 void MegaDelayProcessor::populateDefaultMetaSnapshots()
 {
-    // Save current state, capture 4 distinct factory voicings (Clean, Tape, Golden Wash, Reverse Shimmer), then restore
-    auto backup = createStateXml();
+    // Snapshot and restore APVTS parameters only so hosted VST3/AU instances and windows are never torn down.
+    const juce::ScopedValueSetter<bool> undoGuard (suppressUndoCapture, true);
+    const juce::ScopedValueSetter<bool> rigGuard (suppressRigMacroPoll, true);
+    const juce::ScopedValueSetter<bool> morphGuard (suppressMorphPoll, true);
+    const juce::ScopedValueSetter<bool> metaGuard (suppressMetaPoll, true);
+    const auto backupParams = apvts.copyState();
+
     constexpr std::array<int, kNumMetaSlots> kSrcPrograms { 0, 1, 3, 6 };
     std::array<MorphSnapshot, kNumMetaSlots> built;
     for (int s = 0; s < kNumMetaSlots; ++s)
     {
-        setCurrentProgram (kSrcPrograms[static_cast<size_t> (s)]);
+        applyFactoryPresetParamsOnly (kSrcPrograms[static_cast<size_t> (s)]);
         MorphSnapshot snap;
         snap.valid = true;
         for (auto* p : getParameters())
@@ -3079,8 +3802,14 @@ void MegaDelayProcessor::populateDefaultMetaSnapshots()
         }
         built[static_cast<size_t> (s)] = std::move (snap);
     }
-    if (backup != nullptr)
-        loadStateFromXml (*backup);
+
+    apvts.replaceState (backupParams);
+    for (int m = 0; m < kNumRigMacros; ++m)
+        if (auto* raw = rawGlobal.rigMacros[static_cast<size_t> (m)])
+            lastAppliedRigMacros[static_cast<size_t> (m)] = raw->load (std::memory_order_relaxed);
+    if (rawGlobal.vstMacro != nullptr)
+        lastAppliedVstMacro = rawGlobal.vstMacro->load (std::memory_order_relaxed);
+
     const juce::ScopedLock sl (morphLock);
     metaSnapshots = std::move (built);
 }
@@ -3113,24 +3842,13 @@ void MegaDelayProcessor::applyMetaScanPosition (float scanNormalized)
 
     const auto& s0 = activeSnaps[i0];
     const auto& s1 = activeSnaps[i1];
-    if (s0.values.size() != s1.values.size())
-        return;
 
-    suppressMorphPoll = true;
-    for (size_t i = 0; i < s0.values.size(); ++i)
-    {
-        const auto& id = s0.values[i].first;
-        const float v0 = s0.values[i].second;
-        const float v1 = s1.values[i].second;
-        if (auto* ranged = apvts.getParameter (id))
-        {
-            const float outVal = (dynamic_cast<juce::AudioParameterFloat*> (ranged) != nullptr)
-                                     ? (v0 + localT * (v1 - v0))
-                                     : ((localT < 0.5f) ? v0 : v1);
-            ranged->setValueNotifyingHost (ranged->convertTo0to1 (outVal));
-        }
-    }
-    suppressMorphPoll = false;
+    const juce::ScopedValueSetter<bool> morphGuard (suppressMorphPoll, true);
+    const juce::ScopedValueSetter<bool> rigGuard (suppressRigMacroPoll, true);
+    blendSnapshotPairsById (apvts, s0.values, s1.values, localT);
+    for (int m = 0; m < kNumRigMacros; ++m)
+        if (auto* raw = rawGlobal.rigMacros[static_cast<size_t> (m)])
+            lastAppliedRigMacros[static_cast<size_t> (m)] = raw->load (std::memory_order_relaxed);
 
     if (rawGlobal.vstMacro != nullptr)
         applyVstMacroEscalation (rawGlobal.vstMacro->load (std::memory_order_relaxed));
@@ -3201,22 +3919,28 @@ void MegaDelayProcessor::recallSeqSnapshot (int slotIndex)
         return;
 
     seqCurrentStep.store (slotIndex, std::memory_order_release);
-    suppressMorphPoll = true;
-    suppressMetaPoll = true;
-    suppressRigMacroPoll = true;
+    const juce::ScopedValueSetter<bool> morphGuard (suppressMorphPoll, true);
+    const juce::ScopedValueSetter<bool> metaGuard (suppressMetaPoll, true);
+    const juce::ScopedValueSetter<bool> rigGuard (suppressRigMacroPoll, true);
     for (const auto& kv : snap.values)
     {
         if (auto* ranged = apvts.getParameter (kv.first))
             ranged->setValueNotifyingHost (ranged->convertTo0to1 (kv.second));
     }
-    suppressRigMacroPoll = false;
-    suppressMetaPoll = false;
-    suppressMorphPoll = false;
+    for (int m = 0; m < kNumRigMacros; ++m)
+        if (auto* raw = rawGlobal.rigMacros[static_cast<size_t> (m)])
+            lastAppliedRigMacros[static_cast<size_t> (m)] = raw->load (std::memory_order_relaxed);
 }
 
 void MegaDelayProcessor::populateDefaultSeqSnapshots()
 {
-    auto backup = createStateXml();
+    // Snapshot and restore APVTS parameters only so hosted VST3/AU instances and windows are never torn down.
+    const juce::ScopedValueSetter<bool> undoGuard (suppressUndoCapture, true);
+    const juce::ScopedValueSetter<bool> rigGuard (suppressRigMacroPoll, true);
+    const juce::ScopedValueSetter<bool> morphGuard (suppressMorphPoll, true);
+    const juce::ScopedValueSetter<bool> metaGuard (suppressMetaPoll, true);
+    const auto backupParams = apvts.copyState();
+
     constexpr std::array<float, kNumSeqSlots> kTimes   { 180.0f, 240.0f, 320.0f, 440.0f, 520.0f, 360.0f, 260.0f, 150.0f };
     constexpr std::array<float, kNumSeqSlots> kHiCuts  { 12000.0f, 8000.0f, 5400.0f, 3600.0f, 2400.0f, 4800.0f, 9200.0f, 15000.0f };
     constexpr std::array<float, kNumSeqSlots> kPans    { -0.7f, -0.45f, -0.2f, 0.2f, 0.55f, 0.75f, 0.3f, -0.3f };
@@ -3242,8 +3966,13 @@ void MegaDelayProcessor::populateDefaultSeqSnapshots()
         built[static_cast<size_t> (s)] = std::move (snap);
     }
 
-    if (backup != nullptr)
-        loadStateFromXml (*backup);
+    apvts.replaceState (backupParams);
+    for (int m = 0; m < kNumRigMacros; ++m)
+        if (auto* raw = rawGlobal.rigMacros[static_cast<size_t> (m)])
+            lastAppliedRigMacros[static_cast<size_t> (m)] = raw->load (std::memory_order_relaxed);
+    if (rawGlobal.vstMacro != nullptr)
+        lastAppliedVstMacro = rawGlobal.vstMacro->load (std::memory_order_relaxed);
+
     const juce::ScopedLock sl (morphLock);
     seqSnapshots = std::move (built);
 }
@@ -3326,8 +4055,13 @@ void MegaDelayProcessor::setRobotCustomParamId (int slotIndex, const juce::Strin
 {
     if (slotIndex < 0 || slotIndex >= kNumRobots)
         return;
-    const juce::ScopedLock sl (morphLock);
-    robotCustomParamId[static_cast<size_t> (slotIndex)] = paramId.trim();
+    const auto clean = paramId.trim();
+    {
+        const juce::ScopedLock sl (morphLock);
+        robotCustomParamId[static_cast<size_t> (slotIndex)] = clean;
+    }
+    robotHasCustomTarget[static_cast<size_t> (slotIndex)].store (clean.isNotEmpty(), std::memory_order_release);
+    bumpStateRevision();
 }
 
 juce::String MegaDelayProcessor::getRobotCustomParamId (int slotIndex) const
@@ -3366,26 +4100,15 @@ void MegaDelayProcessor::pollSequencerAndRobots (double dtSec)
                 sPrev = seqSnapshots[static_cast<size_t> (juce::jlimit (0, kNumSeqSlots - 1, seqPrevStep))];
                 sCur  = seqSnapshots[static_cast<size_t> (juce::jlimit (0, kNumSeqSlots - 1, seqCurrentStep.load (std::memory_order_acquire)))];
             }
-            if (sPrev.valid && sCur.valid && sPrev.values.size() == sCur.values.size())
+            if (sPrev.valid && sCur.valid && ! sPrev.values.empty() && ! sCur.values.empty())
             {
-                suppressMorphPoll = true;
-                suppressMetaPoll = true;
-                suppressRigMacroPoll = true;
-                for (size_t i = 0; i < sCur.values.size(); ++i)
-                {
-                    if (auto* ranged = apvts.getParameter (sCur.values[i].first))
-                    {
-                        const float v0 = sPrev.values[i].second;
-                        const float v1 = sCur.values[i].second;
-                        const float outPlain = (dynamic_cast<juce::AudioParameterFloat*> (ranged) != nullptr)
-                                                   ? (v0 + seqGlideAlpha * (v1 - v0))
-                                                   : ((seqGlideAlpha < 0.5f) ? v0 : v1);
-                        ranged->setValueNotifyingHost (ranged->convertTo0to1 (outPlain));
-                    }
-                }
-                suppressRigMacroPoll = false;
-                suppressMetaPoll = false;
-                suppressMorphPoll = false;
+                const juce::ScopedValueSetter<bool> morphGuard (suppressMorphPoll, true);
+                const juce::ScopedValueSetter<bool> metaGuard (suppressMetaPoll, true);
+                const juce::ScopedValueSetter<bool> rigGuard (suppressRigMacroPoll, true);
+                blendSnapshotPairsById (apvts, sPrev.values, sCur.values, seqGlideAlpha);
+                for (int m = 0; m < kNumRigMacros; ++m)
+                    if (auto* raw = rawGlobal.rigMacros[static_cast<size_t> (m)])
+                        lastAppliedRigMacros[static_cast<size_t> (m)] = raw->load (std::memory_order_relaxed);
             }
         }
     }
@@ -3452,8 +4175,9 @@ void MegaDelayProcessor::pollSequencerAndRobots (double dtSec)
         }
 
         const float targetNorm = juce::jlimit (0.0f, 1.0f, robotBaseNorm[idx] + depth * 0.45f * modSignal);
-        robotLastWrittenNorm[idx] = targetNorm;
         ranged->setValueNotifyingHost (targetNorm);
+        // Read back quantized value so discrete Choice/Int/Bool parameters never trigger false manual-drag recentering.
+        robotLastWrittenNorm[idx] = ranged->getValue();
     }
 }
 
@@ -3481,6 +4205,7 @@ void MegaDelayProcessor::setTapCustomName (int tapIndex, const juce::String& new
 
     const juce::ScopedLock sl (tapNamesLock);
     customTapNames[static_cast<size_t> (tapIndex)] = trimmed;
+    bumpStateRevision();
 }
 
 bool MegaDelayProcessor::isTapUsingFreeTime (int index) const noexcept
@@ -3515,7 +4240,11 @@ void MegaDelayProcessor::clearTapFreeTime (int index)
         return;
 
     if (auto* ft = apvts.getParameter (tapParamId (index, "freeTime")))
+    {
+        ft->beginChangeGesture();
         ft->setValueNotifyingHost (0.0f);
+        ft->endChangeGesture();
+    }
 }
 
 float MegaDelayProcessor::getTapEffectiveDelayMs (int index) const noexcept
@@ -3539,7 +4268,6 @@ float MegaDelayProcessor::getTapEffectiveDelayMs (int index) const noexcept
     const double hostBpm = lastHostBpm.load (std::memory_order_relaxed);
     const int clkIdx = rp.clkRate != nullptr ? juce::jlimit (0, kNumTapClockRates - 1, juce::roundToInt (rp.clkRate->load (std::memory_order_relaxed))) : 3;
     const float tapClk = kTapClockRateTable[static_cast<size_t> (clkIdx)].multiplier;
-    const bool hostBypass = rp.bypass->load (std::memory_order_relaxed) > 0.5f;
     const int spacingMode = rawGlobal.spacingMode != nullptr ? juce::roundToInt (rawGlobal.spacingMode->load (std::memory_order_relaxed)) : 0;
     const float dragAmt = rawGlobal.drag != nullptr ? rawGlobal.drag->load (std::memory_order_relaxed) : 0.0f;
     const bool delayOff = rawGlobal.delayOff != nullptr && rawGlobal.delayOff->load (std::memory_order_relaxed) > 0.5f;
@@ -3551,13 +4279,10 @@ float MegaDelayProcessor::getTapEffectiveDelayMs (int index) const noexcept
     const float netWarp     = rawGlobal.netWarpAmt != nullptr ? rawGlobal.netWarpAmt->load (std::memory_order_relaxed) : 0.0f;
     const int activeTaps = getActiveTapCount();
 
-    const auto& slot = taps[static_cast<size_t> (index)].getSlot();
-    const bool pluginActive = slot.hasInstance() && ! hostBypass;
-    const int pluginLatency = slot.getLatencySamples();
-
+    // Pass 0, false for plugin latency to match processChunk(), which aligns plugin latency via hostPdcSamples/pdcClockOffset.
     const float delaySamples = routing.computeTapDelaySamples (
         sr, masterTimeMs, useHostSync, hostBpm, subdivMult,
-        pluginLatency, pluginActive, clock.getMaxDelaySamples(),
+        0, false, clock.getMaxDelaySamples(),
         spacingMode, index, activeTaps, dragAmt, delayOff, clock.getPerformanceTimeScale(),
         grooveSwing, grooveFeel, tapSpread, tapSkew, tapRandom, tapClk, netWarp);
 
@@ -3641,8 +4366,8 @@ juce::AudioProcessorEditor* MegaDelayProcessor::createEditor()
 
 bool MegaDelayProcessor::isPresetFavorite (const juce::String& presetKey) const
 {
-    const juce::ScopedLock sl (favoritePresetsLock);
-    return favoritePresetKeys.contains (presetKey);
+    const juce::ScopedLock sl (sharedEnv->env->prefsLock);
+    return sharedEnv->env->favoritePresetKeys.contains (presetKey);
 }
 
 void MegaDelayProcessor::togglePresetFavorite (const juce::String& presetKey)
@@ -3653,46 +4378,67 @@ void MegaDelayProcessor::togglePresetFavorite (const juce::String& presetKey)
 
     juce::String serialized;
     {
-        const juce::ScopedLock sl (favoritePresetsLock);
-        const int idx = favoritePresetKeys.indexOf (clean);
+        const juce::ScopedLock sl (sharedEnv->env->prefsLock);
+        const int idx = sharedEnv->env->favoritePresetKeys.indexOf (clean);
         if (idx >= 0)
-            favoritePresetKeys.remove (idx);
+            sharedEnv->env->favoritePresetKeys.remove (idx);
         else
-            favoritePresetKeys.add (clean);
-        serialized = favoritePresetKeys.joinIntoString ("|");
+            sharedEnv->env->favoritePresetKeys.add (clean);
+        serialized = sharedEnv->env->favoritePresetKeys.joinIntoString ("|");
     }
 
-    if (scannerProps != nullptr)
+    if (auto* props = sharedEnv->env->scannerProps.get())
     {
-        scannerProps->setValue ("favoritePresetKeys", serialized);
-        scannerProps->saveIfNeeded();
+        juce::InterProcessLock ipLock ("MegaDelaySettingsLock");
+        const bool gotLock = ipLock.enter (250);
+        const juce::ScopedLock sl (sharedEnv->env->prefsLock);
+        props->setValue ("favoritePresetKeys", serialized);
+        props->saveIfNeeded();
+        if (gotLock)
+            ipLock.exit();
     }
 }
 
 juce::StringArray MegaDelayProcessor::getFavoritePresetKeys() const
 {
-    const juce::ScopedLock sl (favoritePresetsLock);
-    return favoritePresetKeys;
+    const juce::ScopedLock sl (sharedEnv->env->prefsLock);
+    return sharedEnv->env->favoritePresetKeys;
 }
 
 void MegaDelayProcessor::setUiZoomFactor (float zoom, bool persist)
 {
     const float clamped = std::isfinite (zoom) ? juce::jlimit (0.75f, 1.5f, zoom) : 1.0f;
     uiZoomFactor.store (clamped, std::memory_order_release);
-    if (persist && scannerProps != nullptr)
+    if (persist)
     {
-        scannerProps->setValue ("uiZoom", static_cast<double> (clamped));
-        scannerProps->saveIfNeeded();
+        if (auto* props = sharedEnv->env->scannerProps.get())
+        {
+            juce::InterProcessLock ipLock ("MegaDelaySettingsLock");
+            const bool gotLock = ipLock.enter (250);
+            const juce::ScopedLock sl (sharedEnv->env->prefsLock);
+            props->setValue ("uiZoom", static_cast<double> (clamped));
+            props->saveIfNeeded();
+            if (gotLock)
+                ipLock.exit();
+        }
     }
 }
 
 void MegaDelayProcessor::setLightThemeEnabled (bool light, bool persist)
 {
     uiLightTheme.store (light, std::memory_order_release);
-    if (persist && scannerProps != nullptr)
+    if (persist)
     {
-        scannerProps->setValue ("uiLightTheme", light);
-        scannerProps->saveIfNeeded();
+        if (auto* props = sharedEnv->env->scannerProps.get())
+        {
+            juce::InterProcessLock ipLock ("MegaDelaySettingsLock");
+            const bool gotLock = ipLock.enter (250);
+            const juce::ScopedLock sl (sharedEnv->env->prefsLock);
+            props->setValue ("uiLightTheme", light);
+            props->saveIfNeeded();
+            if (gotLock)
+                ipLock.exit();
+        }
     }
 }
 
@@ -3701,41 +4447,48 @@ void MegaDelayProcessor::setLightThemeEnabled (bool light, bool persist)
 //==============================================================================
 juce::String MegaDelayProcessor::getMidiTargetDisplayName (const juce::String& targetId)
 {
-    if (targetId == "__warp")   return "WARP (Hold)";
-    if (targetId == "__rubber") return "Rubber (Hold)";
-    if (targetId == "__brake")  return "Brake (Hold)";
-    if (targetId == "timeMs")   return "Time (ms)";
-    if (targetId == "feedback") return "Feedback";
-    if (targetId == "mix")      return "Mix";
-    if (targetId == "rigMacro0") return "Rig Macro 1";
-    if (targetId == "rigMacro1") return "Rig Macro 2";
-    if (targetId == "rigMacro2") return "Rig Macro 3";
-    if (targetId == "rigMacro3") return "Rig Macro 4";
-    if (targetId == "vstMacro")  return "VST Macro";
-    if (targetId == "abMorph")   return "A/B Morph";
-    if (targetId == "duck")      return "Duck";
+    if (targetId == "__warp")     return "WARP (Hold)";
+    if (targetId == "__rubber")   return "Rubber (Hold)";
+    if (targetId == "__brake")    return "Brake (Hold)";
+    if (targetId == "__abToggle") return "A/B Channel Switch";
+    if (targetId == "__tapTempo") return "Tap Tempo";
+    if (targetId == "timeMs")     return "Time (ms)";
+    if (targetId == "feedback")   return "Feedback";
+    if (targetId == "mix")        return "Mix";
+    if (targetId == "rigMacro0")  return "Rig Macro 1";
+    if (targetId == "rigMacro1")  return "Rig Macro 2";
+    if (targetId == "rigMacro2")  return "Rig Macro 3";
+    if (targetId == "rigMacro3")  return "Rig Macro 4";
+    if (targetId == "vstMacro")   return "VST Macro";
+    if (targetId == "abMorph")    return "A/B Morph";
+    if (targetId == "duck")       return "Duck";
     if (targetId == "preampDrive") return "Preamp Drive";
     if (targetId == "echoDensity") return "Echo Density";
     if (targetId == "clockModDepth") return "Clock Mod Depth";
     if (targetId == "freqShiftHz") return "Freq Shift Hz";
     if (targetId == "masterFuzz") return "Master Fuzz";
-    if (targetId == "combDecay") return "Comb Decay";
+    if (targetId == "combDecay")  return "Comb Decay";
     return targetId;
 }
 
 void MegaDelayProcessor::syncMomentaryMidiCcAtomics()
 {
-    int wCc = -1, rCc = -1, bCc = -1;
-    const juce::ScopedLock sl (midiMapLock);
-    for (const auto& m : midiMappings)
+    uint32_t wSpec = 0u, rSpec = 0u, bSpec = 0u;
     {
-        if (m.targetId == "__warp")   wCc = m.ccNumber;
-        if (m.targetId == "__rubber") rCc = m.ccNumber;
-        if (m.targetId == "__brake")  bCc = m.ccNumber;
+        const juce::ScopedLock sl (midiMapLock);
+        for (const auto& m : midiMappings)
+        {
+            if (m.targetId == "__warp")   wSpec = packMomentaryCcSpec (m);
+            if (m.targetId == "__rubber") rSpec = packMomentaryCcSpec (m);
+            if (m.targetId == "__brake")  bSpec = packMomentaryCcSpec (m);
+        }
     }
-    midiWarpCc.store (wCc, std::memory_order_relaxed);
-    midiRubberCc.store (rCc, std::memory_order_relaxed);
-    midiBrakeCc.store (bCc, std::memory_order_relaxed);
+    midiWarpCc.store (wSpec, std::memory_order_relaxed);
+    midiRubberCc.store (rSpec, std::memory_order_relaxed);
+    midiBrakeCc.store (bSpec, std::memory_order_relaxed);
+    midiAbTriggerHigh = false;
+    midiTapTriggerHigh = false;
+    bumpMidiMapVersion();
 }
 
 std::vector<MegaDelayProcessor::MidiCcMapping> MegaDelayProcessor::getMidiMappings() const
@@ -3822,15 +4575,21 @@ bool MegaDelayProcessor::hasMidiMappings() const
 
 void MegaDelayProcessor::startMidiLearn (const juce::String& targetId)
 {
-    const juce::ScopedLock sl (midiMapLock);
-    midiLearnTargetId = targetId.trim();
-    midiLearnStartCounter = lastMidiCcCounter.load (std::memory_order_acquire);
+    {
+        const juce::ScopedLock sl (midiMapLock);
+        midiLearnTargetId = targetId.trim();
+        midiLearnStartCounter = lastMidiCcCounter.load (std::memory_order_acquire);
+    }
+    bumpMidiMapVersion();
 }
 
 void MegaDelayProcessor::cancelMidiLearn()
 {
-    const juce::ScopedLock sl (midiMapLock);
-    midiLearnTargetId.clear();
+    {
+        const juce::ScopedLock sl (midiMapLock);
+        midiLearnTargetId.clear();
+    }
+    bumpMidiMapVersion();
 }
 
 bool MegaDelayProcessor::isMidiLearning() const
@@ -3910,6 +4669,20 @@ void MegaDelayProcessor::pollMidiMappings()
                 setMomentaryRubber (outNorm >= 0.5f);
             else if (m.targetId == "__brake")
                 setMomentaryBrake (outNorm >= 0.5f);
+            else if (m.targetId == "__abToggle")
+            {
+                const bool isHigh = (outNorm >= 0.5f);
+                if (isHigh && ! midiAbTriggerHigh)
+                    switchCompareSlot (1 - getActiveCompareSlot());
+                midiAbTriggerHigh = isHigh;
+            }
+            else if (m.targetId == "__tapTempo")
+            {
+                const bool isHigh = (outNorm >= 0.5f);
+                if (isHigh && ! midiTapTriggerHigh)
+                    triggerTapTempo (getSelectedTapForTempo());
+                midiTapTriggerHigh = isHigh;
+            }
             else if (auto* param = apvts.getParameter (m.targetId))
                 param->setValueNotifyingHost (outNorm);
         }

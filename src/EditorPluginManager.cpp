@@ -109,9 +109,11 @@ public:
     ~PluginManagerComponent() override
     {
         stopTimer();
+        fileChooser.reset();
         activeScanner.reset();
         proc.getKnownPlugins().removeChangeListener (this);
         listBox.setModel (nullptr);
+        setLookAndFeel (nullptr);
     }
 
     void paint (juce::Graphics& g) override
@@ -254,6 +256,28 @@ private:
         refreshList();
     }
 
+    void syncAutoScanLockState()
+    {
+        if (manualScanRunning)
+            return;
+
+        const bool autoBusy = proc.isAutoScanning();
+        scanFoldersBtn.setEnabled (! autoBusy);
+        const juce::String wanted = autoBusy ? "Auto-scanning..." : "Scan Folders";
+        if (scanFoldersBtn.getButtonText() != wanted)
+            scanFoldersBtn.setButtonText (wanted);
+
+        if (autoBusy)
+        {
+            if (! isTimerRunning())
+                startTimer (250);
+        }
+        else if (isTimerRunning())
+        {
+            stopTimer();
+        }
+    }
+
     void refreshList()
     {
         const int prevSelected = listBox.getSelectedRow();
@@ -261,6 +285,7 @@ private:
         listBox.updateContent();
         if (! rows.isEmpty())
             listBox.selectRow (juce::jlimit (0, rows.size() - 1, prevSelected >= 0 ? prevSelected : 0));
+        syncAutoScanLockState();
         updateStatusText();
         listBox.repaint();
     }
@@ -283,6 +308,12 @@ private:
 
     void startManualScan()
     {
+        if (proc.isAutoScanning())
+        {
+            syncAutoScanLockState();
+            return;
+        }
+
         formatsToScan.clear();
         formatScanIdx = 0;
         for (int i = 0; i < proc.getFormatManager().getNumFormats(); ++i)
@@ -293,6 +324,8 @@ private:
         advanceManualScanFormat();
         if (activeScanner != nullptr)
         {
+            manualScanRunning = true;
+            scanFoldersBtn.setEnabled (true);
             scanFoldersBtn.setButtonText ("Stop Scan");
             startTimer (15);
         }
@@ -316,6 +349,7 @@ private:
 
     void stopManualScan (const juce::String& finalMsg)
     {
+        manualScanRunning = false;
         stopTimer();
         activeScanner.reset();
         scanFoldersBtn.setButtonText ("Scan Folders");
@@ -327,6 +361,13 @@ private:
 
     void timerCallback() override
     {
+        if (! manualScanRunning)
+        {
+            if (! proc.isAutoScanning())
+                refreshList();
+            return;
+        }
+
         if (activeScanner == nullptr)
         {
             stopManualScan ("Scan complete");
@@ -400,6 +441,7 @@ private:
 
     std::vector<juce::AudioPluginFormat*> formatsToScan;
     size_t formatScanIdx = 0;
+    bool manualScanRunning = false;
     std::unique_ptr<juce::PluginDirectoryScanner> activeScanner;
     std::unique_ptr<juce::FileChooser> fileChooser;
 

@@ -655,6 +655,7 @@ private:
             return;
 
         juce::PopupMenu menu;
+        menu.setLookAndFeel (&getLookAndFeel());
         const int cur = proc->getTapMacroParamIndex (tapIdx);
         menu.addItem (1, "Auto (First Parameter)", true, cur < 0);
 
@@ -1161,7 +1162,25 @@ public:
 
     TapographicPad() { setTooltip ("Tap velocity rhythm pad"); }
 
-    void setHitCount (int n) noexcept { hitCount = n; repaint(); }
+    void setHitCount (int n) noexcept
+    {
+        if (hitCount != n)
+        {
+            hitCount = n;
+            repaint();
+        }
+    }
+
+    bool tickFlash() noexcept
+    {
+        if (lastFlash <= 0.01f)
+            return false;
+        lastFlash *= 0.65f;
+        if (lastFlash <= 0.01f)
+            lastFlash = 0.0f;
+        repaint();
+        return true;
+    }
 
     void paint (juce::Graphics& g) override
     {
@@ -1189,7 +1208,6 @@ public:
                              ? ("TAPO PAD - " + juce::String (hitCount) + " HITS (TOP=LOUD)")
                              : juce::String ("TAPO VELOCITY PAD (TOP=LOUD)");
         g.drawText (txt, getLocalBounds(), juce::Justification::centred, false);
-        lastFlash *= 0.5f;
     }
 
     void mouseDown (const juce::MouseEvent& e) override
@@ -1444,7 +1462,11 @@ public:
     }
 
 private:
-    void timerCallback() override { refreshStatus(); }
+    void timerCallback() override
+    {
+        tapoPad.tickFlash();
+        refreshStatus();
+    }
 
     void refreshStatus()
     {
@@ -1452,24 +1474,46 @@ private:
         const float ms = proc->getEffectiveBaseTimeMs();
         const double bpm = 60000.0 / juce::jmax (1.0, static_cast<double> (ms));
         const juce::String src = (proc->isTempoSyncEnabled() && proc->hasValidHostBpm()) ? "HOST " : "";
-        bpmLabel.setText (src + juce::String (bpm, 1) + " BPM", juce::dontSendNotification);
+        const juce::String nextBpm = src + juce::String (bpm, 1) + " BPM";
+        if (! statusInitialized || nextBpm != lastBpmText)
+        {
+            lastBpmText = nextBpm;
+            bpmLabel.setText (nextBpm, juce::dontSendNotification);
+        }
 
         const bool armed = proc->isStrumCaptureArmed();
-        strumBtn.getProperties().set ("chickletLedOn", armed);
-        strumBtn.setButtonText (armed ? ("Strum " + juce::String (proc->getStrumCapturedCount())) : "Strum");
-        strumBtn.repaint();
+        const int strumCnt = armed ? proc->getStrumCapturedCount() : 0;
+        if (! statusInitialized || armed != lastStrumArmed || strumCnt != lastStrumCount)
+        {
+            lastStrumArmed = armed;
+            lastStrumCount = strumCnt;
+            strumBtn.getProperties().set ("chickletLedOn", armed);
+            strumBtn.setButtonText (armed ? ("Strum " + juce::String (strumCnt)) : "Strum");
+            strumBtn.repaint();
+        }
 
         tapoPad.setHitCount (proc->getTapographicHitCount());
         for (int b = 0; b < MegaDelayProcessor::kNumTapoBanks; ++b)
         {
-            auto& btn = bankBtns[static_cast<size_t> (b)];
-            btn.getProperties().set ("chickletLedOn", proc->hasTapographicBank (b));
-            btn.repaint();
+            const bool hasBank = proc->hasTapographicBank (b);
+            if (! statusInitialized || hasBank != lastBankValid[static_cast<size_t> (b)])
+            {
+                lastBankValid[static_cast<size_t> (b)] = hasBank;
+                auto& btn = bankBtns[static_cast<size_t> (b)];
+                btn.getProperties().set ("chickletLedOn", hasBank);
+                btn.repaint();
+            }
         }
+        statusInitialized = true;
     }
 
     juce::WeakReference<MegaDelayProcessor> proc;
     std::function<void()> changedCallback;
+    bool statusInitialized = false;
+    juce::String lastBpmText;
+    bool lastStrumArmed = false;
+    int lastStrumCount = -1;
+    std::array<bool, MegaDelayProcessor::kNumTapoBanks> lastBankValid {};
     juce::Label headerLabel, bpmLabel;
     juce::TextButton syncBtn { "Sync" }, tapBtn { "Tap" }, strumBtn { "Strum" }, tapoClearBtn { "Reset" };
     juce::TextButton halfTimeBtn { "/2" }, doubleTimeBtn { "2x" };
@@ -1837,6 +1881,9 @@ public:
         {
             if (proc == nullptr) return;
             const bool held = fsrBtn.isDown();
+            if (held == fsrHeld)
+                return;
+            fsrHeld = held;
             proc->setMomentaryFsrDrop (held);
             fsrBtn.getProperties().set ("chickletLedOn", held);
             fsrBtn.repaint();
@@ -1851,6 +1898,7 @@ public:
 
     void detachFromProcessor() override
     {
+        fsrHeld = false;
         if (proc != nullptr)
             proc->setMomentaryFsrDrop (false);
         resetBtn.onClick = nullptr;
@@ -1909,6 +1957,7 @@ private:
     juce::WeakReference<MegaDelayProcessor> proc;
     std::function<void()> changedCallback;
     juce::Label headerLabel;
+    bool fsrHeld = false;
     juce::TextButton resetBtn { "Reset" };
     juce::Label ageLbl { {}, "AGE" }, noiseLbl { {}, "HISS" },
                 warpLbl { {}, "WARP" }, threshLbl { {}, "THRESH" },
@@ -2319,9 +2368,55 @@ public:
             addChildComponent (pages[static_cast<size_t> (t)]);
         }
 
+        auto parseNum = [] (const juce::String& t)
+        {
+            return t.trim().trimCharactersAtStart ("+").trimCharactersAtEnd ("msMShzHZdbDB ").getDoubleValue();
+        };
+        auto parseTap1 = [] (const juce::String& t)
+        {
+            auto s = t.trim().toUpperCase();
+            if (s.startsWithChar ('T')) s = s.substring (1);
+            return juce::jlimit (0.0, 15.0, s.getDoubleValue() - 1.0);
+        };
+        auto parseSignP = [] (const juce::String& t)
+        {
+            return juce::jlimit (-1.0, 1.0, t.trim().trimCharactersAtStart ("+").trimCharactersAtEnd ("% ").getDoubleValue() * 0.01);
+        };
+        auto parseDb = [] (const juce::String& t)
+        {
+            auto s = t.trim().toUpperCase();
+            if (s == "OFF") return -72.0;
+            return s.trimCharactersAtEnd ("DB ").getDoubleValue();
+        };
+        auto parseNote = [] (const juce::String& t) -> double
+        {
+            auto s = t.trim().toUpperCase();
+            if (s.isEmpty()) return 60.0;
+            if (s[0] >= '0' && s[0] <= '9')
+                return juce::jlimit (24.0, 96.0, s.getDoubleValue());
+            int semi = -1;
+            switch (s[0])
+            {
+                case 'C': semi = 0; break;
+                case 'D': semi = 2; break;
+                case 'E': semi = 4; break;
+                case 'F': semi = 5; break;
+                case 'G': semi = 7; break;
+                case 'A': semi = 9; break;
+                case 'B': semi = 11; break;
+                default: return 60.0;
+            }
+            int idx = 1;
+            if (idx < s.length() && s[idx] == '#') { ++semi; ++idx; }
+            else if (idx < s.length() && s[idx] == 'B') { --semi; ++idx; }
+            const int oct = s.substring (idx).getIntValue();
+            return juce::jlimit (24.0, 96.0, static_cast<double> ((oct + 1) * 12 + semi));
+        };
+
         // Helpers to add rows neatly into a 2-column grid on any tab page
         auto addSl = [&] (int tab, int col, int rowIdx, const char* lblText, const char* paramId,
-                          const char* tip, std::function<juce::String (double)> fmt = {})
+                          const char* tip, std::function<juce::String (double)> fmt = {},
+                          std::function<double (const juce::String&)> parse = {})
         {
             auto& page = pages[static_cast<size_t> (tab)];
             auto lbl = std::make_unique<juce::Label> (juce::String(), lblText);
@@ -2334,9 +2429,14 @@ public:
             page.addAndMakeVisible (*sl);
             auto att = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramId, *sl);
             if (fmt != nullptr)
+            {
                 sl->textFromValueFunction = std::move (fmt);
+                sl->valueFromTextFunction = (parse != nullptr) ? std::move (parse) : parseNum;
+            }
             else
+            {
                 configurePercentSliderFormatting (*sl);
+            }
             sl->updateText();
             sl->onValueChange = [this] { if (changedCallback != nullptr) changedCallback(); };
 
@@ -2430,8 +2530,8 @@ public:
         addSl  (1, 0, 5, "START MS", "loopStartTrimMs",   "Trim loop start ms", fmtMsInt);
         addSl  (1, 1, 0, "END MS",   "loopEndTrimMs",     "Trim loop end ms", fmtMsInt);
         addTog (1, 1, 1, "1V/OCT",   "MIDI Pitch",        "midiPitchEnable", "MIDI 1V/Oct loop pitch");
-        addSl  (1, 1, 2, "NOTE",     "midiPitchNote",     "MIDI pitch target note", fmtNote);
-        addSl  (1, 1, 3, "ROOT",     "midiPitchRoot",     "MIDI pitch root note", fmtNote);
+        addSl  (1, 1, 2, "NOTE",     "midiPitchNote",     "MIDI pitch target note", fmtNote, parseNote);
+        addSl  (1, 1, 3, "ROOT",     "midiPitchRoot",     "MIDI pitch root note", fmtNote, parseNote);
         addBox (1, 1, 4, "JMP MODE", "bufJumpMode",       { "Off", "Quant", "Rand", "RevJmp" }, "Click-free buffer jumps");
         addSl  (1, 1, 5, "JMP RATE", "bufJumpRate",       "Buffer jump rate Hz", fmtHz);
         addSl  (1, 1, 6, "JMP PROB", "bufJumpProb",       "Buffer jump probability");
@@ -2472,12 +2572,12 @@ public:
         addBox (3, 0, 4, "ROBOT 1",  "robot0Target",      robotTargets, "Robot 1 target knob");
         addBox (3, 0, 5, "R1 WAVE",  "robot0Wave",        robotWaves,   "Robot 1 modulator wave");
         addSl  (3, 0, 6, "R1 RATE",  "robot0Rate",        "Robot 1 rate Hz", fmtHz);
-        addSl  (3, 0, 7, "R1 DEPTH", "robot0Depth",       "Robot 1 modulation depth", fmtSignP);
+        addSl  (3, 0, 7, "R1 DEPTH", "robot0Depth",       "Robot 1 modulation depth", fmtSignP, parseSignP);
 
         addBox (3, 1, 0, "ROBOT 2",  "robot1Target",      robotTargets, "Robot 2 target knob");
         addBox (3, 1, 1, "R2 WAVE",  "robot1Wave",        robotWaves,   "Robot 2 modulator wave");
         addSl  (3, 1, 2, "R2 RATE",  "robot1Rate",        "Robot 2 rate Hz", fmtHz);
-        addSl  (3, 1, 3, "R2 DEPTH", "robot1Depth",       "Robot 2 modulation depth", fmtSignP);
+        addSl  (3, 1, 3, "R2 DEPTH", "robot1Depth",       "Robot 2 modulation depth", fmtSignP, parseSignP);
         addSl  (3, 1, 4, "NET WARP", "netWarpAmt",        "Supermassive network warp");
         addSl  (3, 1, 5, "SWELL BS", "echorecSwellAmt",   "Echorec multi-head swell");
         addSl  (3, 1, 6, "BRK TAP",  "brokenTapAmt",      "SST-282 broken tap aging");
@@ -2518,7 +2618,7 @@ public:
 
         // Tab 4: Comb (#27 Karplus/BBD/Spring/Ensemble & #29 Taps & Portals)
         addTog (4, 0, 0, "KARPLUS",  "Comb On",           "combEnable", "1V/Oct Karplus comb");
-        addSl  (4, 0, 1, "COMB NT",  "combMidiNote",      "Karplus MIDI pitch note", fmtNote);
+        addSl  (4, 0, 1, "COMB NT",  "combMidiNote",      "Karplus MIDI pitch note", fmtNote, parseNote);
         addSl  (4, 0, 2, "DECAY",    "combDecay",         "Karplus comb decay");
         addSl  (4, 0, 3, "COLOR",    "combColor",         "Karplus string damping");
         addSl  (4, 0, 4, "GLIMMER",  "combGlimmer",       "Octave harmonic glimmer");
@@ -2532,14 +2632,14 @@ public:
 
         addBox (4, 1, 0, "TAP RES",  "tapPitchResMode",   { "Off", "WideBPF", "NarrowBPF", "Comb", "FreqShft", "ToneGen" }, "Per-tap pitch bank");
         addSl  (4, 1, 1, "RES MIX",  "tapPitchResMix",    "Per-tap pitch bank mix");
-        addSl  (4, 1, 2, "P1 SRC",   "portal0Src",        "Portal 1 source tap", fmtTap1);
-        addSl  (4, 1, 3, "P1 DST",   "portal0Dst",        "Portal 1 dest tap", fmtTap1);
+        addSl  (4, 1, 2, "P1 SRC",   "portal0Src",        "Portal 1 source tap", fmtTap1, parseTap1);
+        addSl  (4, 1, 3, "P1 DST",   "portal0Dst",        "Portal 1 dest tap", fmtTap1, parseTap1);
         addSl  (4, 1, 4, "P1 LVL",   "portal0Lvl",        "Portal 1 feedback level");
         addSl  (4, 1, 5, "P2 LVL",   "portal1Lvl",        "Portal 2 feedback level");
         addSl  (4, 1, 6, "P3 LVL",   "portal2Lvl",        "Portal 3 feedback level");
-        addSl  (4, 1, 7, "FB GATE",  "fbGateThreshDb",    "Feedback loop noise gate", fmtDb);
+        addSl  (4, 1, 7, "FB GATE",  "fbGateThreshDb",    "Feedback loop noise gate", fmtDb, parseDb);
         addSl  (4, 1, 8, "RET MS",   "fbReturnDelayMs",   "Return path delay ms", fmtMsInt);
-        addSl  (4, 1, 9, "RET FL",   "fbReturnFeel",      "Return delay pocket feel", fmtSignP);
+        addSl  (4, 1, 9, "RET FL",   "fbReturnFeel",      "Return delay pocket feel", fmtSignP, parseSignP);
         addSl  (4, 1, 10, "DROPOUT", "tapeDropouts",      "Continuous tape dropouts");
         addSl  (4, 1, 11, "DUST",    "tapeDust",          "Continuous tape dust");
 
@@ -2899,6 +2999,12 @@ public:
     TapFilterCurvePreview (MegaDelayProcessor& processor, int tapIdx)
         : proc (&processor), tapIndex (tapIdx)
     {
+        const auto pfx = "tap" + juce::String (tapIndex);
+        auto& apvts = processor.getAPVTS();
+        rawLoCut   = apvts.getRawParameterValue (pfx + "loCut");
+        rawHiCut   = apvts.getRawParameterValue (pfx + "hiCut");
+        rawRes     = apvts.getRawParameterValue (pfx + "res");
+        rawFltMode = apvts.getRawParameterValue (pfx + "fltMode");
         startTimerHz (15);
     }
 
@@ -2907,6 +3013,10 @@ public:
     void detach()
     {
         stopTimer();
+        rawLoCut = nullptr;
+        rawHiCut = nullptr;
+        rawRes = nullptr;
+        rawFltMode = nullptr;
         proc = nullptr;
     }
 
@@ -2934,16 +3044,53 @@ public:
 
         float loCut = 20.0f, hiCut = 20000.0f, res = 0.0f;
         int fltMode = 0;
-        if (proc != nullptr)
+        readCurrentParams (loCut, hiCut, res, fltMode);
+
+        if (curveDirty || plot != lastPlotBounds
+            || std::abs (loCut - lastLoCut) > 1.0e-3f
+            || std::abs (hiCut - lastHiCut) > 1.0e-3f
+            || std::abs (res - lastRes) > 1.0e-3f
+            || fltMode != lastFltMode)
         {
-            const auto pfx = "tap" + juce::String (tapIndex);
-            auto& apvts = proc->getAPVTS();
-            if (auto* p = apvts.getRawParameterValue (pfx + "loCut"))   loCut = p->load (std::memory_order_relaxed);
-            if (auto* p = apvts.getRawParameterValue (pfx + "hiCut"))   hiCut = p->load (std::memory_order_relaxed);
-            if (auto* p = apvts.getRawParameterValue (pfx + "res"))     res = p->load (std::memory_order_relaxed);
-            if (auto* p = apvts.getRawParameterValue (pfx + "fltMode")) fltMode = juce::roundToInt (p->load (std::memory_order_relaxed));
+            lastLoCut = loCut;
+            lastHiCut = hiCut;
+            lastRes = res;
+            lastFltMode = fltMode;
+            lastPlotBounds = plot;
+            curveDirty = false;
+            rebuildCurvePaths (plot, midY, loCut, hiCut, res, fltMode);
         }
 
+        // Fill subtle green glow underneath response curve
+        g.setColour (juce::Colour (kVfdAccent).withAlpha (0.14f));
+        g.fillPath (cachedFill);
+
+        g.setColour (juce::Colour (kVfdAccent));
+        g.strokePath (cachedCurve, juce::PathStrokeType (1.6f));
+
+        // Tiny frequency tags
+        g.setFont (juce::FontOptions ("Google Sans", 8.5f, juce::Font::plain));
+        g.setColour (juce::Colour (kVfdTextMuted));
+        g.drawText ("100", juce::roundToInt (freqToX (100.0f)) - 12, juce::roundToInt (plot.getBottom()) - 11, 24, 11, juce::Justification::centred, false);
+        g.drawText ("1K",  juce::roundToInt (freqToX (1000.0f)) - 10, juce::roundToInt (plot.getBottom()) - 11, 20, 11, juce::Justification::centred, false);
+        g.drawText ("10K", juce::roundToInt (freqToX (10000.0f)) - 12, juce::roundToInt (plot.getBottom()) - 11, 24, 11, juce::Justification::centred, false);
+    }
+
+private:
+    void readCurrentParams (float& loCut, float& hiCut, float& res, int& fltMode) const noexcept
+    {
+        loCut = 20.0f; hiCut = 20000.0f; res = 0.0f; fltMode = 0;
+        if (proc == nullptr)
+            return;
+        if (rawLoCut != nullptr)   loCut   = rawLoCut->load (std::memory_order_relaxed);
+        if (rawHiCut != nullptr)   hiCut   = rawHiCut->load (std::memory_order_relaxed);
+        if (rawRes != nullptr)     res     = rawRes->load (std::memory_order_relaxed);
+        if (rawFltMode != nullptr) fltMode = juce::roundToInt (rawFltMode->load (std::memory_order_relaxed));
+    }
+
+    void rebuildCurvePaths (const juce::Rectangle<float>& plot, float midY,
+                            float loCut, float hiCut, float res, int fltMode)
+    {
         const float qVal = 0.70710678f + juce::jlimit (0.0f, 0.92f, res) * 8.5f;
         auto svfMag = [] (float f, float fc, float q, int type) -> float
         {
@@ -2956,8 +3103,8 @@ public:
             return w2 / denom;                         // HP
         };
 
-        juce::Path curve;
-        const int steps = 96;
+        cachedCurve.clear();
+        constexpr int steps = 96;
         for (int s = 0; s <= steps; ++s)
         {
             const float t = static_cast<float> (s) / static_cast<float> (steps);
@@ -2987,34 +3134,46 @@ public:
             const float x = plot.getX() + t * plot.getWidth();
             const float y = juce::jlimit (plot.getY() + 1.0f, plot.getBottom() - 1.0f,
                                           midY - (db / 26.0f) * (plot.getHeight() * 0.48f));
-            if (s == 0) curve.startNewSubPath (x, y);
-            else        curve.lineTo (x, y);
+            if (s == 0) cachedCurve.startNewSubPath (x, y);
+            else        cachedCurve.lineTo (x, y);
         }
 
-        // Fill subtle green glow underneath response curve
-        juce::Path fillPath (curve);
-        fillPath.lineTo (plot.getRight(), plot.getBottom());
-        fillPath.lineTo (plot.getX(), plot.getBottom());
-        fillPath.closeSubPath();
-        g.setColour (juce::Colour (kVfdAccent).withAlpha (0.14f));
-        g.fillPath (fillPath);
-
-        g.setColour (juce::Colour (kVfdAccent));
-        g.strokePath (curve, juce::PathStrokeType (1.6f));
-
-        // Tiny frequency tags
-        g.setFont (juce::FontOptions ("Google Sans", 8.5f, juce::Font::plain));
-        g.setColour (juce::Colour (kVfdTextMuted));
-        g.drawText ("100", juce::roundToInt (freqToX (100.0f)) - 12, juce::roundToInt (plot.getBottom()) - 11, 24, 11, juce::Justification::centred, false);
-        g.drawText ("1K",  juce::roundToInt (freqToX (1000.0f)) - 10, juce::roundToInt (plot.getBottom()) - 11, 20, 11, juce::Justification::centred, false);
-        g.drawText ("10K", juce::roundToInt (freqToX (10000.0f)) - 12, juce::roundToInt (plot.getBottom()) - 11, 24, 11, juce::Justification::centred, false);
+        cachedFill = cachedCurve;
+        cachedFill.lineTo (plot.getRight(), plot.getBottom());
+        cachedFill.lineTo (plot.getX(), plot.getBottom());
+        cachedFill.closeSubPath();
     }
 
-private:
-    void timerCallback() override { repaint(); }
+    void timerCallback() override
+    {
+        float loCut = 20.0f, hiCut = 20000.0f, res = 0.0f;
+        int fltMode = 0;
+        readCurrentParams (loCut, hiCut, res, fltMode);
+        if (curveDirty
+            || std::abs (loCut - lastLoCut) > 1.0e-3f
+            || std::abs (hiCut - lastHiCut) > 1.0e-3f
+            || std::abs (res - lastRes) > 1.0e-3f
+            || fltMode != lastFltMode)
+        {
+            curveDirty = true;
+            repaint();
+        }
+    }
 
     juce::WeakReference<MegaDelayProcessor> proc;
     int tapIndex = 0;
+    std::atomic<float>* rawLoCut = nullptr;
+    std::atomic<float>* rawHiCut = nullptr;
+    std::atomic<float>* rawRes = nullptr;
+    std::atomic<float>* rawFltMode = nullptr;
+    float lastLoCut = -1.0f;
+    float lastHiCut = -1.0f;
+    float lastRes = -1.0f;
+    int lastFltMode = -1;
+    juce::Rectangle<float> lastPlotBounds;
+    juce::Path cachedCurve;
+    juce::Path cachedFill;
+    bool curveDirty = true;
 };
 
 class TapVoiceCallout : public EditorOwnedCallout
@@ -3436,8 +3595,7 @@ void MegaDelayEditor::TapStrip::showMacroPicker()
     const auto targetInEditor = macBtn.isShowing()
                                     ? editor.getLocalArea (&macBtn, macBtn.getLocalBounds())
                                     : juce::Rectangle<int> (editor.getWidth() / 2 - 4, editor.getHeight() / 2 - 4, 8, 8);
-    auto& box = juce::CallOutBox::launchAsynchronously (std::move (picker), targetInEditor, &editor);
-    box.setDismissalMouseClicksAreAlwaysConsumed (true);
+    launchStyledCallout (editor, editor.lookAndFeel, std::move (picker), targetInEditor);
 }
 
 void MegaDelayEditor::TapStrip::showLoadMenu()
@@ -3483,8 +3641,7 @@ void MegaDelayEditor::TapStrip::showLoadMenu()
     else
         targetInEditor = { editor.getWidth() / 2 - 4, editor.getHeight() / 2 - 4, 8, 8 };
 
-    auto& box = juce::CallOutBox::launchAsynchronously (std::move (loader), targetInEditor, &editor);
-    box.setDismissalMouseClicksAreAlwaysConsumed (true);
+    launchStyledCallout (editor, editor.lookAndFeel, std::move (loader), targetInEditor);
 }
 
 
@@ -3500,8 +3657,7 @@ void MegaDelayEditor::showSavePresetCallout()
     const auto target = presetBtn.isShowing()
                             ? getLocalArea (&presetBtn, presetBtn.getLocalBounds())
                             : juce::Rectangle<int> (getWidth() - 120, 24, 46, 28);
-    auto& box = juce::CallOutBox::launchAsynchronously (std::move (saver), target, this);
-    box.setDismissalMouseClicksAreAlwaysConsumed (true);
+    launchStyledCallout (*this, lookAndFeel, std::move (saver), target);
 }
 
 

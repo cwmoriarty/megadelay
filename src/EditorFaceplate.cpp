@@ -141,6 +141,10 @@ MegaDelayEditor::RigFaceplateView::RigFaceplateView (MegaDelayEditor& ownerEdito
     configureRotaryKnob (fbKnob, "Delay feedback amount");
     fbAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "feedback", fbKnob);
     configurePercentSliderFormatting (fbKnob);
+    fbKnob.valueFromTextFunction = [] (const juce::String& text)
+    {
+        return juce::jlimit (0.0, 1.20, text.trim().trimCharactersAtEnd ("%").getDoubleValue() * 0.01);
+    };
     fbKnob.updateText();
 
     configureRotaryKnob (mixKnob, "Dry wet balance");
@@ -189,6 +193,7 @@ MegaDelayEditor::RigFaceplateView::RigFaceplateView (MegaDelayEditor& ownerEdito
     editor.registerMidiLearnTarget (mixKnob, "mix");
     for (int m = 0; m < MegaDelayProcessor::kNumRigMacros; ++m)
         editor.registerMidiLearnTarget (macroKnobs[static_cast<size_t> (m)], "rigMacro" + juce::String (m));
+    editor.registerMidiLearnTarget (tapTempoBtn, "__tapTempo");
     editor.registerMidiLearnTarget (warpFootBtn, "__warp");
 
     syncFromProcessor();
@@ -246,92 +251,97 @@ void MegaDelayEditor::RigFaceplateView::releaseMomentarySwitches()
 
 void MegaDelayEditor::RigFaceplateView::syncFromProcessor()
 {
-    const bool isCustom = proc.isCustomRigProfileActive();
-    const int rigIdx = isCustom ? -1 : proc.getActiveRigIndex();
-    const auto def = proc.getActiveRigDefinition();
-
-    juce::String sig = def.name + "|" + def.subtitle;
-    for (int m = 0; m < MegaDelayProcessor::kNumRigMacros; ++m)
-        sig += "|" + def.macros[static_cast<size_t> (m)].name + ":" + def.macros[static_cast<size_t> (m)].unit;
-
-    if (rigIdx != syncedRigIndex || sig != syncedRigSignature)
+    const uint64_t rigVer = proc.getRigVersion();
+    if (rigVer != syncedRigVersion || syncedRigIndex == -99)
     {
-        syncedRigIndex = rigIdx;
-        syncedRigSignature = sig;
+        syncedRigVersion = rigVer;
+        const bool isCustom = proc.isCustomRigProfileActive();
+        const int rigIdx = isCustom ? -1 : proc.getActiveRigIndex();
+        const auto def = proc.getActiveRigDefinition();
 
-        suppressingCombo = true;
-        auto repopulateSelector = [this] (const juce::String& customName)
-        {
-            rigSelectorBox.clear (juce::dontSendNotification);
-            const auto cats = PedalRigs::getCategoryOrder();
-            const int totalRigs = proc.getNumPedalRigs();
-            for (const auto& cat : cats)
-            {
-                bool hasCat = false;
-                for (int i = 0; i < totalRigs; ++i)
-                    if (proc.getPedalRigCategory (i) == cat)
-                        hasCat = true;
-                if (! hasCat)
-                    continue;
-                rigSelectorBox.addSectionHeading (cat);
-                for (int i = 0; i < totalRigs; ++i)
-                    if (proc.getPedalRigCategory (i) == cat)
-                        rigSelectorBox.addItem (proc.getPedalRigName (i), i + 1);
-            }
-            if (customName.isNotEmpty())
-            {
-                rigSelectorBox.addSectionHeading ("Custom Rig");
-                rigSelectorBox.addItem (customName, totalRigs + 1);
-            }
-        };
-
-        if (rigIdx >= 0 && rigIdx < proc.getNumPedalRigs())
-        {
-            if (rigSelectorBox.indexOfItemId (proc.getNumPedalRigs() + 1) >= 0)
-                repopulateSelector ({});
-            rigSelectorBox.setSelectedId (rigIdx + 1, juce::dontSendNotification);
-        }
-        else
-        {
-            repopulateSelector (def.name);
-            rigSelectorBox.setSelectedId (proc.getNumPedalRigs() + 1, juce::dontSendNotification);
-        }
-        suppressingCombo = false;
-
-        subtitleLabel.setText (def.subtitle, juce::dontSendNotification);
-        if (getWidth() > 0 && getHeight() > 0)
-            resized();
-
+        juce::String sig = def.name + "|" + def.subtitle;
         for (int m = 0; m < MegaDelayProcessor::kNumRigMacros; ++m)
-        {
-            const auto idx = static_cast<size_t> (m);
-            const auto& mac = def.macros[idx];
-            macroNameLbls[idx].setText (mac.name.toUpperCase(), juce::dontSendNotification);
-            macroKnobs[idx].setDoubleClickReturnValue (true, static_cast<double> (mac.defaultNorm));
+            sig += "|" + def.macros[static_cast<size_t> (m)].name + ":" + def.macros[static_cast<size_t> (m)].unit;
 
-            const bool isDeg = (mac.unit == "deg");
-            const bool isBipolar = (mac.unit == "bipolar") || mac.name.equalsIgnoreCase ("Decay");
-            macroKnobs[idx].textFromValueFunction = [isDeg, isBipolar] (double v)
+        if (rigIdx != syncedRigIndex || sig != syncedRigSignature)
+        {
+            syncedRigIndex = rigIdx;
+            syncedRigSignature = sig;
+
+            suppressingCombo = true;
+            auto repopulateSelector = [this] (const juce::String& customName)
             {
-                if (isDeg)
-                    return juce::String (juce::roundToInt (v * 180.0)) + " deg";
-                if (isBipolar)
+                rigSelectorBox.clear (juce::dontSendNotification);
+                const auto cats = PedalRigs::getCategoryOrder();
+                const int totalRigs = proc.getNumPedalRigs();
+                for (const auto& cat : cats)
                 {
-                    const int pct = juce::roundToInt ((v * 2.0 - 1.0) * 100.0);
-                    return (pct > 0 ? "+" : "") + juce::String (pct) + "%";
+                    bool hasCat = false;
+                    for (int i = 0; i < totalRigs; ++i)
+                        if (proc.getPedalRigCategory (i) == cat)
+                            hasCat = true;
+                    if (! hasCat)
+                        continue;
+                    rigSelectorBox.addSectionHeading (cat);
+                    for (int i = 0; i < totalRigs; ++i)
+                        if (proc.getPedalRigCategory (i) == cat)
+                            rigSelectorBox.addItem (proc.getPedalRigName (i), i + 1);
                 }
-                return juce::String (juce::roundToInt (v * 100.0)) + "%";
+                if (customName.isNotEmpty())
+                {
+                    rigSelectorBox.addSectionHeading ("Custom Rig");
+                    rigSelectorBox.addItem (customName, totalRigs + 1);
+                }
             };
-            macroKnobs[idx].valueFromTextFunction = [isDeg, isBipolar] (const juce::String& t)
+
+            if (rigIdx >= 0 && rigIdx < proc.getNumPedalRigs())
             {
-                const double raw = t.trimCharactersAtEnd ("degDEG°% ").getDoubleValue();
-                if (isDeg)
-                    return juce::jlimit (0.0, 1.0, raw / 180.0);
-                if (isBipolar)
-                    return juce::jlimit (0.0, 1.0, (raw / 100.0 + 1.0) * 0.5);
-                return juce::jlimit (0.0, 1.0, raw / 100.0);
-            };
-            macroKnobs[idx].updateText();
+                if (rigSelectorBox.indexOfItemId (proc.getNumPedalRigs() + 1) >= 0)
+                    repopulateSelector ({});
+                rigSelectorBox.setSelectedId (rigIdx + 1, juce::dontSendNotification);
+            }
+            else
+            {
+                repopulateSelector (def.name);
+                rigSelectorBox.setSelectedId (proc.getNumPedalRigs() + 1, juce::dontSendNotification);
+            }
+            suppressingCombo = false;
+
+            subtitleLabel.setText (def.subtitle, juce::dontSendNotification);
+            if (getWidth() > 0 && getHeight() > 0)
+                resized();
+
+            for (int m = 0; m < MegaDelayProcessor::kNumRigMacros; ++m)
+            {
+                const auto idx = static_cast<size_t> (m);
+                const auto& mac = def.macros[idx];
+                macroNameLbls[idx].setText (mac.name.toUpperCase(), juce::dontSendNotification);
+                macroKnobs[idx].setDoubleClickReturnValue (true, static_cast<double> (mac.defaultNorm));
+
+                const bool isDeg = (mac.unit == "deg");
+                const bool isBipolar = (mac.unit == "bipolar") || mac.name.equalsIgnoreCase ("Decay");
+                macroKnobs[idx].textFromValueFunction = [isDeg, isBipolar] (double v)
+                {
+                    if (isDeg)
+                        return juce::String (juce::roundToInt (v * 180.0)) + " deg";
+                    if (isBipolar)
+                    {
+                        const int pct = juce::roundToInt ((v * 2.0 - 1.0) * 100.0);
+                        return (pct > 0 ? "+" : "") + juce::String (pct) + "%";
+                    }
+                    return juce::String (juce::roundToInt (v * 100.0)) + "%";
+                };
+                macroKnobs[idx].valueFromTextFunction = [isDeg, isBipolar] (const juce::String& t)
+                {
+                    const double raw = t.trimCharactersAtEnd ("degDEG°% ").getDoubleValue();
+                    if (isDeg)
+                        return juce::jlimit (0.0, 1.0, raw / 180.0);
+                    if (isBipolar)
+                        return juce::jlimit (0.0, 1.0, (raw / 100.0 + 1.0) * 0.5);
+                    return juce::jlimit (0.0, 1.0, raw / 100.0);
+                };
+                macroKnobs[idx].updateText();
+            }
         }
     }
 
@@ -353,13 +363,42 @@ void MegaDelayEditor::RigFaceplateView::syncFromProcessor()
 void MegaDelayEditor::RigFaceplateView::tickAnimation()
 {
     syncFromProcessor();
+
+    bool needRepaint = false;
     if (tapFlashEnv > 0.01f)
     {
         tapFlashEnv *= 0.80f;
         if (tapFlashEnv < 0.01f)
             tapFlashEnv = 0.0f;
-        repaint();
+        needRepaint = true;
     }
+
+    const int taps = proc.getActiveTapCount();
+    uint32_t hostedMask = 0;
+    for (int t = 0; t < taps; ++t)
+        if (proc.getSlot (t).hasInstance())
+            hostedMask |= (1u << static_cast<uint32_t> (t));
+
+    uint64_t fp = 14695981039346656037ull;
+    auto mix = [&fp] (uint64_t v) noexcept { fp ^= v; fp *= 1099511628211ull; };
+    mix (static_cast<uint64_t> (juce::roundToInt (proc.getEffectiveBaseTimeMs() * 10.0f)));
+    mix (static_cast<uint64_t> (taps));
+    mix (static_cast<uint64_t> (proc.getRigQuickRoutingMode()));
+    mix (proc.isTempoSyncEnabled() ? 1u : 0u);
+    mix (proc.isPresetLockCoreEnabled() ? 1u : 0u);
+    mix (proc.isMomentaryWarp() ? 1u : 0u);
+    mix (static_cast<uint64_t> (hostedMask));
+    mix (proc.getStateRevision());
+    mix (proc.getRigVersion());
+
+    if (fp != lastStatusFingerprint)
+    {
+        lastStatusFingerprint = fp;
+        needRepaint = true;
+    }
+
+    if (needRepaint)
+        repaint();
 }
 
 juce::Rectangle<float> MegaDelayEditor::RigFaceplateView::getEnclosureBounds() const noexcept
@@ -841,7 +880,7 @@ public:
 
         for (int m = 0; m < MegaDelayProcessor::kNumRigMacros; ++m)
         {
-            const auto& row = rows[static_cast<size_t> (m)];
+            auto& row = rows[static_cast<size_t> (m)];
             auto& mac = edited.macros[static_cast<size_t> (m)];
             const auto kName = row.nameEditor.getText().trim();
             mac.name = kName.isNotEmpty() ? kName.substring (0, 18) : ("Macro " + juce::String (m + 1));
@@ -873,6 +912,9 @@ public:
                 t.alternateSign = false;
                 mac.targets.push_back (std::move (t));
             }
+            row.origParamId = opt.paramId;
+            row.origMinPct = minPct;
+            row.origMaxPct = maxPct;
         }
 
         proc->recordUndoCheckpointNow();
@@ -1016,6 +1058,7 @@ void MegaDelayEditor::showRigMacroEditorCallout()
                 if (safeEd == nullptr)
                     return;
                 auto dest = fc.getResult();
+                safeEd->activeFileChooser.reset();
                 if (dest != juce::File())
                 {
                     if (! dest.hasFileExtension (".mdpreset"))

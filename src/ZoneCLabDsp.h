@@ -133,7 +133,7 @@ public:
         juce::AudioBuffer<float> audio;
         int totalSamples = 0;
         int writePos = 0;
-        int validSamples = 0;
+        std::atomic<int> validSamples { 0 };
         double sampleRate = 48000.0;
     };
 
@@ -141,8 +141,11 @@ public:
     void setMaxSeconds (float seconds) noexcept { maxSeconds = juce::jlimit (2.0f, 180.0f, seconds); }
     // Must be called off the audio thread (e.g., message thread / AutomationPoller / test setup).
     void ensureAllocatedOffThread();
+    // Safe to call off the audio thread when audio processing is stopped (prepareToPlay / releaseResources).
+    void reclaimRetiredOffThread() noexcept;
     void clear() noexcept;
     bool isAllocated() const noexcept { return activeBuf.load (std::memory_order_acquire) != nullptr; }
+    bool needsReallocForSampleRate() const noexcept;
     int getValidSamples() const noexcept;
 
     // Audio-thread safe (zero allocations). Records dry input and mixes scanned past audio into destBuf.
@@ -156,10 +159,12 @@ public:
                              float mix) noexcept;
 
 private:
-    double sr = 48000.0;
+    std::atomic<double> sr { 48000.0 };
     float maxSeconds = 180.0f;
-    double wanderPhase = 0.0;
-    float smoothedDelaySamp = 0.0f;
+    double wanderPhaseA = 0.0;
+    double wanderPhaseB = 0.27;
+    double smoothedDelaySamp = 0.0;
+    juce::CriticalSection allocLock;
     std::shared_ptr<HistoryBuffer> ownedBuf;
     std::atomic<HistoryBuffer*> activeBuf { nullptr };
     std::vector<std::shared_ptr<HistoryBuffer>> retiredBufs;
@@ -320,6 +325,8 @@ private:
     juce::AudioBuffer<float> ringR; // kMaxCombVoices x ringSize
     int ringSize = 4096;
     int writeIdx = 0;
+    int lastVoiceCount = 1;
+    float smoothedVoiceScale = 1.0f;
     std::array<std::array<float, 2>, kMaxCombVoices> prevDelayed {};
     std::array<std::array<float, 2>, kMaxCombVoices> dcX1 {};
     std::array<std::array<float, 2>, kMaxCombVoices> dcY1 {};
@@ -375,7 +382,7 @@ private:
     double ensPhaseA = 0.0;
     double ensPhaseB = 0.33;
     double subOctPhase = 0.0;
-    std::array<float, 2> subZeroSign { 1.0f, 1.0f };
+    std::array<bool, 2> subHigh { false, false };
     std::array<float, 2> subFlip { 1.0f, 1.0f };
     std::array<float, 2> subLp { 0.0f, 0.0f };
 };
@@ -476,8 +483,8 @@ private:
     std::array<StereoHilbertShifter, kMaxTaps> tapHilbert;
     std::array<double, kMaxTaps> tonePhase {};
     std::array<float, kMaxTaps> toneEnv {};
-    static constexpr int kTapCombLen = 2048;
-    juce::AudioBuffer<float> tapCombL; // kMaxTaps x kTapCombLen
+    int tapCombLen = 2048; // Power-of-2 scaled with sampleRate (2048 @ 48k, 4096 @ 96k, 8192 @ 192k)
+    juce::AudioBuffer<float> tapCombL; // kMaxTaps x tapCombLen
     juce::AudioBuffer<float> tapCombR;
     std::array<int, kMaxTaps> tapCombWrite {};
 };

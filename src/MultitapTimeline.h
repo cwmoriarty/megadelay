@@ -69,5 +69,20 @@ private:
     std::array<float, kNumTaps> tapPeakHold {};
     uint64_t lastVisualHash = 0;
 
+    struct TapRawPtrs
+    {
+        std::atomic<float>* pan = nullptr;
+        std::atomic<float>* mute = nullptr;
+        std::atomic<float>* solo = nullptr;
+        std::atomic<float>* attack = nullptr;
+        std::atomic<float>* disp = nullptr;
+        std::atomic<float>* reverse = nullptr;
+        std::atomic<float>* pitch = nullptr;
+        std::atomic<float>* subdiv = nullptr;
+    };
+    std::array<TapRawPtrs, kNumTaps> tapRaw {};
+    std::atomic<float>* rawFreeze = nullptr;
+    std::atomic<float>* rawFeedback = nullptr;
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MultitapTimeline)
 };

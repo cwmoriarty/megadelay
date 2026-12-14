@@ -324,6 +324,8 @@ private:
         float coreDividerX = 0.0f;
         float tapFlashEnv = 0.0f;
         int syncedRigIndex = -99;
+        uint64_t syncedRigVersion = 0;
+        uint64_t lastStatusFingerprint = 0;
         juce::String syncedRigSignature;
         bool suppressingCombo = false;
 
@@ -386,6 +388,7 @@ private:
         juce::uint32 editingStartMs = 0;
 
         std::unique_ptr<juce::TextEditor> delayEditor;
+        juce::String editingDelayInitialText;
         juce::uint32 delayEditingStartMs = 0;
 
         juce::TextButton fxBtn { "FX" };
@@ -463,6 +466,18 @@ private:
         bool badgeHovered = false;
         bool sleepingState = false;
         bool mutedState = false;
+        bool lastHasPlugin = false;
+        bool lastGuiOpen = false;
+        int lastDelayTenths = -1;
+        juce::String lastTitleDisplay;
+        juce::uint32 lastTitleColourArgb = 0;
+        std::atomic<float>* rawMute = nullptr;
+        std::atomic<float>* rawScaleDeg = nullptr;
+        std::atomic<float>* rawDetune = nullptr;
+        std::atomic<float>* rawClkRate = nullptr;
+        std::atomic<float>* rawTransRev = nullptr;
+        std::atomic<float>* rawModTarget = nullptr;
+        std::atomic<float>* rawModDepth = nullptr;
         bool reorderDragCandidate = false;
         bool reorderDragging = false;
         float fxDividerY = 0.0f;
@@ -482,6 +497,8 @@ private:
     void commitTapStripDragReorder();
     void cancelTapStripDragReorder();
     void updateLookAndFeelColourScheme();
+    void refreshThemeFromGlobal();
+    void closeOutOfRangeHostWindows (int activeTaps);
     void applyDynamicWindowLimits (bool snapToIdealSize);
     void layoutTaps();
     void refreshAfterPresetLoaded();
@@ -507,9 +524,18 @@ private:
         {
             if (e.mods.isPopupMenu() && e.eventComponent != nullptr)
             {
-                const auto tid = e.eventComponent->getProperties()["midiTargetId"].toString();
-                if (tid.isNotEmpty())
-                    owner.showParamMidiLearnMenu (tid, *e.eventComponent);
+                // Walk parent chain so right-clicking Slider child text-box Labels opens MIDI Learn too.
+                for (auto* c = e.eventComponent; c != nullptr; c = c->getParentComponent())
+                {
+                    const auto tid = c->getProperties()["midiTargetId"].toString();
+                    if (tid.isNotEmpty())
+                    {
+                        owner.showParamMidiLearnMenu (tid, *c);
+                        break;
+                    }
+                    if (c == &owner)
+                        break;
+                }
             }
         }
     };
@@ -565,6 +591,13 @@ private:
     bool voiceDrawerOpen = false;
     bool rigViewOpen = false;
     int lastDisplayedTaps = -1;
+    int lastTopBarActiveTaps = -1;
+    bool lastTopBarAutoScanning = false;
+    bool lastTopBarCanUndo = false;
+    bool lastTopBarCanRedo = false;
+    bool lastTopBarHasMidiMaps = false;
+    uint64_t lastTopBarStateRev = 0;
+    uint64_t lastTopBarMidiVer = 0;
     int dragReorderFromIndex = -1;
     int dragReorderTargetIndex = -1;
     float hostScaleFactor = 1.0f;

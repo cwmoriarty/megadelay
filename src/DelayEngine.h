@@ -77,6 +77,218 @@ inline constexpr std::array<int, kMaxTaps> kDefaultTapSubdivIndices {
     2, 3, 5, 7, 8, 10, 11, 12, 13, 14, 2, 5, 7, 8, 10, 11
 };
 
+// C1-smooth, strictly monotonic Padé [3/2] tanh approximation (~10x faster than libm tanhf).
+inline float fastTanh (float x) noexcept
+{
+    if (! std::isfinite (x))
+        return 0.0f;
+    if (x >= 3.0f)  return 1.0f;
+    if (x <= -3.0f) return -1.0f;
+    const float x2 = x * x;
+    return x * (27.0f + x2) / (27.0f + 9.0f * x2);
+}
+
+// Compile-time 257-entry LUT for Hann-squared window sin^2(pi * p), p in [0, 1].
+namespace detail
+{
+consteval std::array<float, 257> makeHannSqLut() noexcept
+{
+    constexpr double kPi = 3.1415926535897932384626433832795;
+    std::array<float, 257> lut {};
+    for (size_t i = 0; i <= 256; ++i)
+    {
+        double p = static_cast<double> (i) / 256.0;
+        if (p > 0.5)
+            p = 1.0 - p;
+        const double u = kPi * p; // in [0, pi/2]
+        const double u2 = u * u;
+        const double s = u * (1.0 - u2 * (1.0 / 6.0
+                              - u2 * (1.0 / 120.0
+                              - u2 * (1.0 / 5040.0
+                              - u2 * (1.0 / 362880.0
+                              - u2 * (1.0 / 39916800.0))))));
+        lut[i] = static_cast<float> (s * s);
+    }
+    lut[0] = 0.0f;
+    lut[128] = 1.0f;
+    lut[256] = 0.0f;
+    return lut;
+}
+
+inline constexpr std::array<float, 257> kHannSqLut = makeHannSqLut();
+} // namespace detail
+
+inline float fastHannSq (double phase01) noexcept
+{
+    if (! std::isfinite (phase01))
+        return 0.0f;
+    double p = phase01 - std::floor (phase01);
+    const double scaled = p * 256.0;
+    const int idx = static_cast<int> (scaled);
+    const float frac = static_cast<float> (scaled - static_cast<double> (idx));
+    const size_t i0 = static_cast<size_t> (idx & 255);
+    return detail::kHannSqLut[i0] + frac * (detail::kHannSqLut[i0 + 1] - detail::kHannSqLut[i0]);
+}
+
+// Zero-overhead inline stereo Zavalishin TPT State-Variable Filter (matches juce::dsp::StateVariableTPTFilter<float>).
+struct InlineStereoTptSvf
+{
+    void prepare (double sr) noexcept
+    {
+        sampleRate = sr > 0.0 ? sr : 44100.0;
+        reset();
+        setParams (1000.0f, 0.70710678f);
+    }
+
+    void reset() noexcept
+    {
+        s1L = s2L = s1R = s2R = 0.0f;
+    }
+
+    void setParams (float cutoffHz, float q) noexcept
+    {
+        const double safeFc = juce::jlimit (10.0, sampleRate * 0.49,
+                                            std::isfinite (cutoffHz) ? static_cast<double> (cutoffHz) : 1000.0);
+        const double safeQ  = juce::jlimit (0.1, 40.0,
+                                            std::isfinite (q) ? static_cast<double> (q) : 0.70710678);
+        g  = static_cast<float> (std::tan (juce::MathConstants<double>::pi * safeFc / sampleRate));
+        R2 = static_cast<float> (1.0 / safeQ);
+        gPlusR2 = g + R2;
+        h  = static_cast<float> (1.0 / (1.0 + static_cast<double> (R2) * static_cast<double> (g)
+                                            + static_cast<double> (g) * static_cast<double> (g)));
+    }
+
+    inline void flushState() noexcept
+    {
+        auto clean = [] (float& v) noexcept
+        {
+            if (! std::isfinite (v) || std::abs (v) < 1.0e-20f)
+                v = 0.0f;
+        };
+        clean (s1L); clean (s2L);
+        clean (s1R); clean (s2R);
+    }
+
+    inline void processLowpass (float* l, float* r, int n) noexcept
+    {
+        const float lg = g, lgR2 = gPlusR2, lh = h;
+        float ls1L = s1L, ls2L = s2L, ls1R = s1R, ls2R = s2R;
+        for (int i = 0; i < n; ++i)
+        {
+            const float xL = std::isfinite (l[i]) ? l[i] : 0.0f;
+            const float yHpL = lh * (xL - ls1L * lgR2 - ls2L);
+            const float yBpL = yHpL * lg + ls1L;
+            ls1L = yHpL * lg + yBpL;
+            const float yLpL = yBpL * lg + ls2L;
+            ls2L = yBpL * lg + yLpL;
+            l[i] = yLpL;
+
+            const float xR = std::isfinite (r[i]) ? r[i] : 0.0f;
+            const float yHpR = lh * (xR - ls1R * lgR2 - ls2R);
+            const float yBpR = yHpR * lg + ls1R;
+            ls1R = yHpR * lg + yBpR;
+            const float yLpR = yBpR * lg + ls2R;
+            ls2R = yBpR * lg + yLpR;
+            r[i] = yLpR;
+        }
+        s1L = ls1L; s2L = ls2L;
+        s1R = ls1R; s2R = ls2R;
+        flushState();
+    }
+
+    inline void processHighpass (float* l, float* r, int n) noexcept
+    {
+        const float lg = g, lgR2 = gPlusR2, lh = h;
+        float ls1L = s1L, ls2L = s2L, ls1R = s1R, ls2R = s2R;
+        for (int i = 0; i < n; ++i)
+        {
+            const float xL = std::isfinite (l[i]) ? l[i] : 0.0f;
+            const float yHpL = lh * (xL - ls1L * lgR2 - ls2L);
+            const float yBpL = yHpL * lg + ls1L;
+            ls1L = yHpL * lg + yBpL;
+            const float yLpL = yBpL * lg + ls2L;
+            ls2L = yBpL * lg + yLpL;
+            l[i] = yHpL;
+
+            const float xR = std::isfinite (r[i]) ? r[i] : 0.0f;
+            const float yHpR = lh * (xR - ls1R * lgR2 - ls2R);
+            const float yBpR = yHpR * lg + ls1R;
+            ls1R = yHpR * lg + yBpR;
+            const float yLpR = yBpR * lg + ls2R;
+            ls2R = yBpR * lg + yLpR;
+            r[i] = yHpR;
+        }
+        s1L = ls1L; s2L = ls2L;
+        s1R = ls1R; s2R = ls2R;
+        flushState();
+    }
+
+    inline void processBandpass (float* l, float* r, int n) noexcept
+    {
+        const float lg = g, lgR2 = gPlusR2, lh = h;
+        float ls1L = s1L, ls2L = s2L, ls1R = s1R, ls2R = s2R;
+        for (int i = 0; i < n; ++i)
+        {
+            const float xL = std::isfinite (l[i]) ? l[i] : 0.0f;
+            const float yHpL = lh * (xL - ls1L * lgR2 - ls2L);
+            const float yBpL = yHpL * lg + ls1L;
+            ls1L = yHpL * lg + yBpL;
+            const float yLpL = yBpL * lg + ls2L;
+            ls2L = yBpL * lg + yLpL;
+            l[i] = yBpL;
+
+            const float xR = std::isfinite (r[i]) ? r[i] : 0.0f;
+            const float yHpR = lh * (xR - ls1R * lgR2 - ls2R);
+            const float yBpR = yHpR * lg + ls1R;
+            ls1R = yHpR * lg + yBpR;
+            const float yLpR = yBpR * lg + ls2R;
+            ls2R = yBpR * lg + yLpR;
+            r[i] = yBpR;
+        }
+        s1L = ls1L; s2L = ls2L;
+        s1R = ls1R; s2R = ls2R;
+        flushState();
+    }
+
+    inline void processLowpassMix (float* l, float* r, int n, float wetMix) noexcept
+    {
+        const float lg = g, lgR2 = gPlusR2, lh = h;
+        const float dryMix = 1.0f - wetMix;
+        float ls1L = s1L, ls2L = s2L, ls1R = s1R, ls2R = s2R;
+        for (int i = 0; i < n; ++i)
+        {
+            const float xL = std::isfinite (l[i]) ? juce::jlimit (-16.0f, 16.0f, l[i]) : 0.0f;
+            const float yHpL = lh * (xL - ls1L * lgR2 - ls2L);
+            const float yBpL = yHpL * lg + ls1L;
+            ls1L = yHpL * lg + yBpL;
+            const float yLpL = yBpL * lg + ls2L;
+            ls2L = yBpL * lg + yLpL;
+            const float outL = xL * dryMix + yLpL * wetMix;
+            l[i] = std::isfinite (outL) ? juce::jlimit (-16.0f, 16.0f, outL) : 0.0f;
+
+            const float xR = std::isfinite (r[i]) ? juce::jlimit (-16.0f, 16.0f, r[i]) : 0.0f;
+            const float yHpR = lh * (xR - ls1R * lgR2 - ls2R);
+            const float yBpR = yHpR * lg + ls1R;
+            ls1R = yHpR * lg + yBpR;
+            const float yLpR = yBpR * lg + ls2R;
+            ls2R = yBpR * lg + yLpR;
+            const float outR = xR * dryMix + yLpR * wetMix;
+            r[i] = std::isfinite (outR) ? juce::jlimit (-16.0f, 16.0f, outR) : 0.0f;
+        }
+        s1L = ls1L; s2L = ls2L;
+        s1R = ls1R; s2R = ls2R;
+        flushState();
+    }
+
+    double sampleRate = 44100.0;
+    float g = 0.0713f;
+    float R2 = 1.41421356f;
+    float gPlusR2 = 1.4855f;
+    float h = 0.904f;
+    float s1L = 0.0f, s2L = 0.0f;
+    float s1R = 0.0f, s2R = 0.0f;
+};
+
 // Lightweight zero-allocation stereo DF-II transposed biquad filter for real-time audio thread use.
 struct StereoBiquad
 {
@@ -99,10 +311,27 @@ struct StereoBiquad
     inline float processSample (int ch, float x) noexcept
     {
         const size_t c = static_cast<size_t> (ch & 1);
+        if (! std::isfinite (x))
+            x = 0.0f;
         const float y = b0 * x + z1[c];
+        if (! std::isfinite (y))
+        {
+            z1[c] = 0.0f;
+            z2[c] = 0.0f;
+            return 0.0f;
+        }
         z1[c] = b1 * x - a1 * y + z2[c];
         z2[c] = b2 * x - a2 * y;
         return y;
+    }
+
+    inline void flushDenormals() noexcept
+    {
+        for (size_t c = 0; c < 2; ++c)
+        {
+            if (! std::isfinite (z1[c]) || std::abs (z1[c]) < 1.0e-20f) z1[c] = 0.0f;
+            if (! std::isfinite (z2[c]) || std::abs (z2[c]) < 1.0e-20f) z2[c] = 0.0f;
+        }
     }
 
     float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f;
@@ -149,7 +378,13 @@ struct StereoHilbertShifter
             for (auto& s : apI[ch]) s.reset();
             for (auto& s : apQ[ch]) s.reset();
             prevI[ch] = 0.0;
-            oscPhase[ch] = 0.0;
+            oscRe[ch] = 1.0;
+            oscIm[ch] = 0.0;
+            cachedShiftHz[ch] = 0.0;
+            cachedSampleRate[ch] = 0.0;
+            cosInc[ch] = 1.0;
+            sinInc[ch] = 0.0;
+            renormCounter[ch] = 0;
         }
     }
 
@@ -166,19 +401,56 @@ struct StereoHilbertShifter
         const double iDelayed = prevI[c];
         prevI[c] = iVal;
 
-        const double twoPi = juce::MathConstants<double>::twoPi;
-        double ph = oscPhase[c];
-        const double out = iDelayed * std::cos (ph) + qVal * std::sin (ph);
-        ph += twoPi * shiftHz / (sampleRate > 0.0 ? sampleRate : 48000.0);
-        ph -= std::floor (ph / twoPi) * twoPi;
-        oscPhase[c] = ph;
+        const double sr = sampleRate > 0.0 ? sampleRate : 48000.0;
+        if (std::abs (shiftHz - cachedShiftHz[c]) > 1.0e-9 || std::abs (sr - cachedSampleRate[c]) > 1.0e-6)
+        {
+            cachedShiftHz[c] = shiftHz;
+            cachedSampleRate[c] = sr;
+            const double dPhi = juce::MathConstants<double>::twoPi * shiftHz / sr;
+            cosInc[c] = std::cos (dPhi);
+            sinInc[c] = std::sin (dPhi);
+        }
+
+        const double re = oscRe[c];
+        const double im = oscIm[c];
+        const double out = iDelayed * re + qVal * im;
+
+        const double nextRe = re * cosInc[c] - im * sinInc[c];
+        const double nextIm = im * cosInc[c] + re * sinInc[c];
+        if ((++renormCounter[c] & 63) == 0)
+        {
+            const double mag2 = nextRe * nextRe + nextIm * nextIm;
+            if (mag2 > 0.25 && mag2 < 4.0)
+            {
+                const double invNorm = 0.5 * (3.0 - mag2);
+                oscRe[c] = nextRe * invNorm;
+                oscIm[c] = nextIm * invNorm;
+            }
+            else
+            {
+                oscRe[c] = 1.0;
+                oscIm[c] = 0.0;
+            }
+        }
+        else
+        {
+            oscRe[c] = nextRe;
+            oscIm[c] = nextIm;
+        }
+
         return std::isfinite (out) ? static_cast<float> (out) : 0.0f;
     }
 
     std::array<std::array<Allpass2, 4>, 2> apI;
     std::array<std::array<Allpass2, 4>, 2> apQ;
     std::array<double, 2> prevI { 0.0, 0.0 };
-    std::array<double, 2> oscPhase { 0.0, 0.0 };
+    std::array<double, 2> oscRe { 1.0, 1.0 };
+    std::array<double, 2> oscIm { 0.0, 0.0 };
+    std::array<double, 2> cachedShiftHz { 0.0, 0.0 };
+    std::array<double, 2> cachedSampleRate { 0.0, 0.0 };
+    std::array<double, 2> cosInc { 1.0, 1.0 };
+    std::array<double, 2> sinInc { 0.0, 0.0 };
+    std::array<int, 2> renormCounter { 0, 0 };
 };
 
 // Zone C (#6): Extended clock modulation sources (Morph, RandWalk, Lorenz Chaos, CrossLFO, OilCan, OverMod, VCO, Self-FM)
@@ -300,8 +572,8 @@ public:
     int getBufferJumpCount() const noexcept { return bufJumpCount.load (std::memory_order_relaxed); }
 
 private:
-    static float readLagrange (const float* buf, int totalSize, int writeIdx, float delaySamples) noexcept;
-    static float shapePreampSample (float x, int model, float driveGain) noexcept;
+    static float readLagrange (const float* buf, int totalSize, int writeIdx, float delaySamples, int validSamples) noexcept;
+    static float shapePreampSample (float x, int model, float driveGain, float invSqrtDrive) noexcept;
     float processDacSample (float x, int channel, int dacModel) noexcept;
     float nextWhiteNoise() noexcept;
     void applySeamCrossfade (float* flL, float* flR, int len, const float* preL, const float* preR, int preCount) noexcept;
@@ -311,6 +583,8 @@ private:
     int totalSize = 0;
     int writePos = 0;
     int blockStartPos = 0;
+    int validHistorySamples = 0;
+    int blockValidBefore = 0;
     std::atomic<float> maxDelaySamples { 441000.0f };
     double sampleRate = 44100.0;
 
@@ -322,6 +596,7 @@ private:
     // Clock Multiply (1x/2x/4x/8x), DAC/Tape/BBD, Tape Age/Crinkle, Drive Noise & Compander state
     int decimCounter = 0;
     std::array<float, 2> heldSample { 0.0f, 0.0f };
+    std::array<float, 2> aaLpState { 0.0f, 0.0f };
     std::array<float, 2> clockLpState { 0.0f, 0.0f };
     std::array<float, 2> admIntegrator { 0.0f, 0.0f };
     std::array<float, 2> admStep { 0.01f, 0.01f };
@@ -353,6 +628,15 @@ private:
     int freezeWriteIdx = 0;
     double freezeReadPhase = 0.0;
     int postHistoryWritePos = 0;
+    int postHistoryValidSamples = 0;
+    int postLoopStartPos = 0;
+    int postLoopValidAtCapture = 0;
+    int preFreezeStartPos = 0;
+    int preFreezeCopiedCount = 0;
+    int preFreezeValidAtCapture = 0;
+    int preFreezeSeamLen = 0;
+    std::array<float, 24> preFreezeTailSeamL {};
+    std::array<float, 24> preFreezeTailSeamR {};
     bool shCapturing = false;
     int shCapturePos = 0;
     int shCooldownSamples = 0;
@@ -365,7 +649,7 @@ private:
     std::array<float, 2> oilCanHp  { 0.0f, 0.0f };
     std::array<float, 2> oilCanBp  { 0.0f, 0.0f };
 
-    // Precomputed sample-rate DAC filter coefficients (eliminates per-sample std::exp)
+    // Precomputed sample-rate filter & envelope coefficients (eliminates per-block std::exp)
     float dacTapeCoeff = 0.65f;
     float dacBbdCoeff = 0.39f;
     float dac10BitCoeff = 0.78f;
@@ -374,6 +658,33 @@ private:
     float dacPtCoeff = 0.33f;
     float dacOilHpCoeff = 0.025f;
     float dacOilLpCoeff = 0.29f;
+    float admLeakCoeff = 0.9995f;
+    std::array<float, 4> cachedAaLpCoeff { 1.0f, 0.7f, 0.45f, 0.26f };
+    float cachedDropDecay = 0.999f;
+    float cachedDustDecay = 0.985f;
+    float cachedEraWarmCoeff = 0.35f;
+    float cachedEraSubCoeff = 0.036f;
+    float cachedEraTiltCoeff = 0.11f;
+    float cachedAgeBumpCoeff = 0.015f;
+    float cachedCrinkleLpCoeff = 0.0018f;
+    float cachedCrinkleDropDecay = 0.9993f;
+    float cachedHissLpCoeff = 0.47f;
+    float cachedHissHpCoeff = 0.025f;
+    float cachedCompAtt = 0.9935f;
+    float cachedCompRel = 0.9997f;
+    float cachedFastAtt = 0.993f;
+    float cachedFastRel = 0.9997f;
+    float cachedBrakeSlew = 0.00012f;
+    float cachedSwellSlowDecay = 0.9985f;
+    float cachedEnvWarpAtt = 0.9948f;
+    float cachedEnvWarpRel = 0.9998f;
+    float cachedBurnRel = 0.9995f;
+    float cachedBurnDropDec = 0.999f;
+    float cachedRevTremClickDec = 0.9885f;
+    float cachedSpliceDec = 0.9926f;
+    float cachedFsrSlew = 0.00025f;
+    float srRateScale = 1.0f;
+    bool blockHasLiveJump = false;
 
     // Zone C (#6): Extended clock modulation state
     double extLfoPhaseA = 0.0;
@@ -580,9 +891,11 @@ private:
     HostedSlot slot;
     juce::dsp::LinkwitzRileyFilter<float> xoverFilter;
     int lastXoverBand = 0;
-    juce::dsp::StateVariableTPTFilter<float> loCutFilter;
-    juce::dsp::StateVariableTPTFilter<float> hiCutFilter;
-    juce::dsp::StateVariableTPTFilter<float> synthFilter2;
+    float cachedXoverFreqHz = -1.0f;
+    int lastChanMode = 0;
+    InlineStereoTptSvf loCutFilter;
+    InlineStereoTptSvf hiCutFilter;
+    InlineStereoTptSvf synthFilter2;
     juce::AudioBuffer<float> drySlotBuffer;
 
     int haasBufLen = 8192;
@@ -604,7 +917,6 @@ private:
     int xingFadePosL = 0;
     int xingFadePosR = 0;
     int xingFadeLen = 288;
-    float transRevFastEnv = 0.0f;
     float transRevSlowEnv = 0.0f;
     float transRevGate = 0.0f;
 
@@ -624,7 +936,6 @@ private:
     uint32_t tapModRng = 0x51a7c3d1u;
 
     // Precomputed sample-rate envelope coefficients & cached SVF parameters (avoid redundant std::exp/std::tan)
-    float cachedTrFastAtt = 0.99f;
     float cachedTrSlowRel = 0.999f;
     float cachedTrGateDecay = 0.9999f;
     float cachedTapFastAtt = 0.85f;
@@ -635,7 +946,8 @@ private:
     int cachedFltMode = -1;
     float cachedLoCutHz = -1.0f;
     float cachedHiCutHz = -1.0f;
-    float cachedResQ = -1.0f;
+    float cachedLoQ = -1.0f;
+    float cachedHiQ = -1.0f;
     bool cachedLoActive = false;
     bool cachedHiActive = false;
 
@@ -758,15 +1070,33 @@ private:
     // Surgical high-Q parametric EQ, Tilt EQ & resonant Sweep filter (wet + optional separate feedback instance)
     StereoBiquad wetPeakEq, wetTiltLo, wetTiltHi;
     StereoBiquad fbPeakEq, fbTiltLo, fbTiltHi;
-    juce::dsp::StateVariableTPTFilter<float> wetSweepFilter;
-    juce::dsp::StateVariableTPTFilter<float> fbSweepFilter;
+    InlineStereoTptSvf wetSweepFilter;
+    InlineStereoTptSvf fbSweepFilter;
     double wetSweepPhase = 0.0;
     double fbSweepPhase = 0.0;
     juce::SmoothedValue<float> smoothEqFreq;
     juce::SmoothedValue<float> smoothEqQ;
     juce::SmoothedValue<float> smoothEqGain;
     juce::SmoothedValue<float> smoothTiltDb;
+    juce::SmoothedValue<float> smoothFbEqFreq;
+    juce::SmoothedValue<float> smoothFbEqQ;
+    juce::SmoothedValue<float> smoothFbEqGain;
+    juce::SmoothedValue<float> smoothFbTiltDb;
     bool needsToneSnap = true;
+    bool needsFbToneSnap = true;
+    float cachedWetEqFreq = -1.0f, cachedWetEqQ = -1.0f, cachedWetEqGain = 0.0f, cachedWetTilt = 0.0f;
+    float cachedFbEqFreq = -1.0f, cachedFbEqQ = -1.0f, cachedFbEqGain = 0.0f, cachedFbTilt = 0.0f;
+
+    // Precomputed sample-rate envelope/filter coefficients for Layer4Safety
+    float cachedFbCompAtt = 0.985f;
+    float cachedFbCompRel = 0.9994f;
+    float cachedHpCrossCoeff = 0.036f;
+    float cachedDuckAtt = 0.975f;
+    float cachedDuckRel = 0.999f;
+    float cachedExpAtt = 0.9948f;
+    float cachedExpRel = 0.9997f;
+    float cachedDynFlangeAtt = 0.9965f;
+    float cachedDynFlangeRel = 0.99985f;
 
     // Multi-octave voice blender (-1, +1, +2 oct shimmer / anti-shimmer)
     int octWindowSamples = 2048;
