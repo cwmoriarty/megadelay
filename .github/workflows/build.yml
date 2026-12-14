@@ -73,8 +73,8 @@ jobs:
           git -C "$HOME/clap-juce-extensions" checkout "$CLAP_JUCE_EXT_COMMIT"
           git -C "$HOME/clap-juce-extensions" submodule update --init --recursive
 
-      - name: Install ccache
-        run: brew install ccache
+      - name: Install ccache and ninja
+        run: brew install ccache ninja
 
       - name: Cache ccache
         uses: actions/cache@v5
@@ -88,7 +88,7 @@ jobs:
       - name: Configure & Build Release (Universal arm64 + x86_64)
         run: |
           ccache --set-config=max_size=2G
-          cmake -B build -S repo \
+          cmake -B build -S repo -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
             -DCLAP_JUCE_EXT_DIR="$HOME/clap-juce-extensions" \
@@ -189,18 +189,19 @@ jobs:
           git -C "$clapDir" checkout "$env:CLAP_JUCE_EXT_COMMIT"
           git -C "$clapDir" submodule update --init --recursive
 
-      - name: Setup MSVC x64 + Ninja
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: x64
-
-      - name: Configure & Build Release (Windows)
+      - name: Configure & Build Release (Windows MSVC x64 + Ninja)
         shell: pwsh
         run: |
+          $vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { Write-Error "Visual Studio Build Tools not found"; exit 1 }
+          Import-Module (Join-Path $vsPath "Common7\Tools\Microsoft.VisualStudio.DevShell.dll")
+          Enter-VsDevShell -VsInstallPath $vsPath -SkipAutomaticLocation -DevCmdArguments "-arch=x64 -host_arch=x64" | Out-Null
           $env:HOME = ("${{ runner.temp }}" -replace '\\', '/')
           $clapDir = ("${{ runner.temp }}/clap-juce-extensions" -replace '\\', '/')
           cmake -B build -S repo -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCLAP_JUCE_EXT_DIR=$clapDir"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
           cmake --build build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: Run headless tests
         shell: pwsh

@@ -49,8 +49,8 @@ jobs:
           git -C "$HOME/clap-juce-extensions" checkout "$CLAP_JUCE_EXT_COMMIT"
           git -C "$HOME/clap-juce-extensions" submodule update --init --recursive
 
-      - name: Install ccache
-        run: brew install ccache
+      - name: Install ccache and ninja
+        run: brew install ccache ninja
 
       - name: Cache ccache
         uses: actions/cache@v5
@@ -64,7 +64,7 @@ jobs:
       - name: Configure and build
         run: |
           ccache --set-config=max_size=1.5G
-          cmake -B build -S . \
+          cmake -B build -S . -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
             -DCLAP_JUCE_EXT_DIR="$HOME/clap-juce-extensions" \
@@ -155,18 +155,19 @@ jobs:
           git -C "$clapDir" checkout "$env:CLAP_JUCE_EXT_COMMIT"
           git -C "$clapDir" submodule update --init --recursive
 
-      - name: Setup MSVC x64 + Ninja
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: x64
-
-      - name: Configure and build
+      - name: Configure and build (MSVC x64 + Ninja)
         shell: pwsh
         run: |
+          $vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { Write-Error "Visual Studio Build Tools not found"; exit 1 }
+          Import-Module (Join-Path $vsPath "Common7\Tools\Microsoft.VisualStudio.DevShell.dll")
+          Enter-VsDevShell -VsInstallPath $vsPath -SkipAutomaticLocation -DevCmdArguments "-arch=x64 -host_arch=x64" | Out-Null
           $env:HOME = ("${{ runner.temp }}" -replace '\\', '/')
           $clapDir = ("${{ runner.temp }}/clap-juce-extensions" -replace '\\', '/')
           cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCLAP_JUCE_EXT_DIR=$clapDir"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
           cmake --build build --config Release --target MegaDelayTests MegaDelay_VST3 MegaDelay_CLAP --parallel
+          if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: Run headless tests
         shell: pwsh
@@ -190,15 +191,22 @@ jobs:
           $art = if (Test-Path "build/MegaDelay_artefacts/Release") { "build/MegaDelay_artefacts/Release" } else { "build/MegaDelay_artefacts" }
           $vdir = "${{ runner.temp }}/validators"
           New-Item -ItemType Directory -Force -Path $vdir | Out-Null
+
           Invoke-WebRequest -Uri "https://github.com/Tracktion/pluginval/releases/download/$env:PLUGINVAL_VERSION/pluginval_Windows.zip" -OutFile "$vdir/pluginval.zip"
           Expand-Archive -Force "$vdir/pluginval.zip" -DestinationPath "$vdir/pluginval"
-          & "$vdir/pluginval/pluginval.exe" --strictness-level 5 --validate-in-process --validate "$art/VST3/MegaDelay MD-1.vst3"
-          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $vst3Path = (Resolve-Path "$art/VST3/MegaDelay MD-1.vst3").Path
+          $pvProc = Start-Process -FilePath "$vdir/pluginval/pluginval.exe" `
+            -ArgumentList @("--strictness-level", "5", "--validate-in-process", "--validate", "`"$vst3Path`"") `
+            -NoNewWindow -Wait -PassThru
+          Write-Host "pluginval exit code: $($pvProc.ExitCode)"
+          if ($pvProc.ExitCode -ne 0) { exit $pvProc.ExitCode }
 
           Invoke-WebRequest -Uri "https://github.com/free-audio/clap-validator/releases/download/$env:CLAP_VALIDATOR_VERSION/clap-validator-$env:CLAP_VALIDATOR_TAG-windows.zip" -OutFile "$vdir/clap-validator.zip"
           Expand-Archive -Force "$vdir/clap-validator.zip" -DestinationPath "$vdir/clap"
-          & "$vdir/clap/clap-validator.exe" validate "$art/CLAP/MegaDelay MD-1.clap"
-          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $clapPath = (Resolve-Path "$art/CLAP/MegaDelay MD-1.clap").Path
+          & "$vdir/clap/clap-validator.exe" validate "$clapPath"
+          Write-Host "clap-validator exit code: $LASTEXITCODE"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   linux_tests:
     name: Build, test & VST3/CLAP validation (Linux x64)
