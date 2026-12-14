@@ -11,7 +11,7 @@ Quick reference for controls, routing, and shortcuts in **MegaDelay MD-1** (`VST
 - **`-` / `Taps` / `+`**: Set active playheads from `2` to `16`.
 - **Voice**: Opens the global voicing and performance drawer. Its indicator stays lit whenever any `Voice` or callout setting is active.
 - **Row / Column Button** (next to `Voice`): Switches between horizontal rack strips and vertical console columns. In the routing view, it toggles between **Schematic** and **Tape Loop**.
-- **Preset**: Open the searchable **Preset & Rig Browser** (`Cmd+K` / `Ctrl+K`) to search, filter by category, star favorites, and audition all 70 built-in **Pedal Rigs**, 10 factory presets, and `.mdpreset` user presets; toggle **Rig View (Stompbox)**; toggle **Lock Time / Mix / Taps**; or save, load, import, export, and delete presets.
+- **Preset**: Open the searchable **Preset & Rig Browser** (`Cmd+K` / `Ctrl+K`) to search, filter by category, star favorites, and audition all 70 built-in **Pedal Rigs**, 10 factory presets, and `.mdpreset` user presets; toggle **Rig View (Stompbox)**; open **Edit Rig Macros...**; adjust **View** (`UI Zoom 75%–150%` and `Dark Studio` / `Braun Light` theme); toggle **Lock Time / Mix / Taps**; or save, load, import, export, and delete presets.
 - **Undo / Redo (`<` / `>`)**: Step backward (`Cmd+Z` / `Ctrl+Z`) and forward (`Cmd+Shift+Z` / `Ctrl+Y`) through parameter edits, tap edits, and preset/rig loads without unloading hosted plugins.
 - **A/B Compare (`A` / `B` & `A>B` / `B>A`)**: Instant full-state comparison between two parameter/rig slots while keeping hosted tap plugins loaded.
 - **MIDI**: Open the **MIDI CC & Expression Map** to learn MIDI CCs, bind expression pedal (`CC 11`), or assign momentary switches (`WARP`, `Rubber`, `Brake`). Right-click `Time`, `Feedback`, `Mix`, or any Stompbox knob/WARP switch for quick MIDI Learn.
@@ -36,7 +36,8 @@ Seventy built-in circuit profiles (grouped under `Analog & BBD`, `Tape & Drum`, 
 
 - **Lock Time / Mix / Taps**: Turn on from the `Preset` menu or the faceplate `Lock` switch to keep your delay time, sync mode, mix, `Kill Dry`, and tap count while swapping rigs or presets.
 - **Automatable Rig Macros (`rigMacro0`–`rigMacro3`)**: Each rig maps 4 host-automatable macro parameters to multi-parameter curves (including active-tap wildcards). Automation runs headless even with the editor closed.
-- **Rig View (Stompbox)**: Open via `Preset -> Rig View (Stompbox)` for a compact 7-knob faceplate (`Time`, `Feedback`, `Mix`, plus 4 named rig macros), `<` / `>` rig arrows, `Par` / `Ping` / `Ser` routing switches, `Lock`, live VFD readout, and `TAP` / `WARP` footswitches. Click **`Dive In`** to return to the full 16-tap rack editor.
+- **Rig View (Stompbox) & Custom Rig Macro Editor**: Open via `Preset -> Rig View (Stompbox)` for a compact 7-knob faceplate (`Time`, `Feedback`, `Mix`, plus 4 named rig macros), `<` / `>` rig arrows, `Browse`, `Edit`, `Par` / `Ping` / `Ser` routing switches, `Lock`, live VFD readout, and `TAP` / `WARP` footswitches. Click **`Edit`** (or `Preset -> Edit Rig Macros...`) to rename the rig and subtitle, remap all 4 macro knobs with custom `Min%`/`Max%` ranges (including inverted ranges), apply live, or export as a `.mdpreset` file. Click **`Dive In`** to return to the full 16-tap rack editor.
+- **UI Zoom & Theme (`Preset -> View`)**: Scale the plugin window cleanly (`75%`, `100%`, `125%`, `150%`, composed with host DPI scaling) or switch between **Dark Studio** and **Braun Light** aluminum themes. Both preferences persist across sessions.
 - **Custom `.mdpreset` Rigs**: Saving a preset while a rig is active embeds its `<RigProfile>` XML block (name, subtitle, and 4 macro target lists) for round-trip recall and sharing.
 - **Type Exact Milliseconds (Strips)**: Double-click any tap's `MS` readout to enter an exact value (e.g. `375` or `142.5`). Picking a subdivision restores ratio timing.
 - **Rename a Tap**: Single-click a tap's name (on its strip, timeline flag, or routing node) to give it a custom label.
@@ -65,8 +66,8 @@ Seventy built-in circuit profiles (grouped under `Analog & BBD`, `Tape & Drum`, 
       - **`CLK RATE`**: Per-tap playhead clock multiplier/divider (`/4` to `4x`).
       - **`Transient Rev`**: Triggers reverse playback automatically on note onsets.
       - **Per-Tap Modulator (`TARGET`, `WAVE`, `RATE`, `DEPTH`)**: Assignable per-tap LFO/envelope (`Sine`, `Tri`, `Env`, `S&H`, `0.05–12 Hz`) targeting `LPF`, `Pan`, `Gain`, `Pitch`, or `Disp`.
-    - **Right-Click Tap Strip**: Open the strip menu to **Copy**, **Paste**, **Move Earlier/Later** (swap adjacent taps), open **Tap Voice & Mod**, or **Reset Tap** (undo-tracked, preserving hosted plugins and custom names).
-    - **`DISP` & `ATK`**: All-pass transient smear and slow-gear attack swell per tap.
+    - **Drag-to-Reorder & Right-Click Tap Strip**: Drag any tap strip up/down (Row mode) or left/right (Column mode) to reorder taps live, or right-click to **Copy**, **Paste**, **Move Earlier/Later**, open **Tap Voice & Mod**, or **Reset Tap** (undo-tracked, preserving hosted plugins and custom names).
+    - **`MIX`, `DISP` & `ATK`**: Per-tap hosted plugin wet/dry blend (`MIX 0–100%`), all-pass transient smear (`DISP`), and slow-gear attack swell (`ATK`).
 - **Always-Visible Controls**: Rotary `LPF`, `HPF`, `RES` (resonance), and `PAN` dials, plus per-tap `DB` level fader.
 
 ## `Voice` Drawer
@@ -103,7 +104,7 @@ Each button lights its LED whenever any control inside is active.
   - High-Q **Parametric EQ** (`20–18k Hz`, `Q = 0.27–34.6`, `±15 dB`) and one-knob **Tilt EQ** (`±12 dB`).
   - LFO **Sweep Filter** (`SWP HZ`, `SWP %`) and stereo **Autopan** (`PAN HZ`, `PAN %`).
   - **`R/L RAT`** (`25–175%`, with one-click **`61.8%`** golden ratio button) and symmetrical **`SPREAD`** (`±40 ms`).
-  - **`X-FB`** (L/R cross-feedback), **`FB POL`** (bipolar `-100%..+100%` feedback polarity), independent **`L DIV` / `R DIV`** clock dividers, **`PHASE`** (`Normal`, `InvBoth`, `Dry±Wet`), and tap polarity presets (`All+`, `Alt`, `++--`, `Inv`).
+  - **`X-FB`** (L/R cross-feedback), **`FB POL`** (bipolar `-100%..+100%` feedback polarity), independent **`L DIV` / `R DIV`** clock dividers, **`PHASE`** (`Normal`, `InvBoth`, `Dry+-Wet`), and tap polarity presets (`All+`, `Alt`, `++--`, `Inv`).
 - **`Mod` (Clock Mod & Chaos Lab)**:
   - **`WAVE`**: `Off`, `Morph` (triangle-to-square), `RandWalk` (Brownian drift), `Chaos` (Lorenz attractor), `CrossLFO` (cross-modulating dual LFOs), and `OilCan` (viscous flywheel vibrato + amplitude throb).
   - **`OVER`**: `OverMod` depth multiplier (`1X`, `4X`, `8X`, `16X`, `32X`).
