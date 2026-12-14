@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <meta name="text-scale" content="scale">
   <title>MegaDelay MD-1 — Multi-Tap Delay with Per-Tap VST3 &amp; AU Hosting</title>
-  <meta name="description" content="Multi-tap delay plugin (2–16 taps, 1–9000 ms) for macOS and Windows where each playhead hosts its own VST3 or AudioUnit effect.">
+  <meta name="description" content="Multi-tap delay plugin (2–16 taps, 1–9000 ms) for macOS, Windows, and Linux (VST3, AU, CLAP, Standalone) where each playhead hosts its own VST3 or AudioUnit effect.">
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
   <style>
     @property --icon-start {
@@ -370,6 +370,16 @@
       }
     }
 
+    @container (min-width: 44rem) {
+      .browser-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+    }
+
+    .browser-card code {
+      overflow-wrap: anywhere;
+    }
+
     .browser-card {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -539,12 +549,13 @@
       <div class="install-box">
         <a id="primary-install-btn"
            class="primary-cta icon-start"
-           href="https://github.com/cwmoriarty/megadelay/releases/latest/download/MegaDelay-macOS-arm64.zip">
-          <span id="primary-install-label">Download for macOS (v1.8.2)</span>
+           href="https://github.com/cwmoriarty/megadelay/releases/latest/download/MegaDelay-macOS-universal.pkg">
+          <span id="primary-install-label">Download for macOS (v1.9.0)</span>
         </a>
         <div class="other-platforms" aria-label="Downloads and release links">
-          <a id="link-macos" href="https://github.com/cwmoriarty/megadelay/releases/latest/download/MegaDelay-macOS-arm64.zip" hidden>macOS (Apple Silicon)</a>
-          <a id="link-windows" href="https://github.com/cwmoriarty/megadelay/releases/latest/download/MegaDelay-Windows-x64.zip">Windows (x64)</a>
+          <a id="link-macos" href="https://github.com/cwmoriarty/megadelay/releases/latest/download/MegaDelay-macOS-universal.pkg" hidden>macOS (Universal .pkg)</a>
+          <a id="link-windows" href="https://github.com/cwmoriarty/megadelay/releases/latest/download/MegaDelay-Windows-x64-setup.exe">Windows (x64 Installer)</a>
+          <a id="link-linux" href="https://github.com/cwmoriarty/megadelay/releases/latest/download/MegaDelay-Linux-x64.tar.gz">Linux (x64)</a>
           <a href="https://github.com/cwmoriarty/megadelay/releases/latest">Release Notes</a>
           <a href="https://github.com/cwmoriarty/megadelay">GitHub</a>
         </div>
@@ -576,13 +587,13 @@
       <div class="browser-grid">
         <div id="install-macos" class="browser-card highlighted">
           <h3>
-            <span>macOS (Apple Silicon)</span>
+            <span>macOS (Universal)</span>
             <span id="badge-macos" class="badge-you">Your OS</span>
           </h3>
+          <p>Apple Silicon &amp; Intel (<code>VST3</code>, <code>AU</code>, <code>CLAP</code> &amp; <code>Standalone</code>):</p>
           <ol>
-            <li>Download <a href="https://github.com/cwmoriarty/megadelay/releases/latest/download/MegaDelay-macOS-arm64.zip"><code>MegaDelay-macOS-arm64.zip</code></a> and unzip it.</li>
-            <li>DAW Effect: Copy <code>VST3/MegaDelay MD-1.vst3</code> to <code>~/Library/Audio/Plug-Ins/VST3/</code> and/or <code>AU/MegaDelay MD-1.component</code> to <code>~/Library/Audio/Plug-Ins/Components/</code>.</li>
-            <li>Standalone: Drag <code>Standalone/MegaDelay MD-1.app</code> to <code>/Applications</code></li>
+            <li>Run the signed, notarized installer <a href="https://github.com/cwmoriarty/megadelay/releases/latest/download/MegaDelay-macOS-universal.pkg"><code>MegaDelay-macOS-universal.pkg</code></a>.</li>
+            <li>Or download the manual archive <a href="https://github.com/cwmoriarty/megadelay/releases/latest/download/MegaDelay-macOS-arm64.zip"><code>MegaDelay-macOS-arm64.zip</code></a> and copy <code>VST3</code>, <code>AU</code>, <code>CLAP</code>, and <code>Standalone</code> into place.</li>
           </ol>
         </div>
 
@@ -591,11 +602,22 @@
             <span>Windows (x64)</span>
             <span id="badge-windows" class="badge-you" hidden>Your OS</span>
           </h3>
-          <p>64-bit Windows archive (<code>VST3</code> &amp; <code>Standalone</code>):</p>
+          <p>64-bit Windows (<code>VST3</code>, <code>CLAP</code> &amp; <code>Standalone</code>):</p>
           <ol>
-            <li>Download <a href="https://github.com/cwmoriarty/megadelay/releases/latest/download/MegaDelay-Windows-x64.zip"><code>MegaDelay-Windows-x64.zip</code></a> and extract it.</li>
-            <li>DAW Effect: Copy <code>VST3\MegaDelay MD-1.vst3</code> to <code>C:\Program Files\Common Files\VST3\</code>.</li>
-            <li>Standalone: Run <code>Standalone\MegaDelay MD-1.exe</code></li>
+            <li>Run the installer <a href="https://github.com/cwmoriarty/megadelay/releases/latest/download/MegaDelay-Windows-x64-setup.exe"><code>MegaDelay-Windows-x64-setup.exe</code></a>.</li>
+            <li>Or extract the portable archive <a href="https://github.com/cwmoriarty/megadelay/releases/latest/download/MegaDelay-Windows-x64.zip"><code>MegaDelay-Windows-x64.zip</code></a> into <code>C:\Program Files\Common Files\VST3\</code> and <code>CLAP\</code>.</li>
+          </ol>
+        </div>
+
+        <div id="install-linux" class="browser-card">
+          <h3>
+            <span>Linux (x64)</span>
+            <span id="badge-linux" class="badge-you" hidden>Your OS</span>
+          </h3>
+          <p>64-bit Linux archive (<code>VST3</code>, <code>CLAP</code> &amp; <code>Standalone</code>):</p>
+          <ol>
+            <li>Download <a href="https://github.com/cwmoriarty/megadelay/releases/latest/download/MegaDelay-Linux-x64.tar.gz"><code>MegaDelay-Linux-x64.tar.gz</code></a> and extract it.</li>
+            <li>Copy <code>VST3/MegaDelay MD-1.vst3</code> to <code>~/.vst3/</code> and <code>CLAP/MegaDelay MD-1.clap</code> to <code>~/.clap/</code>, or run <code>Standalone/MegaDelay MD-1</code>.</li>
           </ol>
         </div>
       </div>
@@ -614,7 +636,7 @@
 
   <div class="libleft">
     <div class="libleft-brand">👨‍💻 <a href="https://cwmoriarty.com">cwmoriarty.com</a></div>
-    <a class="libleft-updated" href="https://github.com/cwmoriarty/megadelay/commit/4550c394476b83e2a2c984c701e67136ec80aef9" target="_blank" rel="noopener noreferrer"><span>Updated</span><span class="tabular">2026-12-10 01:18</span></a>
+    <a class="libleft-updated" href="https://github.com/cwmoriarty/megadelay/commit/72996e95da7ae4ae6a0ebef71a70a99ab228e3f0" target="_blank" rel="noopener noreferrer"><span>Updated</span><span class="tabular">2026-12-13 19:56</span></a>
   </div>
 
   <script>
@@ -622,37 +644,51 @@
       const ua = navigator.userAgent || "";
       const platform = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
       const isWindows = /Win/i.test(platform) || /Windows/i.test(ua);
+      const isLinux = !isWindows && (/Linux/i.test(platform) || (/Linux/i.test(ua) && !/Android/i.test(ua)));
 
-      const macUrl = "https://github.com/cwmoriarty/megadelay/releases/latest/download/MegaDelay-macOS-arm64.zip";
-      const winUrl = "https://github.com/cwmoriarty/megadelay/releases/latest/download/MegaDelay-Windows-x64.zip";
+      const macUrl = "https://github.com/cwmoriarty/megadelay/releases/latest/download/MegaDelay-macOS-universal.pkg";
+      const winUrl = "https://github.com/cwmoriarty/megadelay/releases/latest/download/MegaDelay-Windows-x64-setup.exe";
+      const linUrl = "https://github.com/cwmoriarty/megadelay/releases/latest/download/MegaDelay-Linux-x64.tar.gz";
 
       const btn = document.getElementById("primary-install-btn");
       const label = document.getElementById("primary-install-label");
       const cardMac = document.getElementById("install-macos");
       const cardWin = document.getElementById("install-windows");
+      const cardLin = document.getElementById("install-linux");
       const badgeMac = document.getElementById("badge-macos");
       const badgeWin = document.getElementById("badge-windows");
+      const badgeLin = document.getElementById("badge-linux");
       const linkMac = document.getElementById("link-macos");
       const linkWin = document.getElementById("link-windows");
+      const linkLin = document.getElementById("link-linux");
+
+      const activate = (os) => {
+        const targets = {
+          macos:   { url: macUrl, text: "Download for macOS (v1.9.0)",   card: cardMac, badge: badgeMac, link: linkMac },
+          windows: { url: winUrl, text: "Download for Windows (v1.9.0)", card: cardWin, badge: badgeWin, link: linkWin },
+          linux:   { url: linUrl, text: "Download for Linux (v1.9.0)",   card: cardLin, badge: badgeLin, link: linkLin }
+        };
+        for (const [key, item] of Object.entries(targets)) {
+          const active = key === os;
+          item.card?.classList.toggle("highlighted", active);
+          if (active) {
+            btn.href = item.url;
+            label.textContent = item.text;
+            item.badge?.removeAttribute("hidden");
+            item.link?.setAttribute("hidden", "");
+          } else {
+            item.badge?.setAttribute("hidden", "");
+            item.link?.removeAttribute("hidden");
+          }
+        }
+      };
 
       if (isWindows) {
-        btn.href = winUrl;
-        label.textContent = "Download for Windows (v1.8.2)";
-        cardWin?.classList.add("highlighted");
-        cardMac?.classList.remove("highlighted");
-        badgeWin?.removeAttribute("hidden");
-        badgeMac?.setAttribute("hidden", "");
-        linkWin?.setAttribute("hidden", "");
-        linkMac?.removeAttribute("hidden");
+        activate("windows");
+      } else if (isLinux) {
+        activate("linux");
       } else {
-        btn.href = macUrl;
-        label.textContent = "Download for macOS (v1.8.2)";
-        cardMac?.classList.add("highlighted");
-        cardWin?.classList.remove("highlighted");
-        badgeMac?.removeAttribute("hidden");
-        badgeWin?.setAttribute("hidden", "");
-        linkMac?.setAttribute("hidden", "");
-        linkWin?.removeAttribute("hidden");
+        activate("macos");
       }
     })();
   </script>
