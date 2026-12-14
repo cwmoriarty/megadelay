@@ -252,7 +252,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
 
     layout.add (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { "wetPhaseMode", 1 }, "Wet Phase Mix",
-        juce::StringArray { "Normal", "InvBoth", juce::String::fromUTF8 ("Dry\xc2\xb1Wet") }, 0));
+        juce::StringArray { "Normal", "InvBoth", "Dry+-Wet" }, 0));
 
     // Issue #11: Hybrid P/S modulation, loop topology, S&H freeze threshold, post-FX looper, tape age/noise & compander
     layout.add (std::make_unique<juce::AudioParameterChoice> (

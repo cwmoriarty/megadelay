@@ -35,7 +35,7 @@ jobs:
     runs-on: macos-latest
     steps:
       - name: Checkout target ref
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           ref: ${{ inputs.git_ref }}
           path: repo
@@ -49,7 +49,7 @@ jobs:
 
       - name: Cache JUCE 9.0.6
         id: cache-juce-mac
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/JUCE
           key: juce-9.0.6-${{ runner.os }}
@@ -61,7 +61,7 @@ jobs:
 
       - name: Cache clap-juce-extensions
         id: cache-clap-mac
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/clap-juce-extensions
           key: clap-juce-ext-${{ env.CLAP_JUCE_EXT_COMMIT }}
@@ -77,7 +77,7 @@ jobs:
         run: brew install ccache
 
       - name: Cache ccache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/Library/Caches/ccache
           key: ccache-release-uni-${{ runner.os }}-${{ hashFiles('repo/CMakeLists.txt') }}-${{ github.sha }}
@@ -132,7 +132,7 @@ jobs:
           fi
 
       - name: Upload macos_universal artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: MegaDelay-${{ inputs.version }}-macos_universal
           path: MegaDelay-${{ inputs.version }}-macos_universal.zip
@@ -144,7 +144,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout target ref
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           ref: ${{ inputs.git_ref }}
           path: repo
@@ -161,7 +161,7 @@ jobs:
 
       - name: Cache JUCE 9.0.6
         id: cache-juce-win
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}/JUCE
           key: juce-9.0.6-${{ runner.os }}
@@ -175,7 +175,7 @@ jobs:
 
       - name: Cache clap-juce-extensions
         id: cache-clap-win
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}/clap-juce-extensions
           key: clap-juce-ext-${{ env.CLAP_JUCE_EXT_COMMIT }}
@@ -236,7 +236,7 @@ jobs:
           Get-ChildItem "MegaDelay-${{ inputs.version }}-windows_x64*"
 
       - name: Upload windows_x64 artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: MegaDelay-${{ inputs.version }}-windows_x64
           path: |
@@ -250,7 +250,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout target ref
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           ref: ${{ inputs.git_ref }}
           path: repo
@@ -274,7 +274,7 @@ jobs:
 
       - name: Cache JUCE 9.0.6
         id: cache-juce-lin
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/JUCE
           key: juce-9.0.6-${{ runner.os }}
@@ -286,7 +286,7 @@ jobs:
 
       - name: Cache clap-juce-extensions
         id: cache-clap-lin
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/clap-juce-extensions
           key: clap-juce-ext-${{ env.CLAP_JUCE_EXT_COMMIT }}
@@ -299,7 +299,7 @@ jobs:
           git -C "$HOME/clap-juce-extensions" submodule update --init --recursive
 
       - name: Cache ccache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.cache/ccache
           key: ccache-release-${{ runner.os }}-${{ hashFiles('repo/CMakeLists.txt') }}-${{ github.sha }}
@@ -343,7 +343,7 @@ jobs:
           ls -lh "MegaDelay-${{ inputs.version }}-linux_x64.tar.gz"
 
       - name: Upload linux_x64 artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: MegaDelay-${{ inputs.version }}-linux_x64
           path: MegaDelay-${{ inputs.version }}-linux_x64.tar.gz

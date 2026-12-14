@@ -1617,7 +1617,7 @@ public:
 
         configureSmallLabel (phaseLbl, juce::Justification::centredLeft, 10.0f, juce::Colour (kTextSecond));
         addAndMakeVisible (phaseLbl);
-        configureVfdComboBox (phaseBox, { "Normal", "InvBoth", juce::String::fromUTF8 ("Dry\xc2\xb1Wet") }, "Wet output polarity");
+        configureVfdComboBox (phaseBox, { "Normal", "InvBoth", "Dry+-Wet" }, "Wet output polarity");
         addAndMakeVisible (phaseBox);
         phaseAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, "wetPhaseMode", phaseBox);
         phaseBox.onChange = [this] { if (changedCallback != nullptr) changedCallback(); };
