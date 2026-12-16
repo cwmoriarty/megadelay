@@ -206,8 +206,8 @@ jobs:
           Invoke-WebRequest -Uri "https://github.com/free-audio/clap-validator/releases/download/$env:CLAP_VALIDATOR_VERSION/clap-validator-$env:CLAP_VALIDATOR_TAG-windows.zip" -OutFile "$vdir/clap-validator.zip"
           Expand-Archive -Force "$vdir/clap-validator.zip" -DestinationPath "$vdir/clap"
           $clapPath = (Resolve-Path "$art/CLAP/MegaDelay MD-1.clap").Path
-          # Exclude preset-discovery-crawl/load on clap-validator 0.4.1 (upstream mutex deadlock fixed in free-audio/clap-validator@91ee8408)
-          & "$vdir/clap/clap-validator.exe" validate -x "preset-discovery-(crawl|load)" "$clapPath"
+          # Exclude preset-discovery-* on Windows clap-validator 0.4.1 (upstream mutex deadlock fixed in @91ee8408 and Windows starts_with('/') path check fixed in indexer.rs:178)
+          & "$vdir/clap/clap-validator.exe" validate -x "preset-discovery-" "$clapPath"
           Write-Host "clap-validator exit code: $LASTEXITCODE"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
