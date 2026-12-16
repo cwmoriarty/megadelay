@@ -43,47 +43,69 @@ fi
 TMP_DIR="$(mktemp -d)"
 KC="${TMP_DIR}/megadelay-signing.keychain-db"
 KPW="$(openssl rand -hex 16)"
-ORIG_KCS=$(security list-keychains -d user | tr -d '"')
+ORIG_KCS=()
+while IFS= read -r kc_line; do
+  kc_path="$(printf '%s' "${kc_line}" | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//')"
+  [[ -n "${kc_path}" ]] && ORIG_KCS+=("${kc_path}")
+done < <(security list-keychains -d user)
+CREATED_KC=0
+CODESIGN_KC_ARGS=()
 
 cleanup() {
-  # shellcheck disable=SC2086
-  security list-keychains -d user -s ${ORIG_KCS} >/dev/null 2>&1 || true
-  security delete-keychain "${KC}" >/dev/null 2>&1 || true
+  if [[ "${CREATED_KC}" -eq 1 ]]; then
+    if [[ ${#ORIG_KCS[@]} -gt 0 ]]; then
+      security list-keychains -d user -s "${ORIG_KCS[@]}" >/dev/null 2>&1 || true
+    fi
+    security delete-keychain "${KC}" >/dev/null 2>&1 || true
+  fi
   rm -rf "${TMP_DIR}"
 }
 trap cleanup EXIT
 
 if [[ -n "${DEVID_PRIVATE_KEY:-}" && -f "${DEVID_PRIVATE_KEY}" ]]; then
-  for f in "${DEVID_PRIVATE_KEY}" "${DEVID_CERT}" "${DEVID_INTERMEDIATE}"; do
-    [[ -f "$f" ]] || { echo "Error: missing signing file: $f" >&2; exit 1; }
+  for f in "${DEVID_PRIVATE_KEY}" "${DEVID_CERT:-}" "${DEVID_INTERMEDIATE:-}"; do
+    [[ -n "$f" && -f "$f" ]] || { echo "Error: missing signing file: ${f:-<unset>}" >&2; exit 1; }
   done
   security create-keychain -p "${KPW}" "${KC}"
+  CREATED_KC=1
   security set-keychain-settings -lut 3600 "${KC}"
   security unlock-keychain -p "${KPW}" "${KC}"
   security import "${DEVID_INTERMEDIATE}" -k "${KC}" -T /usr/bin/codesign >/dev/null
   security import "${DEVID_CERT}" -k "${KC}" -T /usr/bin/codesign >/dev/null
   security import "${DEVID_PRIVATE_KEY}" -k "${KC}" -T /usr/bin/codesign >/dev/null
   security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KPW}" "${KC}" >/dev/null
-  # shellcheck disable=SC2086
-  security list-keychains -d user -s "${KC}" ${ORIG_KCS}
+  if [[ ${#ORIG_KCS[@]} -gt 0 ]]; then
+    security list-keychains -d user -s "${KC}" "${ORIG_KCS[@]}"
+  else
+    security list-keychains -d user -s "${KC}"
+  fi
+  CODESIGN_KC_ARGS=(--keychain "${KC}")
+  if [[ -z "${APP_IDENTITY:-}" ]]; then
+    APP_IDENTITY="$(security find-identity -v -p codesigning "${KC}" 2>/dev/null | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -n 1 || true)"
+  fi
 elif [[ -n "${DEVELOPER_ID_CERT_BASE64:-}" && -n "${DEVELOPER_ID_CERT_PASSWORD:-}" ]]; then
   P12_PATH="${TMP_DIR}/devid.p12"
   printf '%s' "${DEVELOPER_ID_CERT_BASE64}" | base64 --decode > "${P12_PATH}"
   chmod 600 "${P12_PATH}"
   security create-keychain -p "${KPW}" "${KC}"
+  CREATED_KC=1
   security set-keychain-settings -lut 3600 "${KC}"
   security unlock-keychain -p "${KPW}" "${KC}"
   security import "${P12_PATH}" -k "${KC}" -P "${DEVELOPER_ID_CERT_PASSWORD}" -T /usr/bin/codesign -T /usr/bin/security -f pkcs12 >/dev/null
   security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KPW}" "${KC}" >/dev/null
-  # shellcheck disable=SC2086
-  security list-keychains -d user -s "${KC}" ${ORIG_KCS}
+  if [[ ${#ORIG_KCS[@]} -gt 0 ]]; then
+    security list-keychains -d user -s "${KC}" "${ORIG_KCS[@]}"
+  else
+    security list-keychains -d user -s "${KC}"
+  fi
+  CODESIGN_KC_ARGS=(--keychain "${KC}")
   if [[ -z "${APP_IDENTITY:-}" ]]; then
-    APP_IDENTITY="$(security find-identity -v -p codesigning "${KC}" | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -n 1)"
+    APP_IDENTITY="$(security find-identity -v -p codesigning "${KC}" 2>/dev/null | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -n 1 || true)"
   fi
 fi
 
 if [[ -z "${APP_IDENTITY:-}" ]]; then
-  APP_IDENTITY="$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -n 1)"
+  APP_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -n 1 || true)"
 fi
 
 if [[ -z "${APP_IDENTITY:-}" ]]; then
@@ -126,13 +148,13 @@ for bundle in "${BUNDLES[@]}"; do
   echo "==> Signing $(basename "${bundle}")..."
   # Sign any nested helper Mach-O binaries inside Contents/MacOS or Contents/Resources first
   while IFS= read -r -d '' macho; do
-    codesign --force --timestamp --options runtime \
+    codesign ${CODESIGN_KC_ARGS[@]+"${CODESIGN_KC_ARGS[@]}"} --force --timestamp --options runtime \
       --entitlements "${BUNDLE_ENTITLEMENTS}" \
       --sign "${APP_IDENTITY}" \
       "${macho}"
   done < <(find "${bundle}/Contents" -type f -perm +111 -print0 2>/dev/null)
 
-  codesign --force --timestamp --options runtime \
+  codesign ${CODESIGN_KC_ARGS[@]+"${CODESIGN_KC_ARGS[@]}"} --force --timestamp --options runtime \
     --entitlements "${BUNDLE_ENTITLEMENTS}" \
     --sign "${APP_IDENTITY}" \
     "${bundle}"

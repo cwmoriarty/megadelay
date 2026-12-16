@@ -1,5 +1,6 @@
 #include "PluginEditor.h"
 #include "EditorUiHelpers.h"
+#include "ProcessorHelpers.h"
 
 namespace
 {
@@ -396,10 +397,17 @@ private:
 
     void browseAndAddPluginFile()
     {
+       #if JUCE_MAC
+        const juce::String chooserTitle = "Select VST3, AudioUnit, or CLAP Plugin";
+        const juce::String chooserFilter = "*.vst3;*.component;*.clap";
+       #else
+        const juce::String chooserTitle = "Select VST3 or CLAP Plugin";
+        const juce::String chooserFilter = "*.vst3;*.clap";
+       #endif
         fileChooser = std::make_unique<juce::FileChooser> (
-            "Select VST3 or AudioUnit Plugin",
+            chooserTitle,
             juce::File(),
-            "*.vst3;*.component");
+            chooserFilter);
 
         juce::Component::SafePointer<PluginManagerComponent> safeThis (this);
         fileChooser->launchAsync (juce::FileBrowserComponent::openMode
@@ -412,7 +420,7 @@ private:
 
             const auto f = chooser.getResult();
             safeThis->fileChooser.reset();
-            if (! f.exists())
+            if (! f.exists() || f.getFileName().containsIgnoreCase ("MegaDelay"))
                 return;
 
             juce::OwnedArray<juce::PluginDescription> found;
@@ -421,8 +429,14 @@ private:
                 juce::StringArray { f.getFullPathName() },
                 found);
             for (auto* d : found)
-                if (d != nullptr)
+            {
+                if (d == nullptr)
+                    continue;
+                if (isMegaDelayPluginDescription (*d))
+                    safeThis->proc.getKnownPlugins().removeType (*d);
+                else
                     safeThis->proc.setPluginEnabledForLoad (*d, true);
+            }
 
             safeThis->proc.saveKnownPluginsCache();
             safeThis->refreshList();
@@ -461,7 +475,11 @@ void MegaDelayEditor::openScannerDialog()
     managerComp->setLookAndFeel (&lookAndFeel);
 
     juce::DialogWindow::LaunchOptions opts;
-    opts.dialogTitle = "Plugins (VST3 / AU)";
+   #if JUCE_MAC
+    opts.dialogTitle = "Plugins (VST3 / AU / CLAP)";
+   #else
+    opts.dialogTitle = "Plugins (VST3 / CLAP)";
+   #endif
     opts.dialogBackgroundColour = juce::Colour (kBgSurface);
     opts.content.setOwned (managerComp.release());
     opts.componentToCentreAround = this;

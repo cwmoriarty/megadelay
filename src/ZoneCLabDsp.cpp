@@ -122,7 +122,8 @@ void CooperTimeCubeWaveguide::reset() noexcept
 void CooperTimeCubeWaveguide::processBlock (juce::AudioBuffer<float>& buffer, int numSamples, int mode, float mix) noexcept
 {
     const float safeMix = juce::jlimit (0.0f, 1.0f, mix);
-    if (mode <= 0 || safeMix <= 0.0005f || ringSize < 32)
+    if (numSamples <= 0 || mode <= 0 || safeMix <= 0.0005f
+        || ringSize < 32 || ring.getNumChannels() < 2 || ring.getNumSamples() < ringSize)
         return;
 
     float delayMsL = 16.0f;
@@ -192,8 +193,9 @@ void CooperTimeCubeWaveguide::processBlock (juce::AudioBuffer<float>& buffer, in
 void AbbeyRoadAdtSteed::prepare (double sampleRate)
 {
     sr = sampleRate > 0.0 ? sampleRate : 48000.0;
-    lookaheadSamples = juce::jmax (16, static_cast<int> (std::round (sr * 0.025)));
-    ringSize = juce::jmax (4096, lookaheadSamples * 3 + 256);
+    const int la = juce::jmax (16, static_cast<int> (std::round (sr * 0.025)));
+    lookaheadSamples.store (la, std::memory_order_release);
+    ringSize = juce::jmax (4096, la * 3 + 256);
     ring.setSize (2, ringSize, false, true, false);
     rs127Bell.setPeaking (sr, 3200.0f, 1.8f, 6.0f);
     reset();
@@ -217,7 +219,8 @@ void AbbeyRoadAdtSteed::processDryAndAdt (juce::AudioBuffer<float>& dryBuf,
                                           float depth,
                                           float steedEqAmt) noexcept
 {
-    if (ringSize < lookaheadSamples + 8)
+    const int la = lookaheadSamples.load (std::memory_order_acquire);
+    if (numSamples <= 0 || ringSize < la + 8 || ring.getNumChannels() < 2 || ring.getNumSamples() < ringSize)
         return;
 
     const float baseOffsetSamp = static_cast<float> (juce::jlimit (-24.0f, 24.0f, offsetMs) * 0.001 * sr);
@@ -238,7 +241,7 @@ void AbbeyRoadAdtSteed::processDryAndAdt (juce::AudioBuffer<float>& dryBuf,
         rR[writeIdx] = Layer4Safety::sanitizeSample (dR[i]);
 
         // PDC-aligned dry signal delayed by exact 25 ms lookahead
-        const int dryReadIdx = (writeIdx - lookaheadSamples + ringSize) % ringSize;
+        const int dryReadIdx = (writeIdx - la + ringSize) % ringSize;
         dL[i] = rL[dryReadIdx];
         dR[i] = rR[dryReadIdx];
 
@@ -246,9 +249,9 @@ void AbbeyRoadAdtSteed::processDryAndAdt (juce::AudioBuffer<float>& dryBuf,
         const float lfoL = static_cast<float> (std::sin (twoPi * lfoPhase));
         const float lfoR = static_cast<float> (std::sin (twoPi * (lfoPhase + 0.25)));
         const float adtDelayL = juce::jlimit (1.0f, static_cast<float> (ringSize - 6),
-                                              static_cast<float> (lookaheadSamples) + baseOffsetSamp + lfoL * swingSamp);
+                                              static_cast<float> (la) + baseOffsetSamp + lfoL * swingSamp);
         const float adtDelayR = juce::jlimit (1.0f, static_cast<float> (ringSize - 6),
-                                              static_cast<float> (lookaheadSamples) + baseOffsetSamp + lfoR * swingSamp);
+                                              static_cast<float> (la) + baseOffsetSamp + lfoR * swingSamp);
 
         aL[i] = readRingLagrange (rL, ringSize, writeIdx, adtDelayL);
         aR[i] = readRingLagrange (rR, ringSize, writeIdx, adtDelayR);
@@ -275,21 +278,21 @@ void AbbeyRoadAdtSteed::applySteedFilter (juce::AudioBuffer<float>& buf, int num
 
     for (int i = 0; i < numSamples; ++i)
     {
-        const float inL = L[i];
+        const float inL = Layer4Safety::sanitizeSample (L[i]);
         steedHp[0] += hpCoeff * (inL - steedHp[0]);
         float sL = inL - steedHp[0];
         sL = rs127Bell.processSample (0, sL);
         steedLp[0] += lpCoeff * (sL - steedLp[0]);
-        L[i] = inL + amt * (steedLp[0] - inL);
+        L[i] = Layer4Safety::sanitizeSample (inL + amt * (steedLp[0] - inL));
 
         if (R != nullptr)
         {
-            const float inR = R[i];
+            const float inR = Layer4Safety::sanitizeSample (R[i]);
             steedHp[1] += hpCoeff * (inR - steedHp[1]);
             float sR = inR - steedHp[1];
             sR = rs127Bell.processSample (1, sR);
             steedLp[1] += lpCoeff * (sR - steedLp[1]);
-            R[i] = inR + amt * (steedLp[1] - inR);
+            R[i] = Layer4Safety::sanitizeSample (inR + amt * (steedLp[1] - inR));
         }
     }
 }
@@ -433,6 +436,7 @@ void RollingMemoryScanner::prepare (double sampleRate) noexcept
     wanderPhaseA = 0.0;
     wanderPhaseB = 0.27;
     smoothedDelaySamp = 0.0;
+    clear();
 }
 
 bool RollingMemoryScanner::needsReallocForSampleRate() const noexcept
@@ -586,7 +590,9 @@ void MicroLoopAndSlicerEngine::reset() noexcept
     weaveRingR.clear();
     microWriteIdx = 0;
     microGrainPhase = 0.0;
-    microFreezeAnchor = 0;
+    microTargetAnchor = 0;
+    microFreezeAnchorA = 0;
+    microFreezeAnchorB = 0;
     microRepeatCount = 0;
     dropClockPhase = 0.0;
     dropTargetGain = 1.0f;
@@ -647,7 +653,8 @@ void MicroLoopAndSlicerEngine::processTapStretchWeave (int tapIndex,
         return;
     }
 
-    const int neighborIdx = (tapIndex + activeTaps - 1) % activeTaps;
+    const int nTaps = juce::jlimit (kMinTaps, kMaxTaps, activeTaps);
+    const int neighborIdx = (tapIndex + nTaps - 1) % nTaps;
     const auto* nbrRingL = weaveRingL.getReadPointer (neighborIdx);
     const auto* nbrRingR = weaveRingR.getReadPointer (neighborIdx);
     constexpr int kWeaveMask = kWeaveLen - 1;
@@ -752,7 +759,8 @@ void MicroLoopAndSlicerEngine::processWetBlock (juce::AudioBuffer<float>& wetBuf
                                                 int numSamples,
                                                 const MicroLoopSlicerConfig& cfg) noexcept
 {
-    if (microRingSize < 64 || numSamples <= 0)
+    if (microRingSize < 64 || numSamples <= 0
+        || microRing.getNumChannels() < 2 || microRing.getNumSamples() < microRingSize)
         return;
 
     const float safeMicroMix = juce::jlimit (0.0f, 1.0f, cfg.microLoopMix);
@@ -783,7 +791,9 @@ void MicroLoopAndSlicerEngine::processWetBlock (juce::AudioBuffer<float>& wetBuf
                 wp = 0;
         }
         microWriteIdx = wp;
-        microFreezeAnchor = wp;
+        microTargetAnchor = wp;
+        microFreezeAnchorA = wp;
+        microFreezeAnchorB = wp;
         dropSmoothGain = 1.0f;
         slicerGainL = 1.0f;
         slicerGainR = 1.0f;
@@ -825,6 +835,7 @@ void MicroLoopAndSlicerEngine::processWetBlock (juce::AudioBuffer<float>& wetBuf
 
         if (microActive)
         {
+            const double prevPhase = microGrainPhase;
             microGrainPhase += grainInc;
             if (microGrainPhase >= 1.0)
             {
@@ -832,8 +843,15 @@ void MicroLoopAndSlicerEngine::processWetBlock (juce::AudioBuffer<float>& wetBuf
                 if (++microRepeatCount >= 3)
                 {
                     microRepeatCount = 0;
-                    microFreezeAnchor = microWriteIdx;
+                    microTargetAnchor = microWriteIdx;
                 }
+                // Update Grain A only at pA == 0 (where Hann weight wA == 0)
+                microFreezeAnchorA = microTargetAnchor;
+            }
+            if (prevPhase < 0.5 && microGrainPhase >= 0.5)
+            {
+                // Update Grain B only at pB == 0 (where Hann weight wB == 0)
+                microFreezeAnchorB = microTargetAnchor;
             }
             const double pA = microGrainPhase;
             const double pB = (pA >= 0.5) ? (pA - 0.5) : (pA + 0.5);
@@ -843,8 +861,8 @@ void MicroLoopAndSlicerEngine::processWetBlock (juce::AudioBuffer<float>& wetBuf
             const double dB = grainSamples - pB * grainSamples + 4.0;
 
             float aL, aR, bL, bR;
-            readRingLagrangeStereo (rL, rR, microRingSize, microFreezeAnchor, dA, aL, aR);
-            readRingLagrangeStereo (rL, rR, microRingSize, microFreezeAnchor, dB, bL, bR);
+            readRingLagrangeStereo (rL, rR, microRingSize, microFreezeAnchorA, dA, aL, aR);
+            readRingLagrangeStereo (rL, rR, microRingSize, microFreezeAnchorB, dB, bL, bR);
             const float mL = aL * wA + bL * wB;
             const float mR = aR * wA + bR * wB;
 
@@ -853,7 +871,9 @@ void MicroLoopAndSlicerEngine::processWetBlock (juce::AudioBuffer<float>& wetBuf
         }
         else
         {
-            microFreezeAnchor = microWriteIdx;
+            microTargetAnchor = microWriteIdx;
+            microFreezeAnchorA = microWriteIdx;
+            microFreezeAnchorB = microWriteIdx;
         }
 
         if (safeDrop > 0.001f)
@@ -1021,7 +1041,9 @@ void KarplusModalCombEngine::processBlock (juce::AudioBuffer<float>& buffer,
                                            int numSamples,
                                            const CombBbdSpringConfig& cfg) noexcept
 {
-    if (! cfg.combEnable || ringSize < 64 || numSamples <= 0)
+    if (! cfg.combEnable || ringSize < 64 || numSamples <= 0
+        || ringL.getNumChannels() < kMaxCombVoices || ringL.getNumSamples() < ringSize
+        || ringR.getNumChannels() < kMaxCombVoices || ringR.getNumSamples() < ringSize)
         return;
 
     const float baseDecay = juce::jlimit (0.0f, 0.985f, cfg.combDecay);
@@ -1306,7 +1328,9 @@ void SpringTankAndEnsemble::reset() noexcept
 void SpringTankAndEnsemble::processSpring (juce::AudioBuffer<float>& buffer, int numSamples, float amount) noexcept
 {
     const float amt = juce::jlimit (0.0f, 1.0f, amount);
-    if (amt <= 0.001f || springApBuf.getNumSamples() <= 0 || tankLen < 64)
+    if (numSamples <= 0 || amt <= 0.001f
+        || springApBuf.getNumChannels() < 2 || springApBuf.getNumSamples() <= 0
+        || tankLen < 64 || tankRing.getNumChannels() < 2 || tankRing.getNumSamples() < tankLen)
         return;
 
     const float hpC = static_cast<float> (1.0 - std::exp (-juce::MathConstants<double>::twoPi * 150.0 / sr));
@@ -1377,7 +1401,8 @@ void SpringTankAndEnsemble::processSpring (juce::AudioBuffer<float>& buffer, int
 void SpringTankAndEnsemble::processTubeEnsemble (juce::AudioBuffer<float>& buffer, int numSamples, float amount) noexcept
 {
     const float amt = juce::jlimit (0.0f, 1.0f, amount);
-    if (amt <= 0.001f || ensLen < 64)
+    if (numSamples <= 0 || amt <= 0.001f
+        || ensLen < 64 || ensRing.getNumChannels() < 2 || ensRing.getNumSamples() < ensLen)
         return;
 
     const double incA = 0.62 / sr;
@@ -1466,8 +1491,10 @@ void CircuitBentReelEngine::reset() noexcept
     cdSkipReadOff = 0;
     cdSkipping = false;
     genePhase = 0.0;
-    geneDir = 1.0;
-    geneJitterOff = 0.0f;
+    geneDirA = 1.0;
+    geneDirB = 1.0;
+    geneJitterOffA = 0.0f;
+    geneJitterOffB = 0.0f;
     halfSpeedRead = 0.0;
     inertiaVel = 1.0f;
     inertiaLag = 0.0f;
@@ -1489,26 +1516,56 @@ float CircuitBentReelEngine::nextNoise01() noexcept
     return static_cast<float> (rng & 0x00ffffffu) / 16777216.0f;
 }
 
+namespace
+{
+consteval std::array<float, 128> makeALawDecodeLut() noexcept
+{
+    constexpr double kA = 87.6;
+    constexpr double kInvA = 1.0 / kA;
+    constexpr double kOnePlusLnA = 5.472780872721916; // 1 + ln(87.6)
+    constexpr double kInvDen = 1.0 / kOnePlusLnA;
+
+    auto ceExp = [] (double x) constexpr noexcept -> double
+    {
+        // Range-reduce x / 16 so Taylor series converges to < 1e-15 on [0, 4.5]
+        const double y = x * 0.0625;
+        double term = 1.0;
+        double sum = 1.0;
+        for (int k = 1; k <= 14; ++k)
+        {
+            term *= y / static_cast<double> (k);
+            sum += term;
+        }
+        // Square 4 times: sum^16
+        sum *= sum;
+        sum *= sum;
+        sum *= sum;
+        sum *= sum;
+        return sum;
+    };
+
+    std::array<float, 128> t {};
+    for (int c = 0; c < 128; ++c)
+    {
+        const double qComp = static_cast<double> (c) / 127.0;
+        const double v = (qComp < kInvDen) ? ((qComp * kOnePlusLnA) * kInvA)
+                                           : (ceExp (qComp * kOnePlusLnA - 1.0) * kInvA);
+        const double clamped = (v < 0.0) ? 0.0 : ((v > 1.0) ? 1.0 : v);
+        t[static_cast<size_t> (c)] = static_cast<float> (clamped);
+    }
+    return t;
+}
+
+constexpr std::array<float, 128> kALawDecodeLut = makeALawDecodeLut();
+} // namespace
+
 float CircuitBentReelEngine::quantizeALaw (float x, float bitFlipProb, uint32_t& rngState) noexcept
 {
-    // True ITU-T G.711 A-Law companding (A = 87.6) quantized to 8-bit signed code with LUT decode
+    // True ITU-T G.711 A-Law companding (A = 87.6) quantized to 8-bit signed code with compile-time LUT decode
     constexpr float kA = 87.6f;
     constexpr float kInvA = 1.0f / kA;
     constexpr float kOnePlusLnA = 5.47278087f; // 1 + ln(87.6)
     constexpr float kInvDen = 1.0f / kOnePlusLnA;
-
-    static const std::array<float, 128> kDecodeLut = [] ()
-    {
-        std::array<float, 128> t {};
-        for (int c = 0; c < 128; ++c)
-        {
-            const float qComp = static_cast<float> (c) / 127.0f;
-            const float v = (qComp < kInvDen) ? ((qComp * kOnePlusLnA) * kInvA)
-                                              : (std::exp (qComp * kOnePlusLnA - 1.0f) * kInvA);
-            t[static_cast<size_t> (c)] = juce::jlimit (0.0f, 1.0f, v);
-        }
-        return t;
-    }();
 
     const float sign = (x >= 0.0f) ? 1.0f : -1.0f;
     const float ax = juce::jlimit (0.0f, 1.0f, std::abs (x));
@@ -1526,14 +1583,15 @@ float CircuitBentReelEngine::quantizeALaw (float x, float bitFlipProb, uint32_t&
         }
     }
 
-    return sign * kDecodeLut[static_cast<size_t> (code & 127)];
+    return sign * kALawDecodeLut[static_cast<size_t> (code & 127)];
 }
 
 void CircuitBentReelEngine::processWetBlock (juce::AudioBuffer<float>& wetBuf,
                                              int numSamples,
                                              const CircuitBentReelConfig& cfg) noexcept
 {
-    if (reelSize < 256 || numSamples <= 0)
+    if (reelSize < 256 || numSamples <= 0
+        || reelRing.getNumChannels() < 2 || reelRing.getNumSamples() < reelSize)
         return;
 
     const float safeCd      = juce::jlimit (0.0f, 1.0f, cfg.cdSkipAmt);
@@ -1605,20 +1663,29 @@ void CircuitBentReelEngine::processWetBlock (juce::AudioBuffer<float>& wetBuf,
         // 2. Morphagene / Beads Reel Splice Markers, Gene-Size, Slide & Bidirectional Spar/Attenurandomizer
         if (reelMicroActive)
         {
-            genePhase += geneDir / geneWinSamp;
-            if (genePhase >= 1.0 || genePhase < 0.0)
+            const double prevGenePhase = genePhase;
+            genePhase += 1.0 / geneWinSamp;
+            if (genePhase >= 1.0)
             {
-                genePhase -= std::floor (genePhase);
-                geneDir = (safeSpar > 0.05f && nextNoise01() < safeSpar * 0.5f) ? -1.0 : 1.0;
-                geneJitterOff = (nextNoise01() - 0.5f) * safeSpar * sliceSpan * 0.35f;
+                genePhase -= 1.0;
+                // Update Grain A direction & jitter only at pA == 0 (where Hann weight wA == 0)
+                geneDirA = (safeSpar > 0.05f && nextNoise01() < safeSpar * 0.5f) ? -1.0 : 1.0;
+                geneJitterOffA = (nextNoise01() - 0.5f) * safeSpar * sliceSpan * 0.35f;
             }
-            const float baseDelay = baseSliceDelay + geneJitterOff;
+            if (prevGenePhase < 0.5 && genePhase >= 0.5)
+            {
+                // Update Grain B direction & jitter only at pB == 0 (where Hann weight wB == 0)
+                geneDirB = (safeSpar > 0.05f && nextNoise01() < safeSpar * 0.5f) ? -1.0 : 1.0;
+                geneJitterOffB = (nextNoise01() - 0.5f) * safeSpar * sliceSpan * 0.35f;
+            }
             const double pA = genePhase;
             const double pB = (pA >= 0.5) ? (pA - 0.5) : (pA + 0.5);
             const float wA = fastHannSq (pA);
             const float wB = 1.0f - wA;
-            const double dA = juce::jlimit (4.0, static_cast<double> (reelSize - 16), static_cast<double> (baseDelay) + pA * geneWinSamp);
-            const double dB = juce::jlimit (4.0, static_cast<double> (reelSize - 16), static_cast<double> (baseDelay) + pB * geneWinSamp);
+            const double scanA = (geneDirA > 0.0 ? pA : (1.0 - pA)) * geneWinSamp;
+            const double scanB = (geneDirB > 0.0 ? pB : (1.0 - pB)) * geneWinSamp;
+            const double dA = juce::jlimit (4.0, static_cast<double> (reelSize - 16), static_cast<double> (baseSliceDelay + geneJitterOffA) + scanA);
+            const double dB = juce::jlimit (4.0, static_cast<double> (reelSize - 16), static_cast<double> (baseSliceDelay + geneJitterOffB) + scanB);
             float aL, aR, bL, bR;
             readRingLagrangeStereo (rL, rR, reelSize, reelWrite, dA, aL, aR);
             readRingLagrangeStereo (rL, rR, reelSize, reelWrite, dB, bL, bR);
@@ -1944,6 +2011,7 @@ void FeedbackGateAndReturnDelay::reset() noexcept
     gateHoldSamplesLeft = 0;
     retRing.clear();
     retWriteIdx = 0;
+    retValidSamples = 0;
     smoothedRetDelay = 0.0f;
 }
 
@@ -1956,11 +2024,17 @@ void FeedbackGateAndReturnDelay::processBlock (juce::AudioBuffer<float>& fbBuf,
                                                float returnFeel,
                                                const juce::AudioBuffer<float>* gateKeyBuf) noexcept
 {
-    if (numSamples <= 0 || retRingSize < 64)
+    if (numSamples <= 0 || retRingSize < 64
+        || retRing.getNumChannels() < 2 || retRing.getNumSamples() < retRingSize)
         return;
 
     const bool gateActive = gateThreshDb > -71.5f;
     const bool retActive = returnDelayMs > 0.5f;
+    if (! retActive)
+    {
+        retValidSamples = 0;
+        smoothedRetDelay = 0.0f;
+    }
     if (! gateActive && ! retActive)
         return;
 
@@ -2019,11 +2093,19 @@ void FeedbackGateAndReturnDelay::processBlock (juce::AudioBuffer<float>& fbBuf,
         {
             rL[retWriteIdx] = sL;
             rR[retWriteIdx] = sR;
+            if (retValidSamples < retRingSize)
+                ++retValidSamples;
             if (smoothedRetDelay < 1.0f)
                 smoothedRetDelay = targetRetSamp;
             else
                 smoothedRetDelay += retSlew * (targetRetSamp - smoothedRetDelay);
-            readRingLagrangeStereo (rL, rR, retRingSize, retWriteIdx, static_cast<double> (smoothedRetDelay), sL, sR);
+            if (static_cast<double> (smoothedRetDelay) + 3.0 < static_cast<double> (retValidSamples))
+                readRingLagrangeStereo (rL, rR, retRingSize, retWriteIdx, static_cast<double> (smoothedRetDelay), sL, sR);
+            else
+            {
+                sL = 0.0f;
+                sR = 0.0f;
+            }
             if (++retWriteIdx >= retRingSize)
                 retWriteIdx = 0;
         }

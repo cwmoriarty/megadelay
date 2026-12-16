@@ -814,6 +814,8 @@ void MegaDelayEditor::BrandBadge::resized()
 
 void MegaDelayEditor::BrandBadge::mouseUp (const juce::MouseEvent& e)
 {
+    if (e.mods.isPopupMenu() || e.mods.isRightButtonDown())
+        return;
     if (getLocalBounds().toFloat().contains (e.position) && onClick != nullptr)
         onClick();
 }

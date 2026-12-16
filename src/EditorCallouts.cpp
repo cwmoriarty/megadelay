@@ -2880,7 +2880,7 @@ public:
         scanSl.onValueChange = [this]
         {
             if (proc != nullptr)
-                proc->applyMetaScanPosition (static_cast<float> (scanSl.getValue()));
+                proc->pollMetaScanAutomation();
             if (changedCallback != nullptr) changedCallback();
         };
 

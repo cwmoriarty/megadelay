@@ -3,7 +3,7 @@
 ;   iscc /DAppVersion=1.8.2 /DStageDir=stage_win /DOutputDir=. scripts/windows-installer.iss
 
 #ifndef AppVersion
-  #define AppVersion "1.8.2"
+  #define AppVersion "1.10.0"
 #endif
 #ifndef StageDir
   #define StageDir "stage_win"
@@ -32,13 +32,20 @@ WizardStyle=modern
 PrivilegesRequired=admin
 
 [Types]
+#if DirExists(StageDir + "\\CLAP")
 Name: "full"; Description: "Full installation (VST3, CLAP, Standalone)"
 Name: "plugins"; Description: "Plugins only (VST3 and CLAP)"
+#else
+Name: "full"; Description: "Full installation (VST3, Standalone)"
+Name: "plugins"; Description: "Plugins only (VST3)"
+#endif
 Name: "custom"; Description: "Custom installation"; Flags: iscustom
 
 [Components]
 Name: "vst3"; Description: "VST3 Plugin (64-bit)"; Types: full plugins custom
+#if DirExists(StageDir + "\\CLAP")
 Name: "clap"; Description: "CLAP Plugin (64-bit)"; Types: full plugins custom
+#endif
 Name: "standalone"; Description: "Standalone Application"; Types: full custom
 
 [Tasks]
@@ -46,7 +53,9 @@ Name: "desktopicon"; Description: "Create a desktop shortcut for Standalone app"
 
 [Files]
 Source: "{#StageDir}\VST3\*"; DestDir: "{commoncf64}\VST3"; Components: vst3; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "{#StageDir}\CLAP\*"; DestDir: "{commoncf64}\CLAP"; Components: clap; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
+#if DirExists(StageDir + "\\CLAP")
+Source: "{#StageDir}\CLAP\*"; DestDir: "{commoncf64}\CLAP"; Components: clap; Flags: ignoreversion recursesubdirs createallsubdirs
+#endif
 Source: "{#StageDir}\Standalone\*"; DestDir: "{app}"; Components: standalone; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]

@@ -1185,7 +1185,7 @@ void RoutingDiagram::updateHeadDragTime (juce::Point<float> pt, bool quantizeToS
             }
         }
 
-        proc.clearTapFreeTime (draggingHeadTap);
+        proc.clearTapFreeTime (draggingHeadTap, false);
         if (auto* subdivParam = apvts.getParameter (rdTapParamId (draggingHeadTap, "subdiv")))
             subdivParam->setValueNotifyingHost (subdivParam->convertTo0to1 (static_cast<float> (bestIdx)));
     }
@@ -1557,7 +1557,7 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
                                                      : juce::jmin (38.0f, juce::jmax (14.0f, (H - cardsTopY) * 0.22f));
     const float cardsBotLimit = juce::jmax (cardsTopY + 24.0f, H - bottomPad - bottomCableReserve);
     const float cardsLeftMin = 18.0f;
-    const float cardsRightMax = juce::jmax (cardsLeftMin + 180.0f, W - juce::jlimit (142.0f, 198.0f, W * 0.165f));
+    const float cardsRightMax = juce::jmax (cardsLeftMin + 180.0f, W - juce::jlimit (154.0f, 198.0f, W * 0.165f));
     const float availCardsW = cardsRightMax - cardsLeftMin;
     const int maxColsInRow = (outActiveCount + cardRows - 1) / cardRows;
     const float colGap = (maxColsInRow <= 4) ? 18.0f : ((maxColsInRow <= 6) ? 12.0f : 8.0f);
@@ -1822,8 +1822,8 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
                                     const TapeLoopMetrics& loop) const
 {
     const auto b = getLocalBounds().toFloat();
-    const float W = b.getWidth();
-    const float H = b.getHeight();
+    const float W = juce::jmax (320.0f, b.getWidth());
+    const float H = juce::jmax (220.0f, b.getHeight());
     const float cx = loop.cx;
     const float cy = loop.cy;
     const float rx = loop.rx;
@@ -2162,8 +2162,12 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
         }
     }
 
-    const float outCollectX = juce::jlimit (maxTagRight + 54.0f, W - 96.0f, W - 106.0f);
-    const float outCollectY = juce::jlimit (minCardY + 10.0f, H - 28.0f, 0.5f * (minCardY + maxCardY) + (loop.cardRows == 1 ? 18.0f : 12.0f));
+    const float outCollectLoX = maxTagRight + 54.0f;
+    const float outCollectHiX = juce::jmax (outCollectLoX, W - 96.0f);
+    const float outCollectX = juce::jlimit (outCollectLoX, outCollectHiX, W - 106.0f);
+    const float outCollectLoY = minCardY + 10.0f;
+    const float outCollectHiY = juce::jmax (outCollectLoY, H - 28.0f);
+    const float outCollectY = juce::jlimit (outCollectLoY, outCollectHiY, 0.5f * (minCardY + maxCardY) + (loop.cardRows == 1 ? 18.0f : 12.0f));
     const float sumRadius = 11.5f;
     const float outArrowTailX = outCollectX + 18.0f;
     const juce::Point<float> outCollectPt (outCollectX, outCollectY);
@@ -2380,7 +2384,9 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
                                      + (snapNow ? "  SNAP" : "");
         g.setFont (juce::FontOptions ("Google Sans", 9.0f, juce::Font::bold));
         const float bw = std::ceil (juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), badgeText)) + 14.0f;
-        const float bx = juce::jlimit (deckPlate.getX() + 8.0f, deckPlate.getRight() - bw - 8.0f, finfo.headTapePt.x - bw * 0.5f);
+        const float bxLo = deckPlate.getX() + 8.0f;
+        const float bxHi = juce::jmax (bxLo, deckPlate.getRight() - bw - 8.0f);
+        const float bx = juce::jlimit (bxLo, bxHi, finfo.headTapePt.x - bw * 0.5f);
         const float by = juce::jmax (tapeTopY + 12.0f, finfo.headTapePt.y - 36.0f);
         const juce::Rectangle<float> callout (bx, by, bw, 18.0f);
 
@@ -2486,6 +2492,9 @@ void RoutingDiagram::mouseExit (const juce::MouseEvent&)
 
 void RoutingDiagram::mouseDown (const juce::MouseEvent& e)
 {
+    if (e.mods.isPopupMenu() || e.mods.isRightButtonDown())
+        return;
+
     commitNameEdit();
     commitTimeEdit();
     endActiveGesture();
@@ -2593,6 +2602,9 @@ void RoutingDiagram::mouseDrag (const juce::MouseEvent& e)
 
 void RoutingDiagram::mouseUp (const juce::MouseEvent& e)
 {
+    if (e.mods.isPopupMenu() || e.mods.isRightButtonDown())
+        return;
+
     if (pressedPill >= 0)
     {
         const int pill = pressedPill;
@@ -2681,6 +2693,9 @@ void RoutingDiagram::mouseUp (const juce::MouseEvent& e)
 
 void RoutingDiagram::mouseDoubleClick (const juce::MouseEvent& e)
 {
+    if (e.mods.isPopupMenu() || e.mods.isRightButtonDown())
+        return;
+
     if (hitTestTimePill (e.position) >= 0)
         return;
 

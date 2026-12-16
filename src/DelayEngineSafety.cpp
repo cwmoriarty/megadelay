@@ -335,6 +335,11 @@ void Layer4Safety::processWetToneAndOctaves (juce::AudioBuffer<float>& wetBuffer
         }
         wetPeakEq.flushDenormals();
     }
+    else if (cachedWetEqGain != 0.0f)
+    {
+        wetPeakEq.reset();
+        cachedWetEqGain = 0.0f;
+    }
 
     if (std::abs (curT) >= 0.02f)
     {
@@ -353,6 +358,12 @@ void Layer4Safety::processWetToneAndOctaves (juce::AudioBuffer<float>& wetBuffer
         }
         wetTiltLo.flushDenormals();
         wetTiltHi.flushDenormals();
+    }
+    else if (cachedWetTilt != 0.0f)
+    {
+        wetTiltLo.reset();
+        wetTiltHi.reset();
+        cachedWetTilt = 0.0f;
     }
 
     // 3. Resonant LFO Sweep Filter (Line 6 Sweep Echo / Korg SDD-3000)
@@ -481,6 +492,11 @@ void Layer4Safety::processFeedbackTone (juce::AudioBuffer<float>& fbBuffer,
         }
         fbPeakEq.flushDenormals();
     }
+    else if (cachedFbEqGain != 0.0f)
+    {
+        fbPeakEq.reset();
+        cachedFbEqGain = 0.0f;
+    }
 
     if (std::abs (curT) >= 0.02f)
     {
@@ -497,6 +513,12 @@ void Layer4Safety::processFeedbackTone (juce::AudioBuffer<float>& fbBuffer,
         }
         fbTiltLo.flushDenormals();
         fbTiltHi.flushDenormals();
+    }
+    else if (cachedFbTilt != 0.0f)
+    {
+        fbTiltLo.reset();
+        fbTiltHi.reset();
+        cachedFbTilt = 0.0f;
     }
 
     const float swDepth = juce::jlimit (0.0f, 1.0f, sweepDepth);
@@ -520,11 +542,14 @@ void Layer4Safety::processEchoVerbDiffusion (juce::AudioBuffer<float>& wetBuffer
                                              float diffModRateHz,
                                              float diffModDepth)
 {
+    if (numSamples <= 0)
+        return;
+
     const float dens = juce::jlimit (0.0f, 1.0f, densityAmount);
     const float targetSize = juce::jlimit (0.25f, 2.0f, diffSize);
     smoothDiffSize.setTargetValue (targetSize);
 
-    if (dens <= 0.001f || echoDiffBuffer.getNumSamples() <= 0 || numSamples <= 0)
+    if (dens <= 0.001f || echoDiffBuffer.getNumSamples() <= 0)
     {
         smoothDiffSize.skip (numSamples);
         return;
@@ -616,6 +641,9 @@ void Layer4Safety::processFeedbackReturn (juce::AudioBuffer<float>& fbBuffer,
                                           float crossFeedback,
                                           float recursivePan)
 {
+    if (numSamples <= 0)
+        return;
+
     const float targetFb    = juce::jlimit (0.0f, 1.2f, feedbackAmount);
     const float targetPol   = juce::jlimit (-1.0f, 1.0f, fbPolarity);
     const float targetCross = juce::jlimit (0.0f, 1.0f, crossFeedback);
@@ -733,6 +761,9 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
                                         float masterFuzz,
                                         const juce::AudioBuffer<float>* duckKeyBuffer)
 {
+    if (numSamples <= 0)
+        return;
+
     const float targetMix   = juce::jlimit (0.0f, 1.0f, mixAmount);
     const float targetDry   = killDry ? 0.0f : 1.0f;
     const float safeDuck    = juce::jlimit (0.0f, 1.0f, duckAmount);

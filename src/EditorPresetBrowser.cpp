@@ -618,6 +618,10 @@ void MegaDelayEditor::showPresetBrowserCallout()
                 safeEd->showSavePresetCallout();
         });
 
+    const int fitW = juce::jlimit (380, 588, juce::jmax (380, getWidth() - 48));
+    const int fitH = juce::jlimit (230, 444, juce::jmax (230, getHeight() - 56));
+    content->setSize (fitW, fitH);
+
     const auto target = presetBtn.isShowing()
                             ? getLocalArea (&presetBtn, presetBtn.getLocalBounds())
                             : juce::Rectangle<int> (getWidth() - 160, 24, 50, 28);

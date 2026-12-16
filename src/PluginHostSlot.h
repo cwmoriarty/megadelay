@@ -10,9 +10,26 @@
 
 struct LoadedPluginHandle
 {
+    struct LatencyListener : public juce::AudioProcessorListener
+    {
+        LoadedPluginHandle* owner = nullptr;
+        std::function<void()> onLatencyChanged;
+
+        void audioProcessorParameterChanged (juce::AudioProcessor*, int, float) override {}
+        void audioProcessorChanged (juce::AudioProcessor* processor, const ChangeDetails& details) override;
+    };
+
+    ~LoadedPluginHandle()
+    {
+        if (plugin != nullptr && latencyListener != nullptr)
+            plugin->removeListener (latencyListener.get());
+    }
+
     std::unique_ptr<juce::AudioPluginInstance> plugin;
+    std::unique_ptr<LatencyListener> latencyListener;
     juce::AudioBuffer<float> scratchBuffer;
     juce::PluginDescription description;
+    uint64_t instanceToken = 0;
     std::atomic<int> latencySamples { 0 };
     std::atomic<double> tailLengthSeconds { 0.0 };
 };
@@ -36,6 +53,8 @@ private:
 
     void timerCallback() override;
 
+    juce::CriticalSection callbackLock;
+    std::atomic<bool> shuttingDown { false };
     juce::CriticalSection lock;
     std::vector<RetiredEntry> pool;
 };
@@ -87,6 +106,7 @@ public:
 
     juce::AudioProcessorEditor* createEditor();
     bool hasInstance() const noexcept { return handle.load (std::memory_order_acquire) != nullptr; }
+    uint64_t getInstanceToken() const noexcept { return instanceToken.load (std::memory_order_acquire); }
     int getLatencySamples() const noexcept;
     double getTailLengthSeconds() const noexcept;
     size_t getEstimatedRamBytes() const noexcept { return estimatedRamBytes.load (std::memory_order_relaxed); }
@@ -109,6 +129,7 @@ private:
     void retireHandle (LoadedPluginHandle* oldHandle, DeletionPool* deletionPool);
 
     std::atomic<LoadedPluginHandle*> handle { nullptr };
+    std::atomic<uint64_t> instanceToken { 0u };
     mutable std::atomic<int> activeReaders { 0 };
     std::atomic<size_t> estimatedRamBytes { 0 };
 

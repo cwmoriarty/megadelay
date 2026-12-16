@@ -50,7 +50,7 @@ class AbbeyRoadAdtSteed
 public:
     void prepare (double sampleRate);
     void reset() noexcept;
-    int getLookaheadSamples() const noexcept { return lookaheadSamples; }
+    int getLookaheadSamples() const noexcept { return lookaheadSamples.load (std::memory_order_acquire); }
 
     // Delays dryBuf by lookaheadSamples (for PDC alignment) and outputs negative/positive modulated ADT signal
     // into adtOutBuf (pre-sized by caller) with optional EMI RS127 S.T.E.E.D. sculpting.
@@ -66,7 +66,7 @@ public:
 
 private:
     double sr = 48000.0;
-    int lookaheadSamples = 1200; // 25 ms
+    std::atomic<int> lookaheadSamples { 1200 }; // 25 ms
     int ringSize = 4096;
     int writeIdx = 0;
     double lfoPhase = 0.0;
@@ -230,7 +230,9 @@ private:
     int microRingSize = 9600;
     int microWriteIdx = 0;
     double microGrainPhase = 0.0;
-    int microFreezeAnchor = 0;
+    int microTargetAnchor = 0;
+    int microFreezeAnchorA = 0;
+    int microFreezeAnchorB = 0;
     int microRepeatCount = 0;
 
     // Dropper & Trimmer envelope state
@@ -438,8 +440,10 @@ private:
 
     // Morphagene gene/splice microsound state
     double genePhase = 0.0;
-    double geneDir = 1.0;
-    float geneJitterOff = 0.0f;
+    double geneDirA = 1.0;
+    double geneDirB = 1.0;
+    float geneJitterOffA = 0.0f;
+    float geneJitterOffB = 0.0f;
 
     // Half-speed blur & motor inertia state
     double halfSpeedRead = 0.0;
@@ -513,5 +517,6 @@ private:
     juce::AudioBuffer<float> retRing;
     int retRingSize = 52800;
     int retWriteIdx = 0;
+    int retValidSamples = 0;
     float smoothedRetDelay = 0.0f;
 };

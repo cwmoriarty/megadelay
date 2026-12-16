@@ -1,5 +1,6 @@
 #include "PluginEditor.h"
 #include "EditorUiHelpers.h"
+#include "ProcessorHelpers.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -18,7 +19,7 @@ class HostPluginWindow : public juce::DocumentWindow
 public:
     HostPluginWindow (const juce::String& title,
                       juce::Colour bgColour,
-                      std::function<void()> onCloseCallback)
+                      std::function<void (juce::DocumentWindow*)> onCloseCallback)
         : juce::DocumentWindow (title, bgColour, juce::DocumentWindow::closeButton),
           onClose (std::move (onCloseCallback))
     {
@@ -36,15 +37,32 @@ public:
     void closeButtonPressed() override
     {
         if (onClose)
-            juce::MessageManager::callAsync (onClose);
+        {
+            juce::Component::SafePointer<juce::DocumentWindow> safeWin (this);
+            auto cb = onClose;
+            juce::MessageManager::callAsync ([cb, safeWin]
+            {
+                cb (safeWin.getComponent());
+            });
+        }
     }
 
 private:
-    std::function<void()> onClose;
+    std::function<void (juce::DocumentWindow*)> onClose;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (HostPluginWindow)
 };
 
 } // namespace
+
+void MegaDelayEditor::notifyTapPluginReplaced (const MegaDelayProcessor& ownerProc, int tapIndex)
+{
+    auto snapshot = liveEditors();
+    for (auto* ed : snapshot)
+    {
+        if (ed != nullptr && &ed->proc == &ownerProc)
+            ed->closeHostWindow (tapIndex);
+    }
+}
 
 //==============================================================================
 // MegaDelayEditor
@@ -321,16 +339,6 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
         tapStrips[static_cast<size_t> (i)] = std::move (strip);
     }
 
-    {
-        juce::Component::SafePointer<MegaDelayEditor> safeEd (this);
-        for (int i = 0; i < kNumTaps; ++i)
-            proc.getSlot (i).onPluginReplaced = [safeEd, i]
-            {
-                if (safeEd != nullptr)
-                    safeEd->closeHostWindow (i);
-            };
-    }
-
     sendLookAndFeelChange();
     rigFaceplate.enforceLabelMetrics();
 
@@ -401,11 +409,7 @@ void MegaDelayEditor::applyUiTheme (bool lightTheme, bool persist)
     for (auto* ed : liveEditors())
     {
         if (ed != nullptr)
-        {
-            if (ed != this)
-                ed->proc.setLightThemeEnabled (lightTheme, false);
             ed->refreshThemeFromGlobal();
-        }
     }
 }
 
@@ -422,8 +426,6 @@ MegaDelayEditor::~MegaDelayEditor()
     auto& eds = liveEditors();
     eds.erase (std::remove (eds.begin(), eds.end(), this), eds.end());
 
-    for (int i = 0; i < kNumTaps; ++i)
-        proc.getSlot (i).onPluginReplaced = nullptr;
     voiceDrawer.releaseMomentarySwitches();
     rigFaceplate.releaseMomentarySwitches();
     activeFileChooser.reset();
@@ -1258,10 +1260,13 @@ void MegaDelayEditor::openHostWindow (int tapIndex)
         auto win = std::make_unique<HostPluginWindow> (
             title,
             juce::Colour (kBgWindow),
-            [safeEd, tapIndex]
+            [safeEd, tapIndex] (juce::DocumentWindow* closingWin)
             {
-                if (safeEd != nullptr)
+                if (safeEd != nullptr && closingWin != nullptr
+                    && safeEd->hostWindows[static_cast<size_t> (tapIndex)].get() == closingWin)
+                {
                     safeEd->closeHostWindow (tapIndex);
+                }
             });
 
         win->setContentOwned (pluginEditor, true);
@@ -1559,10 +1564,17 @@ void MegaDelayEditor::showPresetMenu()
 
 void MegaDelayEditor::launchFileChooserForTap (int tapIndex)
 {
+   #if JUCE_MAC
+    const juce::String chooserTitle = "Select VST3, AudioUnit, or CLAP Plugin";
+    const juce::String chooserFilter = "*.vst3;*.component;*.clap";
+   #else
+    const juce::String chooserTitle = "Select VST3 or CLAP Plugin";
+    const juce::String chooserFilter = "*.vst3;*.clap";
+   #endif
     activeFileChooser = std::make_unique<juce::FileChooser> (
-        "Select VST3 or AudioUnit Plugin",
+        chooserTitle,
         juce::File(),
-        "*.vst3;*.component");
+        chooserFilter);
 
     juce::Component::SafePointer<MegaDelayEditor> safeEd (this);
     activeFileChooser->launchAsync (juce::FileBrowserComponent::openMode
@@ -1575,7 +1587,7 @@ void MegaDelayEditor::launchFileChooserForTap (int tapIndex)
 
         const auto file = chooser.getResult();
         safeEd->activeFileChooser.reset();
-        if (! file.exists())
+        if (! file.exists() || file.getFileName().containsIgnoreCase ("MegaDelay"))
             return;
 
         juce::OwnedArray<juce::PluginDescription> found;
@@ -1584,10 +1596,21 @@ void MegaDelayEditor::launchFileChooserForTap (int tapIndex)
             juce::StringArray { file.getFullPathName() },
             found);
 
-        if (! found.isEmpty())
+        const juce::PluginDescription* validDesc = nullptr;
+        for (auto* d : found)
+        {
+            if (d == nullptr)
+                continue;
+            if (isMegaDelayPluginDescription (*d))
+                safeEd->proc.getKnownPlugins().removeType (*d);
+            else if (validDesc == nullptr)
+                validDesc = d;
+        }
+
+        if (validDesc != nullptr)
         {
             safeEd->closeHostWindow (tapIndex);
-            safeEd->proc.loadPluginOnTap (tapIndex, *found.getFirst());
+            safeEd->proc.loadPluginOnTap (tapIndex, *validDesc);
             safeEd->proc.saveKnownPluginsCache();
         }
     });

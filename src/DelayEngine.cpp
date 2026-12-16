@@ -6,7 +6,9 @@
 //==============================================================================
 void StereoBiquad::setPeaking (double sampleRate, float freqHz, float q, float gainDb) noexcept
 {
-    if (sampleRate <= 0.0 || std::abs (gainDb) < 0.02f)
+    if (! std::isfinite (sampleRate) || sampleRate <= 0.0
+        || ! std::isfinite (freqHz) || ! std::isfinite (q) || ! std::isfinite (gainDb)
+        || std::abs (gainDb) < 0.02f)
     {
         setBypass();
         return;
@@ -39,7 +41,9 @@ void StereoBiquad::setPeaking (double sampleRate, float freqHz, float q, float g
 
 void StereoBiquad::setLowShelf (double sampleRate, float freqHz, float q, float gainDb) noexcept
 {
-    if (sampleRate <= 0.0 || std::abs (gainDb) < 0.02f)
+    if (! std::isfinite (sampleRate) || sampleRate <= 0.0
+        || ! std::isfinite (freqHz) || ! std::isfinite (q) || ! std::isfinite (gainDb)
+        || std::abs (gainDb) < 0.02f)
     {
         setBypass();
         return;
@@ -73,7 +77,9 @@ void StereoBiquad::setLowShelf (double sampleRate, float freqHz, float q, float 
 
 void StereoBiquad::setHighShelf (double sampleRate, float freqHz, float q, float gainDb) noexcept
 {
-    if (sampleRate <= 0.0 || std::abs (gainDb) < 0.02f)
+    if (! std::isfinite (sampleRate) || sampleRate <= 0.0
+        || ! std::isfinite (freqHz) || ! std::isfinite (q) || ! std::isfinite (gainDb)
+        || std::abs (gainDb) < 0.02f)
     {
         setBypass();
         return;
@@ -191,6 +197,8 @@ void Layer1Clock::clear()
     postHistoryValidSamples = 0;
     postLoopStartPos = 0;
     postLoopValidAtCapture = 0;
+    postFreezeUnreadPrefix = 0;
+    postFreezeZeroCursor = 0;
     preFreezeStartPos = 0;
     preFreezeCopiedCount = 0;
     preFreezeValidAtCapture = 0;
@@ -472,7 +480,13 @@ void Layer1Clock::beginBlock (const float* dryL,
     float* fR = fbBuffer.getWritePointer (1);
 
     if (! looperPostFx)
+    {
         wasFrozenPost = false;
+        postHistoryValidSamples = 0;
+        postHistoryWritePos = 0;
+        postFreezeUnreadPrefix = 0;
+        postFreezeZeroCursor = 0;
+    }
 
     const bool preFreezeActive = freezeEnabled && ! looperPostFx;
     auto readDryFbAt = [dL, dR, fL, fR, this] (int offsetFromAnchor, int validAtCap) noexcept -> std::pair<float, float>
@@ -888,10 +902,16 @@ void Layer1Clock::beginBlock (const float* dryL,
             modGlideStateR *= 0.995f;
         }
 
-        // Audio-rate SOMA Lyra-8 Self-FM from prior block feedback buffer
+        // Audio-rate SOMA Lyra-8 Self-FM from circular feedback buffer (chunk-size invariant, muted during Pre-FX freeze)
         float selfFmLag = 0.0f;
-        if (safeSelfFm > 0.0005f && static_cast<size_t> (i) < lastFeedbackMono.size())
-            selfFmLag = fastTanh (lastFeedbackMono[static_cast<size_t> (i)] * 1.4f) * selfFmMaxSamples;
+        if (safeSelfFm > 0.0005f && ! preFreezeActive && (blockValidBefore + i) > kMaxInternalChunk)
+        {
+            int fbIdx = pos - kMaxInternalChunk;
+            if (fbIdx < 0)
+                fbIdx += totalSize;
+            const float fbMono = 0.5f * (Layer4Safety::sanitizeSample (fL[fbIdx]) + Layer4Safety::sanitizeSample (fR[fbIdx]));
+            selfFmLag = fastTanh (fbMono * 1.4f) * selfFmMaxSamples;
+        }
 
         const float rawInL = Layer4Safety::sanitizeSample (dryL[i]) * safeSend;
         const float rawInR = Layer4Safety::sanitizeSample (dryR[i]) * safeSend;
@@ -939,15 +959,17 @@ void Layer1Clock::beginBlock (const float* dryL,
             brakeFreezeLag = juce::jmax (0.0f, brakeFreezeLag - juce::jmin (0.75f, brakeFreezeLag * 0.004f + 0.02f));
 
         const float sharedLag = currentWowSamples + selfFmLag + envWarpSamp + brakeFreezeLag + fsrLag;
-        const float totalLagL = juce::jlimit (-maxSafeModLag, maxSafeModLag, Layer4Safety::sanitizeSample (sharedLag + extLagL));
-        const float totalLagR = juce::jlimit (-maxSafeModLag, maxSafeModLag, Layer4Safety::sanitizeSample (sharedLag + extLagR));
+        const float rawLagL = sharedLag + extLagL;
+        const float rawLagR = sharedLag + extLagR;
+        const float totalLagL = std::isfinite (rawLagL) ? juce::jlimit (-maxSafeModLag, maxSafeModLag, rawLagL) : 0.0f;
+        const float totalLagR = std::isfinite (rawLagR) ? juce::jlimit (-maxSafeModLag, maxSafeModLag, rawLagR) : 0.0f;
         if (static_cast<size_t> (i) < modLagPerSample.size())
             modLagPerSample[static_cast<size_t> (i)] = totalLagL;
         if (static_cast<size_t> (i) < modLagPerSampleR.size())
             modLagPerSampleR[static_cast<size_t> (i)] = totalLagR;
 
         // Zone C (#5): Non-frozen click-free Buffer Jumps via 8ms raised-cosine dual-read crossfade
-        if (! preFreezeActive)
+        if (! freezeEnabled)
         {
             if (safeJumpMode > 0)
             {
@@ -1235,6 +1257,28 @@ void Layer1Clock::beginBlock (const float* dryL,
 
         if (preFreezeActive && flL != nullptr && flR != nullptr && freezeLoopLen > 1)
         {
+            if (freezeMode != 3 && shCapturing)
+            {
+                shCapturing = false;
+                const int captured = juce::jlimit (1, freezeLoopLen, shCapturePos);
+                if (captured < 64)
+                {
+                    for (int k = captured; k < 64; ++k)
+                    {
+                        flL[k] = 0.0f;
+                        flR[k] = 0.0f;
+                    }
+                    freezeLoopLen = 64;
+                }
+                else
+                {
+                    freezeLoopLen = captured;
+                }
+                preFreezeCopiedCount = freezeLoopLen;
+                freezeWriteIdx = freezeWriteIdx % freezeLoopLen;
+                freezeReadPhase = 0.0;
+            }
+
             if (freezeMode == 3) // Note-Triggered Sample & Hold Freeze
             {
                 const float trigPk = juce::jmax (std::abs (rawInL), std::abs (rawInR));
@@ -1248,6 +1292,7 @@ void Layer1Clock::beginBlock (const float* dryL,
                     preFreezeCopiedCount = freezeLoopLen; // S&H writes flL/flR from scratch
                     shCapturing = true;
                     shCapturePos = 0;
+                    freezeWriteIdx = 0;
                     shCooldownSamples = shDebounceLen;
                     freezeReadPhase = 0.0;
                     shCaptureCount.fetch_add (1, std::memory_order_relaxed);
@@ -1287,11 +1332,15 @@ void Layer1Clock::beginBlock (const float* dryL,
             }
             else if (freezeMode == 1) // Overdub (Sound-on-Sound)
             {
+                if (freezeWriteIdx >= freezeLoopLen)
+                    freezeWriteIdx %= freezeLoopLen;
                 flL[freezeWriteIdx] = fastTanh (Layer4Safety::sanitizeSample (flL[freezeWriteIdx] * 0.9985f + sL));
                 flR[freezeWriteIdx] = fastTanh (Layer4Safety::sanitizeSample (flR[freezeWriteIdx] * 0.9985f + sR));
             }
             else if (freezeMode == 2) // Replace (Punch-In)
             {
+                if (freezeWriteIdx >= freezeLoopLen)
+                    freezeWriteIdx %= freezeLoopLen;
                 flL[freezeWriteIdx] = sL;
                 flR[freezeWriteIdx] = sR;
             }
@@ -1491,31 +1540,25 @@ void Layer1Clock::processPostFxLooper (juce::AudioBuffer<float>& wetBuffer,
         while (startIdx < 0) startIdx += totalSize;
         postLoopStartPos = startIdx;
         postLoopValidAtCapture = postHistoryValidSamples;
-
-        // Zero any unread prefix slots inside the loop if postHistoryValidSamples < freezeLoopLen
-        if (postLoopValidAtCapture < freezeLoopLen)
-        {
-            const int unread = freezeLoopLen - postLoopValidAtCapture;
-            for (int k = 0; k < unread; ++k)
-            {
-                const int idx = (postLoopStartPos + k) % totalSize;
-                flL[idx] = 0.0f;
-                flR[idx] = 0.0f;
-            }
-            postLoopValidAtCapture = freezeLoopLen;
-        }
+        postFreezeUnreadPrefix = juce::jmax (0, freezeLoopLen - postLoopValidAtCapture);
+        postFreezeZeroCursor = 0;
 
         // Crossfade loop tail with pre-head history samples (so wrap to index 0 is seamless, zero jump)
         const int seam = juce::jmin (24, freezeLoopLen / 6);
         const bool hasPreHistory = (postHistoryValidSamples >= freezeLoopLen + seam);
+        const float headFallbackL = (postFreezeUnreadPrefix > 0) ? 0.0f : flL[postLoopStartPos];
+        const float headFallbackR = (postFreezeUnreadPrefix > 0) ? 0.0f : flR[postLoopStartPos];
         for (int k = 0; k < seam; ++k)
         {
+            const int logicalTail = freezeLoopLen - seam + k;
+            if (logicalTail < postFreezeUnreadPrefix)
+                continue;
             const float a = static_cast<float> (k + 1) / static_cast<float> (seam + 1);
-            const int tailIdx = (postLoopStartPos + freezeLoopLen - seam + k) % totalSize;
+            const int tailIdx = (postLoopStartPos + logicalTail) % totalSize;
             int preIdx = postLoopStartPos - seam + k;
             if (preIdx < 0) preIdx += totalSize;
-            const float targetL = hasPreHistory ? flL[preIdx] : flL[postLoopStartPos];
-            const float targetR = hasPreHistory ? flR[preIdx] : flR[postLoopStartPos];
+            const float targetL = hasPreHistory ? flL[preIdx] : headFallbackL;
+            const float targetR = hasPreHistory ? flR[preIdx] : headFallbackR;
             flL[tailIdx] = flL[tailIdx] * (1.0f - a) + targetL * a;
             flR[tailIdx] = flR[tailIdx] * (1.0f - a) + targetR * a;
         }
@@ -1523,6 +1566,25 @@ void Layer1Clock::processPostFxLooper (juce::AudioBuffer<float>& wetBuffer,
     }
 
     const int baseOff = postLoopStartPos;
+    // Bounded incremental zeroing of unread prefix slots (O(block), avoids multi-MB audio-thread stalls)
+    if (postFreezeZeroCursor < postFreezeUnreadPrefix)
+    {
+        const int budget = juce::jmin (postFreezeUnreadPrefix - postFreezeZeroCursor, juce::jmax (numSamples * 4, 256));
+        int zIdx = baseOff + postFreezeZeroCursor;
+        if (zIdx >= totalSize) zIdx -= totalSize;
+        for (int k = 0; k < budget; ++k)
+        {
+            flL[zIdx] = 0.0f;
+            flR[zIdx] = 0.0f;
+            if (++zIdx >= totalSize) zIdx = 0;
+        }
+        postFreezeZeroCursor += budget;
+        if (postFreezeZeroCursor >= postFreezeUnreadPrefix)
+        {
+            postFreezeUnreadPrefix = 0;
+            postFreezeZeroCursor = 0;
+        }
+    }
     const double midiRatio = juce::jlimit (0.125, 8.0, static_cast<double> (std::isfinite (loopMem.midiPitchRatio) ? loopMem.midiPitchRatio : 1.0f));
     const double baseLoopStep = (loopHalfSpeed ? 0.5 : 1.0) * (loopReverse ? -1.0 : 1.0) * midiRatio;
     const int trimStartSamp = juce::jlimit (0, juce::jmax (0, freezeLoopLen - 64),
@@ -1546,6 +1608,30 @@ void Layer1Clock::processPostFxLooper (juce::AudioBuffer<float>& wetBuffer,
         const float inL = Layer4Safety::sanitizeSample (wL[i]);
         const float inR = Layer4Safety::sanitizeSample (wR[i]);
 
+        if (freezeMode != 3 && shCapturing)
+        {
+            shCapturing = false;
+            const int captured = juce::jlimit (1, freezeLoopLen, shCapturePos);
+            if (captured < 64)
+            {
+                for (int k = captured; k < 64; ++k)
+                {
+                    const int zIdx = (baseOff + k) % totalSize;
+                    flL[zIdx] = 0.0f;
+                    flR[zIdx] = 0.0f;
+                }
+                freezeLoopLen = 64;
+            }
+            else
+            {
+                freezeLoopLen = captured;
+            }
+            postFreezeUnreadPrefix = 0;
+            postFreezeZeroCursor = 0;
+            freezeWriteIdx = freezeWriteIdx % freezeLoopLen;
+            freezeReadPhase = 0.0;
+        }
+
         if (freezeMode == 3) // S&H Post-FX capture
         {
             const float tL = (triggerDryL != nullptr) ? std::abs (triggerDryL[i]) : std::abs (inL);
@@ -1559,6 +1645,9 @@ void Layer1Clock::processPostFxLooper (juce::AudioBuffer<float>& wetBuffer,
                 freezeLoopLen = juce::jlimit (64, totalSize - 8, juce::roundToInt (freezeLoopSamples));
                 shCapturing = true;
                 shCapturePos = 0;
+                freezeWriteIdx = 0;
+                postFreezeUnreadPrefix = 0;
+                postFreezeZeroCursor = 0;
                 shCooldownSamples = shDebounceLen;
                 freezeReadPhase = 0.0;
                 shCaptureCount.fetch_add (1, std::memory_order_relaxed);
@@ -1592,12 +1681,19 @@ void Layer1Clock::processPostFxLooper (juce::AudioBuffer<float>& wetBuffer,
         }
         else if (freezeMode == 1) // Overdub
         {
+            if (freezeWriteIdx >= freezeLoopLen)
+                freezeWriteIdx %= freezeLoopLen;
             const int wIdx = (baseOff + freezeWriteIdx) % totalSize;
-            flL[wIdx] = fastTanh (Layer4Safety::sanitizeSample (flL[wIdx] * 0.9985f + inL));
-            flR[wIdx] = fastTanh (Layer4Safety::sanitizeSample (flR[wIdx] * 0.9985f + inR));
+            const bool slotUnread = (freezeWriteIdx >= postFreezeZeroCursor && freezeWriteIdx < postFreezeUnreadPrefix);
+            const float prevL = slotUnread ? 0.0f : flL[wIdx];
+            const float prevR = slotUnread ? 0.0f : flR[wIdx];
+            flL[wIdx] = fastTanh (Layer4Safety::sanitizeSample (prevL * 0.9985f + inL));
+            flR[wIdx] = fastTanh (Layer4Safety::sanitizeSample (prevR * 0.9985f + inR));
         }
         else if (freezeMode == 2) // Replace
         {
+            if (freezeWriteIdx >= freezeLoopLen)
+                freezeWriteIdx %= freezeLoopLen;
             const int wIdx = (baseOff + freezeWriteIdx) % totalSize;
             flL[wIdx] = inL;
             flR[wIdx] = inR;
@@ -1654,7 +1750,13 @@ void Layer1Clock::processPostFxLooper (juce::AudioBuffer<float>& wetBuffer,
                 if (p0 >= totalSize) p0 -= totalSize;
                 int p1 = baseOff + idx1;
                 if (p1 >= totalSize) p1 -= totalSize;
-                return { flL[p0] * (1.0f - frac) + flL[p1] * frac, flR[p0] * (1.0f - frac) + flR[p1] * frac };
+                const bool u0 = (idx0 >= postFreezeZeroCursor && idx0 < postFreezeUnreadPrefix);
+                const bool u1 = (idx1 >= postFreezeZeroCursor && idx1 < postFreezeUnreadPrefix);
+                const float s0L = u0 ? 0.0f : flL[p0];
+                const float s0R = u0 ? 0.0f : flR[p0];
+                const float s1L = u1 ? 0.0f : flL[p1];
+                const float s1R = u1 ? 0.0f : flR[p1];
+                return { s0L * (1.0f - frac) + s1L * frac, s0R * (1.0f - frac) + s1R * frac };
             };
             auto cur = readRaw (static_cast<double> (effLoopStart) + p);
             if (trimSeam > 1)
@@ -1804,7 +1906,7 @@ void Layer1Clock::readTapSampleStereo (int sampleIdxInBlock,
                               ? modLagPerSampleR[static_cast<size_t> (sampleIdxInBlock)]
                               : modLagL;
     const float maxDelaySamp = maxDelaySamples.load (std::memory_order_relaxed);
-    const float minFbDelay = static_cast<float> (blockSamples + 1);
+    const float minFbDelay = static_cast<float> (juce::jmax (kMaxInternalChunk, blockSamples) + 1);
 
     const float rawL = std::isfinite (delaySamplesL) ? (delaySamplesL + modLagL) : 0.0f;
     const float rawR = std::isfinite (delaySamplesR) ? (delaySamplesR + modLagR) : 0.0f;
@@ -1880,7 +1982,7 @@ void Layer1Clock::readTapBlockStereo (int numSamples,
 
     const int sz = totalSize;
     const float maxDelaySamp = maxDelaySamples.load (std::memory_order_relaxed);
-    const float minFbDelay = static_cast<float> (numSamples + 1);
+    const float minFbDelay = static_cast<float> (juce::jmax (kMaxInternalChunk, numSamples) + 1);
     const float* dL = dryBuffer.getReadPointer (0);
     const float* dR = dryBuffer.getReadPointer (1);
     const float* fL = fbBuffer.getReadPointer (0);

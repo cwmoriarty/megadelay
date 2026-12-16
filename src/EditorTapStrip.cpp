@@ -154,7 +154,7 @@ MegaDelayEditor::ZoneBDrawer::ZoneBDrawer (MegaDelayEditor& ownerEditor, MegaDel
     vstMacroSlider.updateText();
     vstMacroSlider.onValueChange = [this]
     {
-        proc.applyVstMacroEscalation (static_cast<float> (vstMacroSlider.getValue()));
+        proc.pollVstMacroAutomation();
     };
 
     configureActionButton (macroMapBtn);
@@ -254,8 +254,7 @@ MegaDelayEditor::ZoneBDrawer::ZoneBDrawer (MegaDelayEditor& ownerEditor, MegaDel
     abMorphSlider.updateText();
     abMorphSlider.onValueChange = [this]
     {
-        if (proc.hasMorphSnapshot (0) && proc.hasMorphSnapshot (1))
-            proc.applyMorphPosition (static_cast<float> (abMorphSlider.getValue()));
+        proc.pollMorphAutomation();
     };
 
     configureActionButton (snapBBtn);
@@ -770,10 +769,26 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
     subdivBox.setColour (juce::ComboBox::outlineColourId, juce::Colour (kVfdBezel));
     subdivBox.setTooltip ("Tap delay subdivision");
     addAndMakeVisible (subdivBox);
-    subdivAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, paramId ("subdiv"), subdivBox);
+    if (auto* subdivParam = apvts.getParameter (paramId ("subdiv")))
+    {
+        subdivAtt = std::make_unique<juce::ParameterAttachment> (
+            *subdivParam,
+            [this] (float plainVal)
+            {
+                const juce::ScopedValueSetter<bool> guard (ignoreSubdivChange, true);
+                const int idx = juce::jlimit (0, kNumSubdivs - 1, juce::roundToInt (plainVal));
+                subdivBox.setSelectedItemIndex (idx, juce::dontSendNotification);
+            });
+        subdivAtt->sendInitialUpdate();
+    }
     subdivBox.onChange = [this]
     {
-        if (! constructing && proc.isTapUsingFreeTime (index))
+        if (constructing || ignoreSubdivChange)
+            return;
+        const int selIdx = subdivBox.getSelectedItemIndex();
+        if (selIdx >= 0 && selIdx < kNumSubdivs && subdivAtt != nullptr)
+            subdivAtt->setValueAsCompleteGesture (static_cast<float> (selIdx));
+        if (proc.isTapUsingFreeTime (index))
             proc.clearTapFreeTime (index);
     };
 
@@ -1314,7 +1329,7 @@ void MegaDelayEditor::TapStrip::mouseDown (const juce::MouseEvent& e)
     if (delayEditor != nullptr && ! delayEditor->getBounds().toFloat().contains (e.position))
         commitDelayEdit();
 
-    if (e.mods.isPopupMenu())
+    if (e.mods.isPopupMenu() || e.mods.isRightButtonDown())
     {
         juce::PopupMenu menu;
         menu.setLookAndFeel (&editor.lookAndFeel);
@@ -1375,6 +1390,18 @@ void MegaDelayEditor::TapStrip::mouseDrag (const juce::MouseEvent& e)
 
 void MegaDelayEditor::TapStrip::mouseUp (const juce::MouseEvent& e)
 {
+    if (e.mods.isPopupMenu() || e.mods.isRightButtonDown())
+    {
+        if (reorderDragging)
+        {
+            reorderDragging = false;
+            setMouseCursor (juce::MouseCursor::NormalCursor);
+            editor.cancelTapStripDragReorder();
+        }
+        reorderDragCandidate = false;
+        return;
+    }
+
     if (reorderDragging)
     {
         reorderDragging = false;
@@ -1414,6 +1441,9 @@ void MegaDelayEditor::TapStrip::mouseUp (const juce::MouseEvent& e)
 
 void MegaDelayEditor::TapStrip::mouseDoubleClick (const juce::MouseEvent& e)
 {
+    if (e.mods.isPopupMenu() || e.mods.isRightButtonDown())
+        return;
+
     ++badgeClickToken; // cancels a pending badge clear
     cancelNameEdit();
     if (! fxBayActive && delayReadoutLabel.isVisible() && delayReadoutLabel.getBounds().expanded (2).toFloat().contains (e.position))

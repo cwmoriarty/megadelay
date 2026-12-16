@@ -2,7 +2,17 @@
 #include "MultitapTimeline.h"
 #include "RoutingDiagram.h"
 #include "PluginEditor.h"
+#include "PedalRigs.h"
+#include "ClapHostFormat.h"
+#include "ClapPresetDiscovery.h"
 #include <juce_graphics/juce_graphics.h>
+#if HAS_CLAP_JUCE_EXTENSIONS
+ #ifdef None
+  #undef None
+ #endif
+ #include <clap/clap.h>
+ #include <clap/factory/preset-discovery.h>
+#endif
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -1796,7 +1806,7 @@ public:
 
 void testMacroParameterPickerAndUserPresets()
 {
-    EXPECT_TRUE (juce::String (JucePlugin_VersionString) == "1.10.0");
+    EXPECT_TRUE (juce::String (JucePlugin_VersionString) == "1.11.0");
 
     MegaDelayProcessor proc;
     proc.prepareToPlay (48000.0, 128);
@@ -6814,7 +6824,6 @@ void testV110AuditFixesAndDSeed()
             ed.resized();
 
             // Open TapStrip 0 delay editor via double-click on its VFD delay readout label and commit unchanged
-            if (auto* vp = dynamic_cast<juce::Viewport*> (ed.findChildWithID (""))) {} // dummy no-op
             for (int i = 0; i < ed.getNumChildComponents(); ++i)
             {
                 if (auto* vp = dynamic_cast<juce::Viewport*> (ed.getChildComponent (i)))
@@ -6885,6 +6894,1106 @@ void testV110AuditFixesAndDSeed()
             }
         }
     }
+}
+
+class DummyMultiBusInfTailPlugin : public juce::AudioPluginInstance
+{
+public:
+    DummyMultiBusInfTailPlugin()
+        : AudioPluginInstance (BusesProperties()
+                                   .withInput  ("Input",     juce::AudioChannelSet::stereo(), true)
+                                   .withInput  ("Sidechain", juce::AudioChannelSet::stereo(), false)
+                                   .withOutput ("Output",    juce::AudioChannelSet::stereo(), true)
+                                   .withOutput ("AuxOut",    juce::AudioChannelSet::stereo(), false))
+    {}
+
+    const juce::String getName() const override { return "DummyMultiBusInfTailPlugin"; }
+    bool isBusesLayoutSupported (const BusesLayout& layouts) const override
+    {
+        if (layouts.getMainInputChannelSet() != juce::AudioChannelSet::stereo()
+            || layouts.getMainOutputChannelSet() != juce::AudioChannelSet::stereo())
+            return false;
+        if (layouts.inputBuses.size() > 1 && ! layouts.getChannelSet (true, 1).isDisabled())
+            return false;
+        if (layouts.outputBuses.size() > 1 && ! layouts.getChannelSet (false, 1).isDisabled())
+            return false;
+        return true;
+    }
+    void fillInPluginDescription (juce::PluginDescription& d) const override
+    {
+        d.name = "DummyMultiBusInfTailPlugin";
+        d.pluginFormatName = "Internal";
+        d.manufacturerName = "CWMFX";
+        d.numInputChannels = 2;
+        d.numOutputChannels = 2;
+    }
+    void prepareToPlay (double, int) override {}
+    void releaseResources() override {}
+    void processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer&) override
+    {
+        EXPECT_TRUE (buf.getNumChannels() == 2);
+        buf.applyGain (0.5f);
+    }
+    double getTailLengthSeconds() const override { return std::numeric_limits<double>::infinity(); }
+    bool acceptsMidi() const override { return false; }
+    bool producesMidi() const override { return false; }
+    juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+    bool hasEditor() const override { return false; }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+    void getStateInformation (juce::MemoryBlock&) override {}
+    void setStateInformation (const void*, int) override {}
+};
+
+void testPostV110DeepAuditFixes()
+{
+    constexpr double kSr = 48000.0;
+    juce::MidiBuffer emptyMidi;
+    auto bufAllFinite = [] (const juce::AudioBuffer<float>& b) -> bool
+    {
+        for (int ch = 0; ch < b.getNumChannels(); ++ch)
+            for (int s = 0; s < b.getNumSamples(); ++s)
+                if (! std::isfinite (b.getSample (ch, s)))
+                    return false;
+        return true;
+    };
+
+    // 1. CRIT-1: Delay modulation lag is NOT clamped at +/-16 samples (OverMod 16x shifts > 1000 samples)
+    {
+        auto measureImpulsePeak = [&] (bool enableOverMod) -> int
+        {
+            MegaDelayProcessor p;
+            p.prepareToPlay (kSr, 128);
+            p.setActiveTapCount (1);
+            setFloatParam (p, "timeMs", 100.0f); // 4800 samples
+            setFloatParam (p, "feedback", 0.0f);
+            setFloatParam (p, "mix", 1.0f);
+            setBoolParam  (p, "killDry", true);
+            setChoiceParam (p, "tap0subdiv", 8); // 1/4 = 1.0x
+            setFloatParam (p, "tap0gain", 1.0f);
+            setFloatParam (p, "tap0pan", 0.0f);
+
+            if (enableOverMod)
+            {
+                setChoiceParam (p, "clockModWave", 1);  // Tri/Sq morph
+                setFloatParam  (p, "clockModShape", 1.0f); // Square (+1.0 during phase [0.25, 0.75))
+                setFloatParam  (p, "clockModRate", 0.5f);  // 2.0 s period -> +1.0 plateau from 0.50 s to 1.50 s
+                setFloatParam  (p, "clockModDepth", 1.0f);
+                setFloatParam  (p, "clockModGlide", 1.0f);
+                setChoiceParam (p, "overModScale", 3);     // 16x -> ~3456 samples lag
+            }
+
+            // Advance 0.55 s so the 0.5 Hz square LFO sits solidly inside its +1.0 plateau
+            for (int b = 0; b < 206; ++b)
+            {
+                juce::AudioBuffer<float> z (2, 128);
+                z.clear();
+                p.processBlock (z, emptyMidi);
+            }
+
+            int bestIdx = -1;
+            float bestAbs = 0.0f;
+            for (int b = 0; b < 100; ++b)
+            {
+                juce::AudioBuffer<float> buf (2, 128);
+                buf.clear();
+                if (b == 0)
+                {
+                    buf.setSample (0, 0, 1.0f);
+                    buf.setSample (1, 0, 1.0f);
+                }
+                p.processBlock (buf, emptyMidi);
+                for (int s = 0; s < 128; ++s)
+                {
+                    const float a = std::abs (buf.getSample (0, s));
+                    if (a > bestAbs)
+                    {
+                        bestAbs = a;
+                        bestIdx = b * 128 + s;
+                    }
+                }
+            }
+            EXPECT_TRUE (bestAbs > 0.05f);
+            return bestIdx;
+        };
+
+        const int cleanPeak = measureImpulsePeak (false);
+        const int modPeak   = measureImpulsePeak (true);
+        EXPECT_TRUE (modPeak - cleanPeak > 1000);
+    }
+
+    // 2. CRIT-2 & UI #1 / #8: Multi-instance shared theme, non-clobbering onPluginReplaced, off-thread destruction
+    {
+        MegaDelayProcessor p1;
+        MegaDelayProcessor p2;
+        p1.prepareToPlay (kSr, 128);
+        p2.prepareToPlay (kSr, 128);
+        auto ed1 = std::make_unique<MegaDelayEditor> (p1);
+        auto ed2 = std::make_unique<MegaDelayEditor> (p2);
+
+        ed1->applyUiTheme (true, false);
+        EXPECT_TRUE (p1.isLightThemeEnabled());
+        EXPECT_TRUE (p2.isLightThemeEnabled());
+        ed1->applyUiTheme (false, false);
+        EXPECT_TRUE (! p1.isLightThemeEnabled());
+        EXPECT_TRUE (! p2.isLightThemeEnabled());
+
+        ed2.reset();
+        EXPECT_TRUE (p1.getSlot (0).onPluginReplaced != nullptr);
+        EXPECT_TRUE (p2.getSlot (0).onPluginReplaced != nullptr);
+        ed1.reset();
+
+        std::thread offThread ([]
+        {
+            MegaDelayProcessor pBg;
+            pBg.prepareToPlay (48000.0, 128);
+            pBg.startDefaultPluginScanIfEmpty();
+            juce::AudioBuffer<float> buf (2, 128);
+            buf.clear();
+            juce::MidiBuffer midi;
+            pBg.processBlock (buf, midi);
+        });
+        offThread.join();
+    }
+
+    // 3. CRIT-3 & HIGH-7: Multi-bus hosted plugin with +Infinity tail loads cleanly & clamps tail to 60s
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (kSr, 128);
+        auto plug = std::make_unique<DummyMultiBusInfTailPlugin>();
+        juce::PluginDescription desc;
+        plug->fillInPluginDescription (desc);
+        p.getSlot (0).loadPluginInstance (std::move (plug), desc, kSr, 128, &p.getDeletionPool());
+        EXPECT_TRUE (p.getSlot (0).hasInstance());
+        const double slotTail = p.getSlot (0).getTailLengthSeconds();
+        const double procTail = p.getTailLengthSeconds();
+        EXPECT_TRUE (std::isfinite (slotTail) && slotTail <= 60.0);
+        EXPECT_TRUE (std::isfinite (procTail) && procTail <= 60.0);
+
+        juce::AudioBuffer<float> buf (2, 128);
+        buf.clear();
+        buf.setSample (0, 0, 0.5f);
+        buf.setSample (1, 0, 0.5f);
+        p.processBlock (buf, emptyMidi);
+        EXPECT_TRUE (bufAllFinite (buf));
+    }
+
+    // 4. CRIT-4: Malicious Base64 length prefixes & base64:* param attrs do not OOM or crash
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (kSr, 128);
+        const juce::String evilXmlStr =
+            "<MegaDelayState version=\"2\">"
+            "  <Params>"
+            "    <PARAM id=\"timeMs\" value=\"base64:2147483647.AAAA\"/>"
+            "    <PARAM id=\"feedback\" value=\"0.35\"/>"
+            "  </Params>"
+            "  <HostedPlugins>"
+            "    <Tap index=\"0\">"
+            "      <PLUGIN name=\"Fake\" format=\"VST3\" category=\"Effect\" manufacturer=\"Test\" version=\"1.0\""
+            "              file=\"/nonexistent/fake.vst3\" uid=\"1\" isInstrument=\"0\" fileTime=\"0\""
+            "              infoUpdateTime=\"0\" numInputs=\"2\" numOutputs=\"2\" isShell=\"0\"/>"
+            "      <PluginState>-1.AAAA</PluginState>"
+            "    </Tap>"
+            "    <Tap index=\"1\">"
+            "      <PLUGIN name=\"Fake2\" format=\"VST3\" category=\"Effect\" manufacturer=\"Test\" version=\"1.0\""
+            "              file=\"/nonexistent/fake2.vst3\" uid=\"2\" isInstrument=\"0\" fileTime=\"0\""
+            "              infoUpdateTime=\"0\" numInputs=\"2\" numOutputs=\"2\" isShell=\"0\"/>"
+            "      <PluginState>2147483647.AAAA</PluginState>"
+            "    </Tap>"
+            "  </HostedPlugins>"
+            "</MegaDelayState>";
+        auto xml = juce::parseXML (evilXmlStr);
+        EXPECT_TRUE (xml != nullptr);
+        juce::MemoryBlock bin;
+        juce::AudioProcessor::copyXmlToBinary (*xml, bin);
+        p.setStateInformation (bin.getData(), static_cast<int> (bin.getSize()));
+
+        const float tm = p.getAPVTS().getRawParameterValue ("timeMs")->load();
+        const float fb = p.getAPVTS().getRawParameterValue ("feedback")->load();
+        EXPECT_TRUE (std::isfinite (tm) && std::abs (tm - 500.0f) < 1.0f);
+        EXPECT_TRUE (std::isfinite (fb) && std::abs (fb - 0.35f) < 0.01f);
+    }
+
+    // 5. CRIT-5: NaN / Inf / extreme floats in XML Params, RigProfile, and MorphSnapshots are sanitized
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (kSr, 128);
+        const juce::String nanXmlStr =
+            "<MegaDelayState version=\"2\">"
+            "  <Params>"
+            "    <PARAM id=\"timeMs\" value=\"NaN\"/>"
+            "    <PARAM id=\"feedback\" value=\"inf\"/>"
+            "    <PARAM id=\"mix\" value=\"-inf\"/>"
+            "    <PARAM id=\"tap0hiCut\" value=\"1e38\"/>"
+            "  </Params>"
+            "  <RigProfile isCustom=\"1\" name=\"PoisonRig\" subtitle=\"Test\" category=\"Custom\""
+            "              defaultRouteMode=\"0\" numTaps=\"4\" defaultTimeMs=\"380\" defaultFeedback=\"0.4\" defaultMix=\"0.5\">"
+            "    <Macro index=\"0\" name=\"Boom\" unit=\"%\" default=\"0.5\">"
+            "      <Target param=\"feedback\" min=\"-3e38\" max=\"3e38\" curve=\"1.0\"/>"
+            "    </Macro>"
+            "  </RigProfile>"
+            "  <MorphSnapshots>"
+            "    <SnapA><P id=\"timeMs\" val=\"nan\"/><P id=\"feedback\" val=\"1e38\"/></SnapA>"
+            "    <SnapB><P id=\"timeMs\" val=\"inf\"/><P id=\"feedback\" val=\"-1e38\"/></SnapB>"
+            "  </MorphSnapshots>"
+            "</MegaDelayState>";
+        auto xml = juce::parseXML (nanXmlStr);
+        EXPECT_TRUE (xml != nullptr);
+        juce::MemoryBlock bin;
+        juce::AudioProcessor::copyXmlToBinary (*xml, bin);
+        p.setStateInformation (bin.getData(), static_cast<int> (bin.getSize()));
+        p.applyRigMacros();
+        p.applyMorphPosition (0.5f);
+
+        for (auto* param : p.getParameters())
+        {
+            if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (param))
+            {
+                const float norm = ranged->getValue();
+                const float plain = ranged->convertFrom0to1 (norm);
+                EXPECT_TRUE (std::isfinite (norm) && norm >= 0.0f && norm <= 1.0f);
+                EXPECT_TRUE (std::isfinite (plain));
+            }
+        }
+        juce::AudioBuffer<float> buf (2, 128);
+        buf.clear();
+        buf.setSample (0, 0, 0.5f);
+        buf.setSample (1, 0, 0.5f);
+        p.processBlock (buf, emptyMidi);
+        EXPECT_TRUE (bufAllFinite (buf));
+    }
+
+    // 6. HIGH-1: Short-delay high-feedback audio is invariant across host block sizes 64 vs 1024
+    {
+        auto renderForBlockSize = [&] (int hostBlock) -> std::vector<float>
+        {
+            MegaDelayProcessor p;
+            p.prepareToPlay (kSr, hostBlock);
+            p.setActiveTapCount (1);
+            setFloatParam (p, "timeMs", 2.0f); // 96 samples < kMaxInternalChunk (128)
+            setFloatParam (p, "feedback", 0.92f);
+            setFloatParam (p, "mix", 1.0f);
+            setBoolParam  (p, "killDry", true);
+            setBoolParam  (p, "fbAllTaps", true);
+            setChoiceParam (p, "tap0subdiv", 8);
+            setFloatParam (p, "tap0gain", 1.0f);
+            setFloatParam (p, "tap0pan", 0.0f);
+
+            std::vector<float> out (2048, 0.0f);
+            for (int pos = 0; pos < 2048; pos += hostBlock)
+            {
+                const int n = juce::jmin (hostBlock, 2048 - pos);
+                juce::AudioBuffer<float> buf (2, n);
+                buf.clear();
+                if (pos == 0)
+                {
+                    buf.setSample (0, 0, 0.5f);
+                    buf.setSample (1, 0, 0.5f);
+                }
+                p.processBlock (buf, emptyMidi);
+                for (int s = 0; s < n; ++s)
+                    out[static_cast<size_t> (pos + s)] = buf.getSample (0, s);
+            }
+            return out;
+        };
+
+        const auto out64   = renderForBlockSize (64);
+        const auto out1024 = renderForBlockSize (1024);
+        float maxDiff = 0.0f;
+        float energy = 0.0f;
+        for (size_t i = 0; i < out64.size(); ++i)
+        {
+            maxDiff = juce::jmax (maxDiff, std::abs (out64[i] - out1024[i]));
+            energy += out64[i] * out64[i];
+        }
+        EXPECT_TRUE (energy > 1.0e-3f);
+        EXPECT_TRUE (maxDiff < 1.0e-5f);
+    }
+
+    // 7. HIGH-5: Hard-bypass preserves exact reported latency including ADT lookahead (no double-delay or drop to 0)
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (kSr, 128);
+        setBoolParam  (p, "adtEnable", true);
+        setBoolParam  (p, "trails", false);
+        setFloatParam (p, "mix", 0.0f);
+        p.syncReportedLatencyOnMessageThread();
+        const int expectedLa = p.getLatencySamples();
+        EXPECT_TRUE (expectedLa == 1200);
+
+        auto measurePeak = [&] (bool bypassed) -> int
+        {
+            // Flush with silence first
+            for (int b = 0; b < 24; ++b)
+            {
+                juce::AudioBuffer<float> z (2, 128);
+                z.clear();
+                if (bypassed) p.processBlockBypassed (z, emptyMidi);
+                else          p.processBlock (z, emptyMidi);
+            }
+            int bestIdx = -1;
+            float bestVal = 0.0f;
+            for (int b = 0; b < 24; ++b)
+            {
+                juce::AudioBuffer<float> buf (2, 128);
+                buf.clear();
+                if (b == 0)
+                {
+                    buf.setSample (0, 0, 0.8f);
+                    buf.setSample (1, 0, 0.8f);
+                }
+                if (bypassed) p.processBlockBypassed (buf, emptyMidi);
+                else          p.processBlock (buf, emptyMidi);
+                for (int s = 0; s < 128; ++s)
+                {
+                    const float v = std::abs (buf.getSample (0, s));
+                    if (v > bestVal)
+                    {
+                        bestVal = v;
+                        bestIdx = b * 128 + s;
+                    }
+                }
+            }
+            EXPECT_TRUE (bestVal > 0.5f);
+            return bestIdx;
+        };
+
+        const int activePeak = measurePeak (false);
+        const int bypassPeak = measurePeak (true);
+        EXPECT_TRUE (std::abs (activePeak - expectedLa) <= 2);
+        EXPECT_TRUE (std::abs (bypassPeak - expectedLa) <= 2);
+    }
+
+    // 8. HIGH-6: Serial-chain PDC aligns Tap 0 wet output with Tap 1's 256-sample hosted plugin latency
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (kSr, 128);
+        p.setActiveTapCount (2);
+        setFloatParam (p, "timeMs", 50.0f); // 2400 samples @ 48 kHz
+        setFloatParam (p, "feedback", 0.0f);
+        setFloatParam (p, "mix", 1.0f);
+        setBoolParam  (p, "killDry", true);
+        setChoiceParam (p, "tap0subdiv", 8);
+        setChoiceParam (p, "tap1subdiv", 8);
+        setFloatParam (p, "tap1serial", 1.0f);
+        setFloatParam (p, "tap0gain", 1.0f);
+        setFloatParam (p, "tap1gain", 1.0f);
+        setFloatParam (p, "tap0pan",  0.0f); // Tap 0 -> equal L & R (feeds Tap 1 in series)
+        setFloatParam (p, "tap1pan",  1.0f); // Tap 1 -> R only, so L=Tap0 and (R-L)=Tap1
+
+        auto latPlug = std::make_unique<DummyLatencyTestPlugin> (256);
+        juce::PluginDescription desc;
+        latPlug->fillInPluginDescription (desc);
+        p.getSlot (1).loadPluginInstance (std::move (latPlug), desc, kSr, 128, &p.getDeletionPool());
+
+        // Warm up routing smoothers
+        for (int b = 0; b < 32; ++b)
+        {
+            juce::AudioBuffer<float> z (2, 128);
+            z.clear();
+            p.processBlock (z, emptyMidi);
+        }
+
+        int peak0 = -1, peak1 = -1;
+        float max0 = 0.0f, max1 = 0.0f;
+        for (int b = 0; b < 40; ++b)
+        {
+            juce::AudioBuffer<float> buf (2, 128);
+            buf.clear();
+            if (b == 0)
+            {
+                buf.setSample (0, 0, 0.22f);
+                buf.setSample (1, 0, 0.22f);
+            }
+            p.processBlock (buf, emptyMidi);
+            for (int s = 0; s < 128; ++s)
+            {
+                const float l = buf.getSample (0, s);
+                const float r = buf.getSample (1, s);
+                const float t0 = std::abs (l);
+                const float t1 = std::abs (r - l);
+                if (t0 > max0) { max0 = t0; peak0 = b * 128 + s; }
+                if (t1 > max1) { max1 = t1; peak1 = b * 128 + s; }
+            }
+        }
+        EXPECT_TRUE (max0 > 0.1f && max1 > 0.1f);
+        EXPECT_TRUE (std::abs (peak0 - peak1) <= 2);
+    }
+
+    // 9. HIGH-8: Soft-bypass (trails=true) decays ADT + masterFuzz out so dry signal passes cleanly
+    {
+        MegaDelayProcessor p;
+        MegaDelayProcessor pRef;
+        p.prepareToPlay (kSr, 128);
+        pRef.prepareToPlay (kSr, 128);
+
+        setBoolParam  (p, "trails", true);
+        setBoolParam  (p, "adtEnable", true);
+        setFloatParam (p, "masterFuzz", 1.0f);
+        setFloatParam (p, "mix", 0.5f);
+        setFloatParam (p, "feedback", 0.0f);
+        setFloatParam (p, "timeMs", 20.0f);
+        p.syncReportedLatencyOnMessageThread();
+
+        setBoolParam  (pRef, "trails", true);
+        setBoolParam  (pRef, "adtEnable", true);
+        setFloatParam (pRef, "masterFuzz", 0.0f);
+        setFloatParam (pRef, "mix", 0.0f);
+        setFloatParam (pRef, "feedback", 0.0f);
+        setFloatParam (pRef, "timeMs", 20.0f);
+        pRef.syncReportedLatencyOnMessageThread();
+
+        float activeDiff = 0.0f;
+        for (int b = 0; b < 24; ++b)
+        {
+            juce::AudioBuffer<float> buf (2, 128);
+            juce::AudioBuffer<float> bufRef (2, 128);
+            for (int s = 0; s < 128; ++s)
+            {
+                const int idx = b * 128 + s;
+                const float v = 0.15f * std::sin (0.08f * static_cast<float> (idx));
+                buf.setSample (0, s, v);    buf.setSample (1, s, v);
+                bufRef.setSample (0, s, v); bufRef.setSample (1, s, v);
+            }
+            p.processBlock (buf, emptyMidi);
+            pRef.processBlock (bufRef, emptyMidi);
+            if (b >= 14)
+                for (int s = 0; s < 128; ++s)
+                    activeDiff = juce::jmax (activeDiff, std::abs (buf.getSample (0, s) - bufRef.getSample (0, s)));
+        }
+        EXPECT_TRUE (activeDiff > 0.05f);
+
+        float maxTailErr = 0.0f;
+        for (int b = 0; b < 240; ++b)
+        {
+            juce::AudioBuffer<float> buf (2, 128);
+            juce::AudioBuffer<float> bufRef (2, 128);
+            for (int s = 0; s < 128; ++s)
+            {
+                const int idx = (24 + b) * 128 + s;
+                const float v = 0.15f * std::sin (0.08f * static_cast<float> (idx));
+                buf.setSample (0, s, v);    buf.setSample (1, s, v);
+                bufRef.setSample (0, s, v); bufRef.setSample (1, s, v);
+            }
+            p.processBlockBypassed (buf, emptyMidi);
+            pRef.processBlockBypassed (bufRef, emptyMidi);
+            if (b >= 220)
+                for (int s = 0; s < 128; ++s)
+                    maxTailErr = juce::jmax (maxTailErr, std::abs (buf.getSample (0, s) - bufRef.getSample (0, s)));
+        }
+        EXPECT_TRUE (maxTailErr < 1.0e-3f);
+    }
+
+    // 10. UI #2, #3, #4, #5, #6 & MED-14
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (kSr, 128);
+        p.setActiveTapCount (4);
+
+        // UI #2: programmatic subdiv change preserves freeTime when editor is open
+        p.setTapFreeDelayMs (0, 333.0f);
+        EXPECT_TRUE (p.isTapUsingFreeTime (0));
+        MegaDelayEditor ed (p);
+        ed.setSize (1120, 620);
+        ed.resized();
+        setChoiceParam (p, "tap0subdiv", 2);
+        EXPECT_TRUE (p.isTapUsingFreeTime (0));
+
+        // UI #3: RoutingDiagram circular mode at narrow bounds paints cleanly
+        {
+            MegaDelayProcessor p16;
+            p16.prepareToPlay (kSr, 128);
+            p16.setActiveTapCount (16);
+            RoutingDiagram rd (p16);
+            rd.setCircularMode (true);
+            for (auto sz : { juce::Point<int> (320, 220), juce::Point<int> (720, 254) })
+            {
+                rd.setSize (sz.x, sz.y);
+                rd.resized();
+                juce::Image img (juce::Image::ARGB, sz.x, sz.y, true);
+                juce::Graphics g (img);
+                rd.paintEntireComponent (g, false);
+            }
+        }
+
+        // UI #4: Shift-drag on MultitapTimeline emits exactly 1 balanced begin/end gesture on freeTime
+        {
+            struct GestureCounter : public juce::AudioProcessorParameter::Listener
+            {
+                int begins = 0, ends = 0;
+                void parameterValueChanged (int, float) override {}
+                void parameterGestureChanged (int, bool starting) override
+                {
+                    if (starting) ++begins; else ++ends;
+                }
+            } gc;
+
+            auto* ftParam = p.getAPVTS().getParameter ("tap0freeTime");
+            EXPECT_TRUE (ftParam != nullptr);
+            ftParam->addListener (&gc);
+
+            if (auto* tl = findTimelineChild (ed))
+            {
+                const auto handlePt = tl->getTapHandlePosition (0);
+                auto src = juce::Desktop::getInstance().getMainMouseSource();
+                const auto now = juce::Time::getCurrentTime();
+                const auto shiftLeft = juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::shiftModifier;
+                juce::MouseEvent md (src, handlePt, shiftLeft, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, tl, tl, now, handlePt, now, 1, false);
+                juce::MouseEvent mg (src, handlePt.translated (24.0f, 0.0f), shiftLeft, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, tl, tl, now, handlePt, now, 1, false);
+                juce::MouseEvent mu (src, handlePt.translated (24.0f, 0.0f), juce::ModifierKeys::shiftModifier, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, tl, tl, now, handlePt, now, 1, false);
+                tl->mouseDown (md);
+                tl->mouseDrag (mg);
+                tl->mouseDrag (mg);
+                tl->mouseUp (mu);
+            }
+            ftParam->removeListener (&gc);
+            EXPECT_TRUE (gc.begins == 1 && gc.ends == 1);
+        }
+
+        // UI #5: Right-clicking MIDI-learnable button ("A") and slider ("timeMs") does not toggle/mutate
+        {
+            std::function<juce::TextButton* (juce::Component&, const juce::String&)> findBtn =
+                [&] (juce::Component& root, const juce::String& txt) -> juce::TextButton*
+                {
+                    for (int i = 0; i < root.getNumChildComponents(); ++i)
+                    {
+                        auto* ch = root.getChildComponent (i);
+                        if (auto* b = dynamic_cast<juce::TextButton*> (ch))
+                            if (b->getButtonText() == txt)
+                                return b;
+                        if (auto* nested = findBtn (*ch, txt))
+                            return nested;
+                    }
+                    return nullptr;
+                };
+
+            auto src = juce::Desktop::getInstance().getMainMouseSource();
+            const auto now = juce::Time::getCurrentTime();
+            if (auto* abBtn = findBtn (ed, "A"))
+            {
+                const auto pt = abBtn->getLocalBounds().getCentre().toFloat();
+                juce::MouseEvent rd (src, pt, juce::ModifierKeys::rightButtonModifier, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, abBtn, abBtn, now, pt, now, 1, false);
+                static_cast<juce::Component*> (abBtn)->mouseDown (rd);
+                static_cast<juce::Component*> (abBtn)->mouseUp (rd);
+                EXPECT_TRUE (p.getActiveCompareSlot() == 0);
+            }
+            else
+            {
+                EXPECT_TRUE (false);
+            }
+            juce::PopupMenu::dismissAllActiveMenus();
+        }
+
+        // UI #6: PresetBrowserCallout fits within Rig mode editor bounds
+        {
+            ed.setRigViewVisible (true);
+            ed.setSize (760, 360);
+            ed.resized();
+            ed.showPresetBrowserCallout();
+            bool foundCallout = false;
+            for (int i = 0; i < ed.getNumChildComponents(); ++i)
+            {
+                if (auto* cb = dynamic_cast<juce::CallOutBox*> (ed.getChildComponent (i)))
+                {
+                    foundCallout = true;
+                    EXPECT_TRUE (cb->getWidth() <= ed.getWidth());
+                    EXPECT_TRUE (cb->getHeight() <= ed.getHeight());
+                    cb->dismiss();
+                }
+            }
+            EXPECT_TRUE (foundCallout);
+        }
+
+        // MED-14: tap*panAlt at 0.0f centers all taps cleanly to 0.0f (no +/-0.18f floor)
+        {
+            RigDefinition r = p.getPedalRigDefinition (0);
+            r.macros[0].targets = { { "tap*panAlt", 0.0f, 1.0f, 1.0f, false } };
+            p.setCustomRigProfile (r);
+            p.applySingleRigMacro (0, 0.0f);
+            for (int t = 0; t < p.getActiveTapCount(); ++t)
+            {
+                const float pan = p.getAPVTS().getRawParameterValue ("tap" + juce::String (t) + "pan")->load();
+                EXPECT_TRUE (std::abs (pan) < 1.0e-4f);
+            }
+        }
+    }
+}
+
+void testV111ClapHostingDiscoveryAndRigs()
+{
+    // 1. 121 built-in Pedal Rigs (71 existing + 50 new v1.11.0 pedals)
+    {
+        MegaDelayProcessor p;
+        EXPECT_TRUE (PedalRigs::getBuiltInRigCount() == 121);
+        EXPECT_TRUE (p.getNumPedalRigs() == 121);
+        EXPECT_TRUE (p.getPedalRigDefinition (71).name == "Waza 300ms Analog");
+        EXPECT_TRUE (p.getPedalRigDefinition (83).name == "Space Echo 201 Spring");
+        EXPECT_TRUE (p.getPedalRigDefinition (115).name == "3-Voice Key Harmony");
+        EXPECT_TRUE (p.getPedalRigDefinition (120).name == "Cirrus S&H Ambient");
+    }
+
+#if HAS_CLAP_JUCE_EXTENSIONS
+    // 2. CLAP Preset Discovery Factory + Crawl + presetLoadFromLocation
+    {
+        EXPECT_TRUE (clapJuceExtensionCustomFactory ("unknown.factory.id") == nullptr);
+        const auto* factory = static_cast<const clap_preset_discovery_factory_t*> (
+            clapJuceExtensionCustomFactory (CLAP_PRESET_DISCOVERY_FACTORY_ID));
+        EXPECT_TRUE (factory != nullptr);
+        EXPECT_TRUE (clapJuceExtensionCustomFactory (CLAP_PRESET_DISCOVERY_FACTORY_ID_COMPAT) == factory);
+        EXPECT_TRUE (factory->count (factory) == 1u);
+
+        const auto* provDesc = factory->get_descriptor (factory, 0u);
+        EXPECT_TRUE (provDesc != nullptr);
+        EXPECT_TRUE (provDesc->id != nullptr && provDesc->id[0] != '\0');
+        EXPECT_TRUE (provDesc->name != nullptr && provDesc->name[0] != '\0');
+
+        struct MockIndexerCtx
+        {
+            bool sawMdPresetFiletype = false;
+            bool sawPluginLocation = false;
+            int declaredLocations = 0;
+        } idxCtx;
+
+        clap_preset_discovery_indexer_t indexer {};
+        indexer.clap_version = CLAP_VERSION;
+        indexer.name = "TestIndexer";
+        indexer.vendor = "CWMFX";
+        indexer.url = "https://megadelay.com";
+        indexer.version = "1.0.0";
+        indexer.indexer_data = &idxCtx;
+        indexer.declare_filetype = [] (const clap_preset_discovery_indexer_t* idx,
+                                       const clap_preset_discovery_filetype_t* ft) -> bool
+        {
+            auto* c = static_cast<MockIndexerCtx*> (idx->indexer_data);
+            if (ft != nullptr && ft->file_extension != nullptr && std::strcmp (ft->file_extension, "mdpreset") == 0)
+                c->sawMdPresetFiletype = true;
+            return true;
+        };
+        indexer.declare_location = [] (const clap_preset_discovery_indexer_t* idx,
+                                       const clap_preset_discovery_location_t* loc) -> bool
+        {
+            auto* c = static_cast<MockIndexerCtx*> (idx->indexer_data);
+            ++c->declaredLocations;
+            if (loc != nullptr && loc->kind == CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN && loc->location == nullptr)
+                c->sawPluginLocation = true;
+            return true;
+        };
+        indexer.declare_soundpack = [] (const clap_preset_discovery_indexer_t*,
+                                        const clap_preset_discovery_soundpack_t*) -> bool { return true; };
+        indexer.get_extension = [] (const clap_preset_discovery_indexer_t*, const char*) -> const void* { return nullptr; };
+
+        const auto* provider = factory->create (factory, &indexer, provDesc->id);
+        EXPECT_TRUE (provider != nullptr);
+        EXPECT_TRUE (provider->init (provider));
+        EXPECT_TRUE (idxCtx.sawMdPresetFiletype);
+        EXPECT_TRUE (idxCtx.sawPluginLocation);
+        EXPECT_TRUE (idxCtx.declaredLocations >= 1);
+
+        struct MockReceiverCtx
+        {
+            int count = 0;
+            bool allNamesValid = true;
+            bool allKeysNonNull = true;
+            bool sawNullKey = false;
+            int matchingPluginIds = 0;
+            juce::String lastName;
+        } rxCtx;
+
+        clap_preset_discovery_metadata_receiver_t rx {};
+        rx.receiver_data = &rxCtx;
+        rx.on_error = [] (const clap_preset_discovery_metadata_receiver_t*, int32_t, const char*) {};
+        rx.begin_preset = [] (const clap_preset_discovery_metadata_receiver_t* r,
+                              const char* name,
+                              const char* loadKey) -> bool
+        {
+            auto* c = static_cast<MockReceiverCtx*> (r->receiver_data);
+            ++c->count;
+            if (name == nullptr || name[0] == '\0')
+                c->allNamesValid = false;
+            else
+                c->lastName = juce::String::fromUTF8 (name);
+            if (loadKey == nullptr)
+            {
+                c->allKeysNonNull = false;
+                c->sawNullKey = true;
+            }
+            return true;
+        };
+        rx.add_plugin_id = [] (const clap_preset_discovery_metadata_receiver_t* r,
+                               const clap_universal_plugin_id_t* pid)
+        {
+            auto* c = static_cast<MockReceiverCtx*> (r->receiver_data);
+            if (pid != nullptr && pid->abi != nullptr && pid->id != nullptr
+                && std::strcmp (pid->abi, "clap") == 0
+                && std::strcmp (pid->id, "com.cwmoriarty.MegaDelay") == 0)
+                ++c->matchingPluginIds;
+        };
+        rx.set_soundpack_id = [] (const clap_preset_discovery_metadata_receiver_t*, const char*) {};
+        rx.set_flags = [] (const clap_preset_discovery_metadata_receiver_t*, uint32_t) {};
+        rx.add_creator = [] (const clap_preset_discovery_metadata_receiver_t*, const char*) {};
+        rx.set_description = [] (const clap_preset_discovery_metadata_receiver_t*, const char*) {};
+        rx.set_timestamps = [] (const clap_preset_discovery_metadata_receiver_t*, clap_timestamp, clap_timestamp) {};
+        rx.add_feature = [] (const clap_preset_discovery_metadata_receiver_t*, const char*) {};
+        rx.add_extra_info = [] (const clap_preset_discovery_metadata_receiver_t*, const char*, const char*) {};
+
+        EXPECT_TRUE (provider->get_metadata (provider, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, &rx));
+        EXPECT_TRUE (rxCtx.count == MegaDelayProcessor::getFactoryPresetCount() + PedalRigs::getBuiltInRigCount());
+        EXPECT_TRUE (rxCtx.count == 131);
+        EXPECT_TRUE (rxCtx.allNamesValid);
+        EXPECT_TRUE (rxCtx.allKeysNonNull);
+        EXPECT_TRUE (rxCtx.matchingPluginIds == 131);
+
+        // Crawl a temporary .mdpreset file and verify load_key == nullptr
+        MegaDelayProcessor p;
+        const auto tmpPreset = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                   .getChildFile ("megadelay_v111_clap_test.mdpreset");
+        tmpPreset.deleteFile();
+        setFloatParam (p, "timeMs", 512.0f);
+        EXPECT_TRUE (p.saveUserPresetToFile (tmpPreset));
+
+        rxCtx = MockReceiverCtx {};
+        const auto tmpPathUtf8 = tmpPreset.getFullPathName().toStdString();
+        EXPECT_TRUE (provider->get_metadata (provider, CLAP_PRESET_DISCOVERY_LOCATION_FILE, tmpPathUtf8.c_str(), &rx));
+        EXPECT_TRUE (rxCtx.count == 1);
+        EXPECT_TRUE (rxCtx.sawNullKey);
+        EXPECT_TRUE (rxCtx.matchingPluginIds == 1);
+
+        provider->destroy (provider);
+
+        // Verify presetLoadFromLocation for factory, rig, file, and invalid inputs
+        EXPECT_TRUE (p.supportsPresetLoad());
+        EXPECT_TRUE (p.presetLoadFromLocation (CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, "factory:2"));
+        EXPECT_TRUE (p.getCurrentProgram() == 2);
+
+        EXPECT_TRUE (p.presetLoadFromLocation (CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, "rig:71"));
+        EXPECT_TRUE (p.getActiveRigIndex() == 71);
+
+        EXPECT_TRUE (p.presetLoadFromLocation (CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, "rig:120"));
+        EXPECT_TRUE (p.getActiveRigIndex() == 120);
+
+        EXPECT_TRUE (p.presetLoadFromLocation (CLAP_PRESET_DISCOVERY_LOCATION_FILE, tmpPathUtf8.c_str(), nullptr));
+        EXPECT_NEAR (p.getAPVTS().getRawParameterValue ("timeMs")->load(), 512.0f, 1.0f);
+
+        EXPECT_TRUE (! p.presetLoadFromLocation (CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, "factory:999"));
+        EXPECT_TRUE (! p.presetLoadFromLocation (CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, "rig:999"));
+        EXPECT_TRUE (! p.presetLoadFromLocation (CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, "bogus:0"));
+        EXPECT_TRUE (! p.presetLoadFromLocation (CLAP_PRESET_DISCOVERY_LOCATION_FILE, "/nonexistent/megadelay_missing.mdpreset", nullptr));
+
+        tmpPreset.deleteFile();
+    }
+
+    // 3. Per-Tap CLAP Plugin Hosting Format + Synthetic 128-Sample-Latency CLAP Plugin
+    {
+        MegaDelayProcessor p;
+        bool hasClapFormat = false;
+        megadelay::ClapHostPluginFormat* clapFmt = nullptr;
+        for (int i = 0; i < p.getFormatManager().getNumFormats(); ++i)
+        {
+            if (auto* f = p.getFormatManager().getFormat (i))
+            {
+                if (f->getName() == "CLAP")
+                {
+                    hasClapFormat = true;
+                    clapFmt = dynamic_cast<megadelay::ClapHostPluginFormat*> (f);
+                }
+            }
+        }
+        EXPECT_TRUE (hasClapFormat && clapFmt != nullptr);
+        EXPECT_TRUE (! clapFmt->fileMightContainThisPluginType ("/tmp/MegaDelay MD-1.clap"));
+
+        // Minimal in-process CLAP effect: stereo in/out, 1 Gain param [0..2] default 0.5, 128-sample latency, state save/load
+        static constexpr int kSynthLat = 128;
+        struct SynthClapState
+        {
+            double gain = 0.5;
+            std::array<std::array<float, kSynthLat>, 2> delayRing {};
+            int writeIdx = 0;
+            bool active = false;
+            bool processing = false;
+            clap_plugin_t plugin {};
+        };
+
+        static const char* const kSynthFeatures[] = { CLAP_PLUGIN_FEATURE_AUDIO_EFFECT, CLAP_PLUGIN_FEATURE_UTILITY, nullptr };
+        static const clap_plugin_descriptor_t kSynthDesc = {
+            CLAP_VERSION,
+            "com.megadelay.test.gain128",
+            "SynthGain128",
+            "CWMFX",
+            "https://megadelay.com",
+            "",
+            "",
+            "1.0.0",
+            "Synthetic 128-sample latency CLAP gain test effect",
+            kSynthFeatures
+        };
+
+        static const clap_plugin_audio_ports_t kSynthPorts = {
+            [] (const clap_plugin_t*, bool) -> uint32_t { return 1u; },
+            [] (const clap_plugin_t*, uint32_t idx, bool isIn, clap_audio_port_info_t* info) -> bool
+            {
+                if (idx != 0u || info == nullptr) return false;
+                std::memset (info, 0, sizeof (*info));
+                info->id = isIn ? 1u : 2u;
+                std::strncpy (info->name, isIn ? "Main In" : "Main Out", CLAP_NAME_SIZE - 1);
+                info->flags = CLAP_AUDIO_PORT_IS_MAIN;
+                info->channel_count = 2u;
+                info->port_type = CLAP_PORT_STEREO;
+                info->in_place_pair = isIn ? 2u : 1u;
+                return true;
+            }
+        };
+
+        static const clap_plugin_params_t kSynthParams = {
+            [] (const clap_plugin_t*) -> uint32_t { return 1u; },
+            [] (const clap_plugin_t*, uint32_t idx, clap_param_info_t* info) -> bool
+            {
+                if (idx != 0u || info == nullptr) return false;
+                std::memset (info, 0, sizeof (*info));
+                info->id = 1u;
+                info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+                std::strncpy (info->name, "Gain", CLAP_NAME_SIZE - 1);
+                info->min_value = 0.0;
+                info->max_value = 2.0;
+                info->default_value = 0.5;
+                return true;
+            },
+            [] (const clap_plugin_t* plug, clap_id id, double* out) -> bool
+            {
+                if (id != 1u || out == nullptr) return false;
+                *out = static_cast<SynthClapState*> (plug->plugin_data)->gain;
+                return true;
+            },
+            [] (const clap_plugin_t*, clap_id, double value, char* buf, uint32_t cap) -> bool
+            {
+                if (buf == nullptr || cap == 0u) return false;
+                std::snprintf (buf, cap, "%.2f", value);
+                return true;
+            },
+            [] (const clap_plugin_t*, clap_id, const char* txt, double* out) -> bool
+            {
+                if (txt == nullptr || out == nullptr) return false;
+                *out = std::atof (txt);
+                return true;
+            },
+            [] (const clap_plugin_t* plug, const clap_input_events_t* in, const clap_output_events_t*)
+            {
+                auto* st = static_cast<SynthClapState*> (plug->plugin_data);
+                if (in == nullptr) return;
+                const uint32_t n = in->size (in);
+                for (uint32_t i = 0; i < n; ++i)
+                {
+                    const auto* ev = in->get (in, i);
+                    if (ev != nullptr && ev->type == CLAP_EVENT_PARAM_VALUE)
+                    {
+                        const auto* pv = reinterpret_cast<const clap_event_param_value_t*> (ev);
+                        if (pv->param_id == 1u)
+                            st->gain = pv->value;
+                    }
+                }
+            }
+        };
+
+        static const clap_plugin_latency_t kSynthLatency = {
+            [] (const clap_plugin_t*) -> uint32_t { return static_cast<uint32_t> (kSynthLat); }
+        };
+
+        static const clap_plugin_tail_t kSynthTail = {
+            [] (const clap_plugin_t*) -> uint32_t { return 64u; }
+        };
+
+        static const clap_plugin_state_t kSynthState = {
+            [] (const clap_plugin_t* plug, const clap_ostream_t* s) -> bool
+            {
+                auto* st = static_cast<SynthClapState*> (plug->plugin_data);
+                return s->write (s, &st->gain, sizeof (st->gain)) == static_cast<int64_t> (sizeof (st->gain));
+            },
+            [] (const clap_plugin_t* plug, const clap_istream_t* s) -> bool
+            {
+                auto* st = static_cast<SynthClapState*> (plug->plugin_data);
+                double g = 0.0;
+                if (s->read (s, &g, sizeof (g)) != static_cast<int64_t> (sizeof (g)))
+                    return false;
+                st->gain = g;
+                return true;
+            }
+        };
+
+        static const clap_plugin_factory_t kSynthFactory = {
+            [] (const clap_plugin_factory_t*) -> uint32_t { return 1u; },
+            [] (const clap_plugin_factory_t*, uint32_t idx) -> const clap_plugin_descriptor_t*
+            {
+                return idx == 0u ? &kSynthDesc : nullptr;
+            },
+            [] (const clap_plugin_factory_t*, const clap_host_t*, const char* id) -> const clap_plugin_t*
+            {
+                if (id == nullptr || std::strcmp (id, kSynthDesc.id) != 0)
+                    return nullptr;
+                auto* st = new SynthClapState();
+                st->plugin.desc = &kSynthDesc;
+                st->plugin.plugin_data = st;
+                st->plugin.init = [] (const clap_plugin_t*) -> bool { return true; };
+                st->plugin.destroy = [] (const clap_plugin_t* plug) { delete static_cast<SynthClapState*> (plug->plugin_data); };
+                st->plugin.activate = [] (const clap_plugin_t* plug, double, uint32_t, uint32_t) -> bool
+                {
+                    auto* s = static_cast<SynthClapState*> (plug->plugin_data);
+                    s->active = true;
+                    s->writeIdx = 0;
+                    for (auto& ch : s->delayRing) ch.fill (0.0f);
+                    return true;
+                };
+                st->plugin.deactivate = [] (const clap_plugin_t* plug)
+                {
+                    static_cast<SynthClapState*> (plug->plugin_data)->active = false;
+                };
+                st->plugin.start_processing = [] (const clap_plugin_t* plug) -> bool
+                {
+                    static_cast<SynthClapState*> (plug->plugin_data)->processing = true;
+                    return true;
+                };
+                st->plugin.stop_processing = [] (const clap_plugin_t* plug)
+                {
+                    static_cast<SynthClapState*> (plug->plugin_data)->processing = false;
+                };
+                st->plugin.reset = [] (const clap_plugin_t* plug)
+                {
+                    auto* s = static_cast<SynthClapState*> (plug->plugin_data);
+                    s->writeIdx = 0;
+                    for (auto& ch : s->delayRing) ch.fill (0.0f);
+                };
+                st->plugin.process = [] (const clap_plugin_t* plug, const clap_process_t* pr) -> clap_process_status
+                {
+                    auto* s = static_cast<SynthClapState*> (plug->plugin_data);
+                    if (pr->in_events != nullptr)
+                    {
+                        const uint32_t n = pr->in_events->size (pr->in_events);
+                        for (uint32_t i = 0; i < n; ++i)
+                        {
+                            const auto* ev = pr->in_events->get (pr->in_events, i);
+                            if (ev != nullptr && ev->type == CLAP_EVENT_PARAM_VALUE)
+                            {
+                                const auto* pv = reinterpret_cast<const clap_event_param_value_t*> (ev);
+                                if (pv->param_id == 1u)
+                                    s->gain = pv->value;
+                            }
+                        }
+                    }
+                    const float g = static_cast<float> (s->gain);
+                    for (uint32_t f = 0; f < pr->frames_count; ++f)
+                    {
+                        for (uint32_t ch = 0; ch < 2u; ++ch)
+                        {
+                            const float inSample = (pr->audio_inputs_count > 0 && ch < pr->audio_inputs[0].channel_count)
+                                                       ? pr->audio_inputs[0].data32[ch][f]
+                                                       : 0.0f;
+                            const float delayed = s->delayRing[ch][static_cast<size_t> (s->writeIdx)];
+                            s->delayRing[ch][static_cast<size_t> (s->writeIdx)] = inSample;
+                            if (pr->audio_outputs_count > 0 && ch < pr->audio_outputs[0].channel_count)
+                                pr->audio_outputs[0].data32[ch][f] = delayed * g;
+                        }
+                        s->writeIdx = (s->writeIdx + 1) % kSynthLat;
+                    }
+                    return CLAP_PROCESS_CONTINUE;
+                };
+                st->plugin.get_extension = [] (const clap_plugin_t*, const char* extId) -> const void*
+                {
+                    if (std::strcmp (extId, CLAP_EXT_AUDIO_PORTS) == 0) return &kSynthPorts;
+                    if (std::strcmp (extId, CLAP_EXT_PARAMS) == 0)      return &kSynthParams;
+                    if (std::strcmp (extId, CLAP_EXT_LATENCY) == 0)     return &kSynthLatency;
+                    if (std::strcmp (extId, CLAP_EXT_TAIL) == 0)        return &kSynthTail;
+                    if (std::strcmp (extId, CLAP_EXT_STATE) == 0)       return &kSynthState;
+                    return nullptr;
+                };
+                st->plugin.on_main_thread = [] (const clap_plugin_t*) {};
+                return &st->plugin;
+            }
+        };
+
+        static const clap_plugin_entry_t kSynthEntry = {
+            CLAP_VERSION,
+            [] (const char*) -> bool { return true; },
+            [] () {},
+            [] (const char* fid) -> const void*
+            {
+                return (fid != nullptr && std::strcmp (fid, CLAP_PLUGIN_FACTORY_ID) == 0) ? &kSynthFactory : nullptr;
+            }
+        };
+
+        juce::String err;
+        auto inst = megadelay::ClapHostPluginFormat::createInstanceFromEntry (
+            &kSynthEntry, "com.megadelay.test.gain128", 48000.0, 128, err);
+        EXPECT_TRUE (inst != nullptr);
+        EXPECT_TRUE (inst->getParameters().size() == 1);
+        EXPECT_NEAR (inst->getParameters()[0]->getValue(), 0.25f, 1.0e-4f); // 0.5 / 2.0
+
+        // State save/restore round-trip
+        inst->getParameters()[0]->setValue (0.75f); // plain gain = 1.5
+        juce::MemoryBlock stateBlob;
+        inst->getStateInformation (stateBlob);
+        EXPECT_TRUE (stateBlob.getSize() == sizeof (double));
+        inst->getParameters()[0]->setValue (0.10f);
+        inst->setStateInformation (stateBlob.getData(), static_cast<int> (stateBlob.getSize()));
+        EXPECT_NEAR (inst->getParameters()[0]->getValue(), 0.75f, 1.0e-4f);
+
+        // Fallback GenericAudioProcessorEditor creation/destruction
+        {
+            std::unique_ptr<juce::AudioProcessorEditor> ed (inst->createEditorAndMakeActive());
+            EXPECT_TRUE (ed != nullptr);
+            inst->editorBeingDeleted (ed.get());
+        }
+
+        // Load onto Tap 0 of MegaDelayProcessor, verify PDC >= 128 and live audio + macro modulation
+        p.prepareToPlay (48000.0, 128);
+        p.setActiveTapCount (2);
+        setBoolParam (p, "delayOff", true);
+        setFloatParam (p, "feedback", 0.0f);
+        setFloatParam (p, "mix", 1.0f);
+        setBoolParam (p, "killDry", true);
+        setFloatParam (p, "tap0gain", 1.0f);
+        setFloatParam (p, "tap1gain", 0.0f);
+
+        juce::PluginDescription pd;
+        inst->fillInPluginDescription (pd);
+        EXPECT_TRUE (pd.pluginFormatName == "CLAP");
+        EXPECT_TRUE (pd.descriptiveName == "com.megadelay.test.gain128");
+        EXPECT_TRUE (p.getSlot (0).loadPluginInstance (std::move (inst), pd, 48000.0, 128, &p.getDeletionPool()));
+        p.syncReportedLatencyOnMessageThread();
+        EXPECT_TRUE (p.getLatencySamples() >= 128);
+
+        // Process impulse + 2 blocks and confirm non-zero delayed audio arrives with 0 RT allocs
+        p.setTapMacroParamIndex (0, 0);
+        setFloatParam (p, "vstMacro", 0.5f); // maps param 0 -> 0.5 norm (gain 1.0)
+        juce::MidiBuffer midi;
+        float maxOut = 0.0f;
+        for (int b = 0; b < 6; ++b)
+        {
+            juce::AudioBuffer<float> buf (2, 128);
+            buf.clear();
+            if (b == 1)
+            {
+                buf.setSample (0, 0, 0.5f);
+                buf.setSample (1, 0, 0.5f);
+            }
+            if (b >= 2)
+            {
+                gRtHeapAllocCount = 0;
+                gTrackRtHeapAllocs = true;
+            }
+            p.processBlock (buf, midi);
+            if (b >= 2)
+            {
+                gTrackRtHeapAllocs = false;
+                EXPECT_TRUE (gRtHeapAllocCount == 0);
+            }
+            for (int s = 0; s < 128; ++s)
+                maxOut = juce::jmax (maxOut, std::abs (buf.getSample (0, s)));
+        }
+        EXPECT_TRUE (maxOut > 0.1f && maxOut < 1.0f);
+    }
+#endif
 }
 
 int main (int argc, char** argv)
@@ -7206,6 +8315,8 @@ int main (int argc, char** argv)
     runTest ("testV182ModVisualizersAndPolyMpe", testV182ModVisualizersAndPolyMpe);
     runTest ("testV190WorkflowZoomTheme", testV190WorkflowZoomTheme);
     runTest ("testV110AuditFixesAndDSeed", testV110AuditFixesAndDSeed);
+    runTest ("testPostV110DeepAuditFixes", testPostV110DeepAuditFixes);
+    runTest ("testV111ClapHostingDiscoveryAndRigs", testV111ClapHostingDiscoveryAndRigs);
     gCurrentTest = "shutdown";
 
     if (argc >= 3 && juce::String (argv[1]) == "--snapshots")

@@ -912,6 +912,9 @@ void MultitapTimeline::mouseExit (const juce::MouseEvent&)
 
 void MultitapTimeline::mouseDown (const juce::MouseEvent& e)
 {
+    if (e.mods.isPopupMenu() || e.mods.isRightButtonDown())
+        return;
+
     commitNameEdit();
     endActiveGestures();
     draggedTap = hitTestTapHandle (e.position);
@@ -994,7 +997,7 @@ void MultitapTimeline::mouseDrag (const juce::MouseEvent& e)
 
     if (dragQuantizingShift)
     {
-        proc.clearTapFreeTime (draggedTap);
+        proc.clearTapFreeTime (draggedTap, false);
 
         int currentIdx = -1;
         if (const auto* subdivRaw = apvts.getRawParameterValue (tapId (draggedTap, "subdiv")))
@@ -1016,6 +1019,9 @@ void MultitapTimeline::mouseDrag (const juce::MouseEvent& e)
 
 void MultitapTimeline::mouseUp (const juce::MouseEvent& e)
 {
+    if (e.mods.isPopupMenu() || e.mods.isRightButtonDown())
+        return;
+
     const bool wasDragged = dragThresholdMet;
     const int releasedTap = draggedTap;
 
@@ -1039,6 +1045,9 @@ void MultitapTimeline::mouseUp (const juce::MouseEvent& e)
 
 void MultitapTimeline::mouseDoubleClick (const juce::MouseEvent& e)
 {
+    if (e.mods.isPopupMenu() || e.mods.isRightButtonDown())
+        return;
+
     cancelNameEdit();
     const int hit = hitTestTapHandle (e.position);
     if (hit >= 0 && onOpenTapGui != nullptr)

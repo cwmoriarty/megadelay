@@ -175,7 +175,7 @@ struct InlineStereoTptSvf
         float ls1L = s1L, ls2L = s2L, ls1R = s1R, ls2R = s2R;
         for (int i = 0; i < n; ++i)
         {
-            const float xL = std::isfinite (l[i]) ? l[i] : 0.0f;
+            const float xL = std::isfinite (l[i]) ? juce::jlimit (-16.0f, 16.0f, l[i]) : 0.0f;
             const float yHpL = lh * (xL - ls1L * lgR2 - ls2L);
             const float yBpL = yHpL * lg + ls1L;
             ls1L = yHpL * lg + yBpL;
@@ -183,7 +183,7 @@ struct InlineStereoTptSvf
             ls2L = yBpL * lg + yLpL;
             l[i] = yLpL;
 
-            const float xR = std::isfinite (r[i]) ? r[i] : 0.0f;
+            const float xR = std::isfinite (r[i]) ? juce::jlimit (-16.0f, 16.0f, r[i]) : 0.0f;
             const float yHpR = lh * (xR - ls1R * lgR2 - ls2R);
             const float yBpR = yHpR * lg + ls1R;
             ls1R = yHpR * lg + yBpR;
@@ -202,7 +202,7 @@ struct InlineStereoTptSvf
         float ls1L = s1L, ls2L = s2L, ls1R = s1R, ls2R = s2R;
         for (int i = 0; i < n; ++i)
         {
-            const float xL = std::isfinite (l[i]) ? l[i] : 0.0f;
+            const float xL = std::isfinite (l[i]) ? juce::jlimit (-16.0f, 16.0f, l[i]) : 0.0f;
             const float yHpL = lh * (xL - ls1L * lgR2 - ls2L);
             const float yBpL = yHpL * lg + ls1L;
             ls1L = yHpL * lg + yBpL;
@@ -210,7 +210,7 @@ struct InlineStereoTptSvf
             ls2L = yBpL * lg + yLpL;
             l[i] = yHpL;
 
-            const float xR = std::isfinite (r[i]) ? r[i] : 0.0f;
+            const float xR = std::isfinite (r[i]) ? juce::jlimit (-16.0f, 16.0f, r[i]) : 0.0f;
             const float yHpR = lh * (xR - ls1R * lgR2 - ls2R);
             const float yBpR = yHpR * lg + ls1R;
             ls1R = yHpR * lg + yBpR;
@@ -229,7 +229,7 @@ struct InlineStereoTptSvf
         float ls1L = s1L, ls2L = s2L, ls1R = s1R, ls2R = s2R;
         for (int i = 0; i < n; ++i)
         {
-            const float xL = std::isfinite (l[i]) ? l[i] : 0.0f;
+            const float xL = std::isfinite (l[i]) ? juce::jlimit (-16.0f, 16.0f, l[i]) : 0.0f;
             const float yHpL = lh * (xL - ls1L * lgR2 - ls2L);
             const float yBpL = yHpL * lg + ls1L;
             ls1L = yHpL * lg + yBpL;
@@ -237,7 +237,7 @@ struct InlineStereoTptSvf
             ls2L = yBpL * lg + yLpL;
             l[i] = yBpL;
 
-            const float xR = std::isfinite (r[i]) ? r[i] : 0.0f;
+            const float xR = std::isfinite (r[i]) ? juce::jlimit (-16.0f, 16.0f, r[i]) : 0.0f;
             const float yHpR = lh * (xR - ls1R * lgR2 - ls2R);
             const float yBpR = yHpR * lg + ls1R;
             ls1R = yHpR * lg + yBpR;
@@ -631,6 +631,8 @@ private:
     int postHistoryValidSamples = 0;
     int postLoopStartPos = 0;
     int postLoopValidAtCapture = 0;
+    int postFreezeUnreadPrefix = 0;
+    int postFreezeZeroCursor = 0;
     int preFreezeStartPos = 0;
     int preFreezeCopiedCount = 0;
     int preFreezeValidAtCapture = 0;
@@ -795,6 +797,15 @@ public:
 
     float getEffectiveDelayMs (int tapIndex, double sampleRate) const noexcept;
     float getCurrentDelaySamples (int tapIndex) const noexcept;
+    bool isTapSerialActive (int tapIndex) const noexcept
+    {
+        if (tapIndex < 0 || tapIndex >= kNumTaps)
+            return false;
+        const auto idx = static_cast<size_t> (tapIndex);
+        return serialBlendTargets[idx] > 0.0001f
+            || serialBlendSmoothers[idx].isSmoothing()
+            || serialBlendSmoothers[idx].getCurrentValue() > 0.0001f;
+    }
 
 private:
     double currentSampleRate = 44100.0;
@@ -868,11 +879,7 @@ public:
 
     size_t getBufferBytes() const noexcept
     {
-        const size_t dryBytes   = static_cast<size_t> (drySlotBuffer.getNumChannels() * drySlotBuffer.getNumSamples()) * sizeof (float);
-        const size_t grainBytes = static_cast<size_t> (grainBuffer.getNumChannels() * grainBuffer.getNumSamples()) * sizeof (float);
-        const size_t apBytes    = static_cast<size_t> (allpassBuffer.getNumChannels() * allpassBuffer.getNumSamples()) * sizeof (float);
-        const size_t haasBytes  = static_cast<size_t> (haasBuffer.getNumChannels() * haasBuffer.getNumSamples()) * sizeof (float);
-        return dryBytes + grainBytes + apBytes + haasBytes + sizeof (Layer3TapStrip);
+        return cachedBufferBytes.load (std::memory_order_acquire);
     }
 
 private:
@@ -883,7 +890,8 @@ private:
                                          int pitchSemitones,
                                          float detuneCents,
                                          bool transientReverse,
-                                         int playheadPitchMode) noexcept;
+                                         int playheadPitchMode,
+                                         bool keepPitchEngineActive = false) noexcept;
     void processAllpassDispersion (juce::AudioBuffer<float>& buf, int numSamples, float amount) noexcept;
     void processAttackSoftener (juce::AudioBuffer<float>& buf, int numSamples, float attackAmt) noexcept;
     void processHaasOffset (juce::AudioBuffer<float>& buf, int numSamples, bool lagRightChannel) noexcept;
@@ -961,6 +969,7 @@ private:
     std::atomic<bool> sleeping { false };
     std::atomic<float> outputPeakLinear { 0.0f };
     std::atomic<float> envelopeLevel { 0.0f };
+    std::atomic<size_t> cachedBufferBytes { sizeof (Layer3TapStrip) };
 };
 
 class Layer4Safety

@@ -1,4 +1,5 @@
 #include "PluginHostSlot.h"
+#include <cmath>
 
 #if JUCE_MAC || JUCE_IOS
  #include <mach/mach.h>
@@ -12,6 +13,14 @@
 
 namespace
 {
+std::atomic<uint64_t> gNextSlotInstanceToken { 1u };
+
+double sanitizeTailLengthSeconds (double rawTail) noexcept
+{
+    // VST3 kInfiniteTail maps to +infinity in JUCE; clamp infinite tails to 60s instead of 0s.
+    return (! std::isnan (rawTail) && rawTail > 0.0) ? juce::jmin (60.0, rawTail) : 0.0;
+}
+
 size_t queryProcessMemoryBytes() noexcept
 {
 #if JUCE_MAC || JUCE_IOS
@@ -31,8 +40,25 @@ size_t queryProcessMemoryBytes() noexcept
 }
 } // namespace
 
+void LoadedPluginHandle::LatencyListener::audioProcessorChanged (juce::AudioProcessor* processor, const ChangeDetails& details)
+{
+    if (owner == nullptr || processor == nullptr)
+        return;
+
+    owner->latencySamples.store (juce::jmax (0, processor->getLatencySamples()), std::memory_order_release);
+    owner->tailLengthSeconds.store (sanitizeTailLengthSeconds (processor->getTailLengthSeconds()), std::memory_order_release);
+    if (details.latencyChanged && onLatencyChanged != nullptr)
+        onLatencyChanged();
+}
+
 DeletionPool::~DeletionPool()
 {
+    shuttingDown.store (true, std::memory_order_release);
+    stopTimer();
+    {
+        // Drain any in-flight timerCallback() when destroyed off the message thread.
+        const juce::ScopedLock cbSl (callbackLock);
+    }
     flushAll();
 }
 
@@ -46,7 +72,8 @@ void DeletionPool::retire (LoadedPluginHandle* ptr, std::atomic<int>* activeRead
         pool.push_back ({ ptr, activeReaders, juce::Time::currentTimeMillis() });
     }
 
-    startTimerHz (30);
+    if (! shuttingDown.load (std::memory_order_acquire))
+        startTimerHz (30);
 }
 
 void DeletionPool::flushAll()
@@ -64,12 +91,15 @@ void DeletionPool::flushAll()
         {
             if (entry.activeReaders != nullptr)
             {
-                for (int i = 0; i < 1000 && entry.activeReaders->load (std::memory_order_seq_cst) > 0; ++i)
+                while (entry.activeReaders->load (std::memory_order_seq_cst) > 0)
                     juce::Thread::sleep (1);
-                jassert (entry.activeReaders->load (std::memory_order_seq_cst) == 0);
             }
             if (entry.ptr->plugin != nullptr)
+            {
+                if (entry.ptr->latencyListener != nullptr)
+                    entry.ptr->plugin->removeListener (entry.ptr->latencyListener.get());
                 entry.ptr->plugin->releaseResources();
+            }
             delete entry.ptr;
         }
     }
@@ -77,6 +107,10 @@ void DeletionPool::flushAll()
 
 void DeletionPool::timerCallback()
 {
+    const juce::ScopedLock cbSl (callbackLock);
+    if (shuttingDown.load (std::memory_order_acquire))
+        return;
+
     const auto nowMs = juce::Time::currentTimeMillis();
     std::vector<RetiredEntry> toDelete;
 
@@ -108,7 +142,11 @@ void DeletionPool::timerCallback()
         if (entry.ptr != nullptr)
         {
             if (entry.ptr->plugin != nullptr)
+            {
+                if (entry.ptr->latencyListener != nullptr)
+                    entry.ptr->plugin->removeListener (entry.ptr->latencyListener.get());
                 entry.ptr->plugin->releaseResources();
+            }
             delete entry.ptr;
         }
     }
@@ -167,19 +205,35 @@ bool HostedSlot::loadPluginInstance (std::unique_ptr<juce::AudioPluginInstance> 
                  : juce::jmax (64, blockSize);
     const size_t memBefore = queryProcessMemoryBytes();
 
-    newInst->enableAllBuses();
-
-    juce::AudioProcessor::BusesLayout stereoLayout;
-    stereoLayout.inputBuses.add (juce::AudioChannelSet::stereo());
-    stereoLayout.outputBuses.add (juce::AudioChannelSet::stereo());
-    if (! newInst->setBusesLayout (stereoLayout))
+    auto tryApplyMainBusLayout = [&newInst] (const juce::AudioChannelSet& mainIn, const juce::AudioChannelSet& mainOut) -> bool
     {
-        newInst->setChannelLayoutOfBus (true, 0, juce::AudioChannelSet::stereo());
-        newInst->setChannelLayoutOfBus (false, 0, juce::AudioChannelSet::stereo());
+        juce::AudioProcessor::BusesLayout layout;
+        const int nInBuses  = newInst->getBusCount (true);
+        const int nOutBuses = newInst->getBusCount (false);
+        for (int b = 0; b < nInBuses; ++b)
+            layout.inputBuses.add (b == 0 ? mainIn : juce::AudioChannelSet::disabled());
+        for (int b = 0; b < nOutBuses; ++b)
+            layout.outputBuses.add (b == 0 ? mainOut : juce::AudioChannelSet::disabled());
+        return newInst->setBusesLayout (layout);
+    };
+
+    bool layoutOk = tryApplyMainBusLayout (juce::AudioChannelSet::stereo(), juce::AudioChannelSet::stereo());
+    if (! layoutOk)
+        layoutOk = tryApplyMainBusLayout (juce::AudioChannelSet::mono(), juce::AudioChannelSet::stereo());
+    if (! layoutOk)
+        layoutOk = tryApplyMainBusLayout (juce::AudioChannelSet::mono(), juce::AudioChannelSet::mono());
+    if (! layoutOk)
+    {
+        newInst->disableNonMainBuses();
+        if (newInst->getBusCount (true) > 0)
+            newInst->setChannelLayoutOfBus (true, 0, juce::AudioChannelSet::stereo());
+        if (newInst->getBusCount (false) > 0)
+            newInst->setChannelLayoutOfBus (false, 0, juce::AudioChannelSet::stereo());
     }
 
-    // The tap path is stereo. Refuse plugins whose main buses ended up wider than that.
-    if (newInst->getMainBusNumInputChannels() > 2 || newInst->getMainBusNumOutputChannels() > 2)
+    // The tap path is stereo (<= 2 main channels); <= 32 total channels guarantees zero audio-thread malloc in AudioBuffer view.
+    if (newInst->getMainBusNumInputChannels() > 2 || newInst->getMainBusNumOutputChannels() > 2
+        || newInst->getTotalNumInputChannels() > 32 || newInst->getTotalNumOutputChannels() > 32)
         return false;
 
     newInst->setRateAndBufferSizeDetails (sr, bs);
@@ -195,7 +249,12 @@ bool HostedSlot::loadPluginInstance (std::unique_ptr<juce::AudioPluginInstance> 
     auto newHandle = std::make_unique<LoadedPluginHandle>();
     newHandle->scratchBuffer.setSize (neededChannels, safeBlockSize, false, true, false);
     newHandle->description = desc;
+    newHandle->instanceToken = gNextSlotInstanceToken.fetch_add (1u, std::memory_order_relaxed);
     newHandle->plugin = std::move (newInst);
+    newHandle->latencyListener = std::make_unique<LoadedPluginHandle::LatencyListener>();
+    newHandle->latencyListener->owner = newHandle.get();
+    newHandle->latencyListener->onLatencyChanged = onLatencyChanged;
+    newHandle->plugin->addListener (newHandle->latencyListener.get());
 
     const size_t memAfter = queryProcessMemoryBytes();
     const size_t rssDelta = (memAfter > memBefore) ? (memAfter - memBefore) : 0;
@@ -229,8 +288,7 @@ bool HostedSlot::loadPluginInstance (std::unique_ptr<juce::AudioPluginInstance> 
         }
 
         const int newLatency = juce::jmax (0, newHandle->plugin->getLatencySamples());
-        const double rawTail = newHandle->plugin->getTailLengthSeconds();
-        const double newTail = (std::isfinite (rawTail) && rawTail > 0.0) ? juce::jmin (60.0, rawTail) : 0.0;
+        const double newTail = sanitizeTailLengthSeconds (newHandle->plugin->getTailLengthSeconds());
         newHandle->latencySamples.store (newLatency, std::memory_order_release);
         newHandle->tailLengthSeconds.store (newTail, std::memory_order_release);
 
@@ -239,9 +297,11 @@ bool HostedSlot::loadPluginInstance (std::unique_ptr<juce::AudioPluginInstance> 
                                   + sizeof (LoadedPluginHandle);
         estimatedRamBytes.store (juce::jmax (minSlotBytes, rssDelta), std::memory_order_release);
 
+        const uint64_t newToken = newHandle->instanceToken;
         {
             const juce::ScopedLock sl (metaLock);
             oldHandle = handle.exchange (newHandle.release(), std::memory_order_seq_cst);
+            instanceToken.store (newToken, std::memory_order_release);
             description = desc;
         }
     }
@@ -267,6 +327,7 @@ void HostedSlot::unload (DeletionPool* deletionPool)
             const juce::ScopedLock sl (metaLock);
             description.reset();
             oldHandle = handle.exchange (nullptr, std::memory_order_seq_cst);
+            instanceToken.store (0u, std::memory_order_release);
         }
         estimatedRamBytes.store (0, std::memory_order_release);
     }
@@ -301,10 +362,8 @@ void HostedSlot::swapWith (HostedSlot& other)
         LoadedPluginHandle* hA = handle.exchange (nullptr, std::memory_order_seq_cst);
         LoadedPluginHandle* hB = other.handle.exchange (nullptr, std::memory_order_seq_cst);
 
-        for (int i = 0; i < 1000
-                        && (activeReaders.load (std::memory_order_seq_cst) > 0
-                            || other.activeReaders.load (std::memory_order_seq_cst) > 0);
-             ++i)
+        while (activeReaders.load (std::memory_order_seq_cst) > 0
+               || other.activeReaders.load (std::memory_order_seq_cst) > 0)
         {
             juce::Thread::sleep (1);
         }
@@ -319,6 +378,11 @@ void HostedSlot::swapWith (HostedSlot& other)
         const size_t ramB = other.estimatedRamBytes.load (std::memory_order_relaxed);
         estimatedRamBytes.store (ramB, std::memory_order_release);
         other.estimatedRamBytes.store (ramA, std::memory_order_release);
+
+        const uint64_t tokA = instanceToken.load (std::memory_order_relaxed);
+        const uint64_t tokB = other.instanceToken.load (std::memory_order_relaxed);
+        instanceToken.store (tokB, std::memory_order_release);
+        other.instanceToken.store (tokA, std::memory_order_release);
 
         handle.store (hB, std::memory_order_seq_cst);
         other.handle.store (hA, std::memory_order_seq_cst);
@@ -339,12 +403,15 @@ void HostedSlot::retireHandle (LoadedPluginHandle* oldHandle, DeletionPool* dele
     }
 
     // No pool: wait for the audio thread to leave the old plugin before deleting it
-    for (int i = 0; i < 1000 && activeReaders.load (std::memory_order_seq_cst) > 0; ++i)
+    while (activeReaders.load (std::memory_order_seq_cst) > 0)
         juce::Thread::sleep (1);
-    jassert (activeReaders.load (std::memory_order_seq_cst) == 0);
 
     if (oldHandle->plugin != nullptr)
+    {
+        if (oldHandle->latencyListener != nullptr)
+            oldHandle->plugin->removeListener (oldHandle->latencyListener.get());
         oldHandle->plugin->releaseResources();
+    }
     delete oldHandle;
 }
 
@@ -359,27 +426,29 @@ void HostedSlot::prepare (double sampleRate, int blockSize)
         currentBlockSize.store (bs, std::memory_order_release);
         hasPreparedRate.store (true, std::memory_order_release);
 
-        activeReaders.fetch_add (1, std::memory_order_seq_cst);
-        if (auto* current = handle.load (std::memory_order_seq_cst))
+        // Park handle and drain active audio readers before resizing scratchBuffer or re-preparing plugin.
+        if (auto* parked = handle.exchange (nullptr, std::memory_order_seq_cst))
         {
-            if (current->plugin != nullptr)
+            while (activeReaders.load (std::memory_order_seq_cst) > 0)
+                juce::Thread::sleep (1);
+
+            if (parked->plugin != nullptr)
             {
-                const int neededChannels = juce::jmax (1, current->plugin->getTotalNumInputChannels(), current->plugin->getTotalNumOutputChannels());
+                const int neededChannels = juce::jmax (1, parked->plugin->getTotalNumInputChannels(), parked->plugin->getTotalNumOutputChannels());
                 const int safeBlockSize = juce::jmax (bs, kMinScratchSamples);
-                current->scratchBuffer.setSize (neededChannels, safeBlockSize, false, true, false);
-                current->plugin->setRateAndBufferSizeDetails (sr, bs);
-                current->plugin->prepareToPlay (sr, bs);
-                current->latencySamples.store (juce::jmax (0, current->plugin->getLatencySamples()), std::memory_order_release);
-                const double rawTail = current->plugin->getTailLengthSeconds();
-                current->tailLengthSeconds.store ((std::isfinite (rawTail) && rawTail > 0.0) ? juce::jmin (60.0, rawTail) : 0.0,
-                                                  std::memory_order_release);
+                parked->scratchBuffer.setSize (neededChannels, safeBlockSize, false, true, false);
+                parked->plugin->setRateAndBufferSizeDetails (sr, bs);
+                parked->plugin->prepareToPlay (sr, bs);
+                parked->latencySamples.store (juce::jmax (0, parked->plugin->getLatencySamples()), std::memory_order_release);
+                parked->tailLengthSeconds.store (sanitizeTailLengthSeconds (parked->plugin->getTailLengthSeconds()),
+                                                 std::memory_order_release);
                 const size_t minSlotBytes = static_cast<size_t> (neededChannels * safeBlockSize) * sizeof (float) + sizeof (LoadedPluginHandle);
                 if (estimatedRamBytes.load (std::memory_order_relaxed) < minSlotBytes)
                     estimatedRamBytes.store (minSlotBytes, std::memory_order_release);
                 latencyUpdated = true;
             }
+            handle.store (parked, std::memory_order_seq_cst);
         }
-        activeReaders.fetch_sub (1, std::memory_order_release);
     }
 
     if (latencyUpdated && onLatencyChanged != nullptr)
@@ -389,11 +458,16 @@ void HostedSlot::prepare (double sampleRate, int blockSize)
 void HostedSlot::releaseResources()
 {
     const juce::ScopedLock lifeSl (lifecycleLock);
-    activeReaders.fetch_add (1, std::memory_order_seq_cst);
-    if (auto* current = handle.load (std::memory_order_seq_cst))
-        if (current->plugin != nullptr)
-            current->plugin->releaseResources();
-    activeReaders.fetch_sub (1, std::memory_order_release);
+    if (auto* parked = handle.exchange (nullptr, std::memory_order_seq_cst))
+    {
+        while (activeReaders.load (std::memory_order_seq_cst) > 0)
+            juce::Thread::sleep (1);
+
+        if (parked->plugin != nullptr)
+            parked->plugin->releaseResources();
+
+        handle.store (parked, std::memory_order_seq_cst);
+    }
 }
 
 int HostedSlot::getLatencySamples() const noexcept
@@ -433,18 +507,19 @@ void HostedSlot::processAudio (juce::AudioBuffer<float>& stereoBuffer,
         if (auto* inst = current->plugin.get())
         {
             const int n = stereoBuffer.getNumSamples();
-            const int inCh = inst->getTotalNumInputChannels();
-            const int outCh = inst->getTotalNumOutputChannels();
-            const int pluginCh = juce::jmax (inCh, outCh);
-            const int usedCh = juce::jmax (1, pluginCh);
+            const int mainInCh  = inst->getMainBusNumInputChannels();
+            const int mainOutCh = inst->getMainBusNumOutputChannels();
+            const int totalInCh  = inst->getTotalNumInputChannels();
+            const int totalOutCh = inst->getTotalNumOutputChannels();
+            const int usedCh = juce::jmax (1, totalInCh, totalOutCh);
 
-            if (n > 0 && usedCh <= current->scratchBuffer.getNumChannels() && n <= current->scratchBuffer.getNumSamples())
+            if (n > 0 && usedCh <= 32 && usedCh <= current->scratchBuffer.getNumChannels() && n <= current->scratchBuffer.getNumSamples())
             {
-                const int filledCh = (inCh >= 2) ? 2 : (inCh == 1 ? 1 : 0);
+                const int filledCh = (mainInCh >= 2) ? 2 : (mainInCh == 1 ? 1 : 0);
                 for (int ch = filledCh; ch < usedCh; ++ch)
                     current->scratchBuffer.clear (ch, 0, n);
 
-                if (inCh == 1)
+                if (mainInCh == 1)
                 {
                     const float* srcL = stereoBuffer.getReadPointer (0);
                     const float* srcR = stereoBuffer.getReadPointer (1);
@@ -452,7 +527,7 @@ void HostedSlot::processAudio (juce::AudioBuffer<float>& stereoBuffer,
                     for (int s = 0; s < n; ++s)
                         dst0[s] = 0.5f * (srcL[s] + srcR[s]);
                 }
-                else if (inCh >= 2)
+                else if (mainInCh >= 2)
                 {
                     current->scratchBuffer.copyFrom (0, 0, stereoBuffer, 0, 0, n);
                     current->scratchBuffer.copyFrom (1, 0, stereoBuffer, 1, 0, n);
@@ -467,12 +542,12 @@ void HostedSlot::processAudio (juce::AudioBuffer<float>& stereoBuffer,
                 // Latency lives inside the handle so a concurrent slot swap can never overwrite the new plugin's latency.
                 current->latencySamples.store (juce::jmax (0, inst->getLatencySamples()), std::memory_order_release);
 
-                if (outCh >= 2)
+                if (mainOutCh >= 2)
                 {
                     stereoBuffer.copyFrom (0, 0, current->scratchBuffer, 0, 0, n);
                     stereoBuffer.copyFrom (1, 0, current->scratchBuffer, 1, 0, n);
                 }
-                else if (outCh == 1)
+                else if (mainOutCh == 1)
                 {
                     stereoBuffer.copyFrom (0, 0, current->scratchBuffer, 0, 0, n);
                     stereoBuffer.copyFrom (1, 0, current->scratchBuffer, 0, 0, n);

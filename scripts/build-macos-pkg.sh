@@ -34,13 +34,18 @@ fi
 TMP_DIR="$(mktemp -d)"
 KC="${TMP_DIR}/megadelay-pkg-signing.keychain-db"
 KPW="$(openssl rand -hex 16)"
-ORIG_KCS=$(security list-keychains -d user | tr -d '"')
+ORIG_KCS=()
+while IFS= read -r kc_line; do
+  kc_path="$(printf '%s' "${kc_line}" | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//')"
+  [[ -n "${kc_path}" ]] && ORIG_KCS+=("${kc_path}")
+done < <(security list-keychains -d user)
 CREATED_KC=0
 
 cleanup() {
   if [[ "${CREATED_KC}" -eq 1 ]]; then
-    # shellcheck disable=SC2086
-    security list-keychains -d user -s ${ORIG_KCS} >/dev/null 2>&1 || true
+    if [[ ${#ORIG_KCS[@]} -gt 0 ]]; then
+      security list-keychains -d user -s "${ORIG_KCS[@]}" >/dev/null 2>&1 || true
+    fi
     security delete-keychain "${KC}" >/dev/null 2>&1 || true
   fi
   rm -rf "${TMP_DIR}"
@@ -95,32 +100,34 @@ fi
 COMP_DIR="${TMP_DIR}/components"
 mkdir -p "${COMP_DIR}"
 
-echo "==> Building component packages for MegaDelay MD-1 ${VERSION} (${HOST_ARCHS}, CLAP=${HAS_CLAP})..."
-pkgbuild --component "${VST3_SRC}" \
-  --identifier "com.cwmoriarty.MegaDelay.vst3" \
-  --version "${VERSION}" \
-  --install-location "/Library/Audio/Plug-Ins/VST3" \
-  "${COMP_DIR}/MegaDelay-VST3.pkg"
+build_nonreloc_pkg() {
+  local bundle_src="$1"
+  local identifier="$2"
+  local install_loc="$3"
+  local out_pkg="$4"
+  local stage_root="${TMP_DIR}/pkgroot_${identifier}"
+  local comp_plist="${TMP_DIR}/comp_${identifier}.plist"
+  mkdir -p "${stage_root}"
+  cp -R "${bundle_src}" "${stage_root}/"
+  pkgbuild --analyze --root "${stage_root}" "${comp_plist}" >/dev/null
+  /usr/libexec/PlistBuddy -c "Set :0:BundleIsRelocatable false" "${comp_plist}" >/dev/null 2>&1 || true
+  pkgbuild --root "${stage_root}" \
+    --component-plist "${comp_plist}" \
+    --identifier "${identifier}" \
+    --version "${VERSION}" \
+    --install-location "${install_loc}" \
+    "${out_pkg}"
+}
 
-pkgbuild --component "${AU_SRC}" \
-  --identifier "com.cwmoriarty.MegaDelay.au" \
-  --version "${VERSION}" \
-  --install-location "/Library/Audio/Plug-Ins/Components" \
-  "${COMP_DIR}/MegaDelay-AU.pkg"
+echo "==> Building component packages for MegaDelay MD-1 ${VERSION} (${HOST_ARCHS}, CLAP=${HAS_CLAP})..."
+build_nonreloc_pkg "${VST3_SRC}" "com.cwmoriarty.MegaDelay.vst3" "/Library/Audio/Plug-Ins/VST3" "${COMP_DIR}/MegaDelay-VST3.pkg"
+build_nonreloc_pkg "${AU_SRC}" "com.cwmoriarty.MegaDelay.au" "/Library/Audio/Plug-Ins/Components" "${COMP_DIR}/MegaDelay-AU.pkg"
 
 if [[ "${HAS_CLAP}" -eq 1 ]]; then
-  pkgbuild --component "${CLAP_SRC}" \
-    --identifier "com.cwmoriarty.MegaDelay.clap" \
-    --version "${VERSION}" \
-    --install-location "/Library/Audio/Plug-Ins/CLAP" \
-    "${COMP_DIR}/MegaDelay-CLAP.pkg"
+  build_nonreloc_pkg "${CLAP_SRC}" "com.cwmoriarty.MegaDelay.clap" "/Library/Audio/Plug-Ins/CLAP" "${COMP_DIR}/MegaDelay-CLAP.pkg"
 fi
 
-pkgbuild --component "${APP_SRC}" \
-  --identifier "com.cwmoriarty.MegaDelay.standalone" \
-  --version "${VERSION}" \
-  --install-location "/Applications" \
-  "${COMP_DIR}/MegaDelay-Standalone.pkg"
+build_nonreloc_pkg "${APP_SRC}" "com.cwmoriarty.MegaDelay.standalone" "/Applications" "${COMP_DIR}/MegaDelay-Standalone.pkg"
 
 CLAP_LINE=""
 CLAP_CHOICE=""
@@ -185,8 +192,11 @@ if [[ -f "${INST_CERT}" && -f "${INST_KEY}" && -f "${INST_INTERMEDIATE}" ]]; the
   security import "${INST_CERT}" -k "${KC}" -T /usr/bin/productsign >/dev/null
   security import "${INST_KEY}" -k "${KC}" -T /usr/bin/productsign >/dev/null
   security set-key-partition-list -S apple-tool:,apple:,productsign: -s -k "${KPW}" "${KC}" >/dev/null
-  # shellcheck disable=SC2086
-  security list-keychains -d user -s "${KC}" ${ORIG_KCS}
+  if [[ ${#ORIG_KCS[@]} -gt 0 ]]; then
+    security list-keychains -d user -s "${KC}" "${ORIG_KCS[@]}"
+  else
+    security list-keychains -d user -s "${KC}"
+  fi
   PRODUCTSIGN_KC_ARGS=(--keychain "${KC}")
   if [[ -z "${INSTALLER_IDENTITY:-}" ]]; then
     INSTALLER_IDENTITY="$(security find-identity -v -p basic "${KC}" 2>/dev/null | sed -n 's/.*"\(Developer ID Installer:[^"]*\)".*/\1/p' | head -n 1 || true)"
@@ -200,13 +210,26 @@ fi
 if [[ -n "${INSTALLER_IDENTITY:-}" ]]; then
   echo "==> Signing installer with: ${INSTALLER_IDENTITY}"
   rm -f "${OUTPUT_PKG}"
-  productsign "${PRODUCTSIGN_KC_ARGS[@]}" --sign "${INSTALLER_IDENTITY}" --timestamp "${UNSIGNED_PKG}" "${OUTPUT_PKG}"
+  productsign ${PRODUCTSIGN_KC_ARGS[@]+"${PRODUCTSIGN_KC_ARGS[@]}"} --sign "${INSTALLER_IDENTITY}" --timestamp "${UNSIGNED_PKG}" "${OUTPUT_PKG}"
   pkgutil --check-signature "${OUTPUT_PKG}"
 
   NOTARY_KEY_ID="${APP_STORE_CONNECT_KEY_ID:-${APPLE_NOTARY_KEY_ID:-}}"
   NOTARY_ISSUER_ID="${APP_STORE_CONNECT_ISSUER_ID:-${APPLE_NOTARY_ISSUER_ID:-}}"
   NOTARY_KEY_PATH="${APP_STORE_CONNECT_KEY_PATH:-}"
-  if [[ -n "${NOTARY_KEY_PATH}" && -f "${NOTARY_KEY_PATH}" && -n "${NOTARY_KEY_ID}" && -n "${NOTARY_ISSUER_ID}" ]]; then
+  if [[ -z "${NOTARY_KEY_PATH}" && -n "${APPLE_NOTARY_KEY_BASE64:-}" ]]; then
+    NOTARY_KEY_PATH="${TMP_DIR}/AuthKey.p8"
+    printf '%s' "${APPLE_NOTARY_KEY_BASE64}" | base64 --decode > "${NOTARY_KEY_PATH}"
+    chmod 600 "${NOTARY_KEY_PATH}"
+  fi
+
+  NOTARIZED=0
+  if [[ -n "${NOTARY_PROFILE:-}" ]]; then
+    echo "==> Notarizing and stapling .pkg (profile: ${NOTARY_PROFILE})..."
+    xcrun notarytool submit "${OUTPUT_PKG}" --keychain-profile "${NOTARY_PROFILE}" --wait
+    xcrun stapler staple "${OUTPUT_PKG}"
+    xcrun stapler validate "${OUTPUT_PKG}"
+    NOTARIZED=1
+  elif [[ -n "${NOTARY_KEY_PATH}" && -f "${NOTARY_KEY_PATH}" && -n "${NOTARY_KEY_ID}" && -n "${NOTARY_ISSUER_ID}" ]]; then
     echo "==> Notarizing and stapling .pkg..."
     xcrun notarytool submit "${OUTPUT_PKG}" \
       --key "${NOTARY_KEY_PATH}" \
@@ -215,8 +238,13 @@ if [[ -n "${INSTALLER_IDENTITY:-}" ]]; then
       --wait
     xcrun stapler staple "${OUTPUT_PKG}"
     xcrun stapler validate "${OUTPUT_PKG}"
+    NOTARIZED=1
   fi
-  echo "==> Signed & notarized macOS installer ready: ${OUTPUT_PKG}"
+  if [[ "${NOTARIZED}" -eq 1 ]]; then
+    echo "==> Signed & notarized macOS installer ready: ${OUTPUT_PKG}"
+  else
+    echo "==> Signed (not notarized) macOS installer ready: ${OUTPUT_PKG}"
+  fi
 else
   cp "${UNSIGNED_PKG}" "${OUTPUT_PKG}"
   echo "==> Built unsigned macOS installer (set INSTALLER_IDENTITY or provide developerID_installer.cer/.key to sign): ${OUTPUT_PKG}"

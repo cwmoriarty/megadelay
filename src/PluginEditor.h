@@ -24,6 +24,7 @@ public:
     float getUiZoom() const noexcept { return uiZoomFactor; }
     void applyUiTheme (bool lightTheme, bool persist = true);
     bool isUiLightThemeActive() const noexcept;
+    static void notifyTapPluginReplaced (const MegaDelayProcessor& ownerProc, int tapIndex);
 
     bool isRoutingViewVisible() const noexcept { return routingViewOpen; }
     bool isRoutingCircularMode() const noexcept { return routingCircularMode; }
@@ -149,6 +150,51 @@ private:
 
     private:
         bool held = false;
+    };
+
+    struct MidiLearnSlider : public juce::Slider
+    {
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (e.mods.isPopupMenu() || e.mods.isRightButtonDown())
+                return;
+            juce::Slider::mouseDown (e);
+        }
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            if (e.mods.isPopupMenu() || e.mods.isRightButtonDown())
+                return;
+            juce::Slider::mouseDrag (e);
+        }
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            if (e.mods.isPopupMenu() || e.mods.isRightButtonDown())
+                return;
+            juce::Slider::mouseUp (e);
+        }
+    };
+
+    struct MidiLearnButton : public juce::TextButton
+    {
+        using juce::TextButton::TextButton;
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (e.mods.isPopupMenu() || e.mods.isRightButtonDown())
+                return;
+            juce::TextButton::mouseDown (e);
+        }
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            if (e.mods.isPopupMenu() || e.mods.isRightButtonDown())
+                return;
+            juce::TextButton::mouseDrag (e);
+        }
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            if (e.mods.isPopupMenu() || e.mods.isRightButtonDown())
+                return;
+            juce::TextButton::mouseUp (e);
+        }
     };
 
     class ZoneBDrawer : public juce::Component
@@ -304,14 +350,14 @@ private:
         juce::Label timeNameLbl { {}, "TIME" };
         juce::Label fbNameLbl   { {}, "FEEDBACK" };
         juce::Label mixNameLbl  { {}, "MIX" };
-        juce::Slider timeKnob;
-        juce::Slider fbKnob;
-        juce::Slider mixKnob;
+        MidiLearnSlider timeKnob;
+        MidiLearnSlider fbKnob;
+        MidiLearnSlider mixKnob;
 
         std::array<juce::Label, 4> macroNameLbls;
-        std::array<juce::Slider, 4> macroKnobs;
+        std::array<MidiLearnSlider, 4> macroKnobs;
 
-        juce::TextButton tapTempoBtn { "TAP" };
+        MidiLearnButton tapTempoBtn { "TAP" };
         MomentaryChickletButton warpFootBtn { "WARP" };
 
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> timeAtt;
@@ -438,7 +484,8 @@ private:
         juce::Label vstMixLabel { {}, "MIX" };
         juce::Slider vstMixSlider;
 
-        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> subdivAtt;
+        std::unique_ptr<juce::ParameterAttachment> subdivAtt;
+        bool ignoreSubdivChange = false;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> bypassAtt;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> lpAtt;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> hpAtt;
@@ -522,7 +569,7 @@ private:
         explicit MidiLearnMouseListener (MegaDelayEditor& ed) : owner (ed) {}
         void mouseDown (const juce::MouseEvent& e) override
         {
-            if (e.mods.isPopupMenu() && e.eventComponent != nullptr)
+            if ((e.mods.isPopupMenu() || e.mods.isRightButtonDown()) && e.eventComponent != nullptr)
             {
                 // Walk parent chain so right-clicking Slider child text-box Labels opens MIDI Learn too.
                 for (auto* c = e.eventComponent; c != nullptr; c = c->getParentComponent())
@@ -546,13 +593,13 @@ private:
     BrandBadge brandBadge;
 
     juce::Label timeLabel { {}, "Time" };
-    juce::Slider timeSlider;
+    MidiLearnSlider timeSlider;
     juce::TextButton serialModeBtn { "Parallel" };
 
     juce::Label feedbackLabel { {}, "Feedback" };
-    juce::Slider feedbackSlider;
+    MidiLearnSlider feedbackSlider;
     juce::Label mixLabel { {}, "Mix" };
-    juce::Slider mixSlider;
+    MidiLearnSlider mixSlider;
 
     juce::TextButton killDryBtn { "Kill Dry" };
     juce::TextButton trailsBtn { "Trails" };
@@ -569,7 +616,7 @@ private:
     juce::TextButton panicBtn { "Panic" };
     juce::TextButton undoBtn { "<" };
     juce::TextButton redoBtn { ">" };
-    juce::TextButton abCompareBtn { "A" };
+    MidiLearnButton abCompareBtn { "A" };
     juce::TextButton abCopyBtn { "A>B" };
     juce::TextButton midiMapBtn { "MIDI" };
 

@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.22)
-project(MegaDelay VERSION 1.10.0 LANGUAGES C CXX)
+if(CMAKE_HOST_APPLE AND (NOT DEFINED CMAKE_SYSTEM_NAME OR CMAKE_SYSTEM_NAME STREQUAL "Darwin"))
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "Minimum macOS deployment target")
+endif()
+project(MegaDelay VERSION 1.11.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -12,6 +15,10 @@ option(MEGADELAY_BUILD_CLAP "Build CLAP plugin via clap-juce-extensions" ON)
 
 if(DEFINED JUCE_DIR)
     add_subdirectory("${JUCE_DIR}" JUCE EXCLUDE_FROM_ALL)
+elseif(NOT "$ENV{HOME}" STREQUAL "" AND EXISTS "$ENV{HOME}/JUCE/CMakeLists.txt")
+    add_subdirectory("$ENV{HOME}/JUCE" JUCE EXCLUDE_FROM_ALL)
+elseif(NOT "$ENV{USERPROFILE}" STREQUAL "" AND EXISTS "$ENV{USERPROFILE}/JUCE/CMakeLists.txt")
+    add_subdirectory("$ENV{USERPROFILE}/JUCE" JUCE EXCLUDE_FROM_ALL)
 else()
     add_subdirectory("$ENV{HOME}/JUCE" JUCE EXCLUDE_FROM_ALL)
 endif()
@@ -52,7 +59,7 @@ juce_add_plugin(MegaDelay
     PRODUCT_NAME "MegaDelay MD-1"
     PLUGIN_MANUFACTURER_CODE Cwma
     PLUGIN_CODE Mdly
-    DESCRIPTION "MegaDelay MD-1 - Multi-tap delay with per-tap VST3/AU hosting"
+    DESCRIPTION "MegaDelay MD-1 - Multi-tap delay with per-tap VST3/AU/CLAP hosting"
     COMPANY_NAME "CWMFX"
     COMPANY_WEBSITE "https://megadelay.com"
     BUNDLE_ID "com.cwmoriarty.MegaDelay"
@@ -80,11 +87,14 @@ if(MEGADELAY_BUILD_CLAP)
         CLAP_MANUAL_URL "https://megadelay.com"
         CLAP_SUPPORT_URL "https://github.com/cwmoriarty/megadelay/issues"
         CLAP_USE_JUCE_PARAMETER_RANGES ON
+        CLAP_SUPPORTS_CUSTOM_FACTORY 1
     )
 endif()
 
 target_sources(MegaDelay PRIVATE
     src/PluginHostSlot.cpp
+    src/ClapHostFormat.cpp
+    src/ClapPresetDiscovery.cpp
     src/DelayEngine.cpp
     src/DelayEngineRoutingAndTaps.cpp
     src/DelayEngineSafety.cpp

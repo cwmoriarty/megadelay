@@ -650,6 +650,11 @@ void Layer3TapStrip::prepare (double sr, int maxBlock)
         totalApSamples += apStageLen[st];
     }
     allpassBuffer.setSize (2, juce::jmax (64, totalApSamples), false, true, false);
+    const size_t dryBytes   = static_cast<size_t> (drySlotBuffer.getNumChannels() * drySlotBuffer.getNumSamples()) * sizeof (float);
+    const size_t grainBytes = static_cast<size_t> (grainBuffer.getNumChannels() * grainBuffer.getNumSamples()) * sizeof (float);
+    const size_t apBytes    = static_cast<size_t> (allpassBuffer.getNumChannels() * allpassBuffer.getNumSamples()) * sizeof (float);
+    const size_t haasBytes  = static_cast<size_t> (haasBuffer.getNumChannels() * haasBuffer.getNumSamples()) * sizeof (float);
+    cachedBufferBytes.store (dryBytes + grainBytes + apBytes + haasBytes + sizeof (Layer3TapStrip), std::memory_order_release);
 
     smoothGain.reset (sampleRate, 0.02);
     smoothPan.reset (sampleRate, 0.02);
@@ -738,7 +743,8 @@ void Layer3TapStrip::processPlayheadPitchAndReverse (juce::AudioBuffer<float>& b
                                                      int pitchSemitones,
                                                      float detuneCents,
                                                      bool transientReverse,
-                                                     int playheadPitchMode) noexcept
+                                                     int playheadPitchMode,
+                                                     bool keepPitchEngineActive) noexcept
 {
     if (grainBuffer.getNumSamples() < grainBufLen || grainBufLen <= 8)
         return;
@@ -748,11 +754,11 @@ void Layer3TapStrip::processPlayheadPitchAndReverse (juce::AudioBuffer<float>& b
     float* ioL = buf.getWritePointer (0);
     float* ioR = buf.getWritePointer (1);
 
-    const float safeDetune = juce::jlimit (-50.0f, 50.0f, detuneCents);
+    const float safeDetune = juce::jlimit (-100.0f, 100.0f, std::isfinite (detuneCents) ? detuneCents : 0.0f);
     const bool hasDetune = std::abs (safeDetune) > 0.05f;
 
     // Always keep the circular grain buffer warm so enabling Reverse/Pitch/Detune is click-free
-    if (! reverse && ! transientReverse && pitchSemitones == 0 && ! hasDetune)
+    if (! reverse && ! transientReverse && pitchSemitones == 0 && ! hasDetune && ! keepPitchEngineActive)
     {
         for (int i = 0; i < numSamples; ++i)
         {
@@ -802,8 +808,11 @@ void Layer3TapStrip::processPlayheadPitchAndReverse (juce::AudioBuffer<float>& b
             if (pk > transRevSlowEnv * 2.3f + 0.02f && transRevGate < 0.35f)
             {
                 transRevGate = 1.0f;
-                grainPhaseL = 0.0;
-                grainPhaseR = 0.0;
+                if (pitchSemitones == 0 && ! hasDetune)
+                {
+                    grainPhaseL = 0.0;
+                    grainPhaseR = 0.0;
+                }
             }
             transRevSlowEnv = trSlowRel * transRevSlowEnv + (1.0f - trSlowRel) * pk;
             transRevGate *= trGateDecay;
@@ -868,9 +877,10 @@ void Layer3TapStrip::processPlayheadPitchAndReverse (juce::AudioBuffer<float>& b
             const double rateL = 1.0 - signedL;
             const double rateR = 1.0 - signedR;
             const double maxUpRate = juce::jmax (0.0, -juce::jmin (rateL, rateR));
+            const double maxAbsRate = juce::jmax (std::abs (rateL), std::abs (rateR));
             const int effXingFade = juce::jmin (xingFadeLen,
-                                                juce::jmax (32, static_cast<int> ((grainWindowSamples - 192.0)
-                                                                                  / juce::jmax (2.0, maxUpRate + 1.5))));
+                                                juce::jmax (32, static_cast<int> ((grainWindowSamples - 320.0)
+                                                                                  / juce::jmax (2.0, maxUpRate + 2.4 * maxAbsRate + 1.0))));
             const double minD = 16.0 + static_cast<double> (effXingFade) * maxUpRate;
             const double maxD = juce::jmax (minD + 96.0, static_cast<double> (grainWindowSamples) - 64.0);
             const double midD = 0.5 * (minD + maxD);
@@ -1316,10 +1326,11 @@ void Layer3TapStrip::processBlock (juce::AudioBuffer<float>& stereoBuffer,
     }
 
     // 1. Per-tap Playhead Reverse, Transient-Reverse, Pitch & Stereo Micro-Pitch Detune (Grain / Eltro / Xing)
-    const float effDetuneCents = (tapModTarget == 4 && safeTapModDepth > 0.001f)
+    const bool pitchLfoActive = (tapModTarget == 4 && safeTapModDepth > 0.001f);
+    const float effDetuneCents = pitchLfoActive
                                      ? juce::jlimit (-100.0f, 100.0f, detuneCents + tapModVal * 50.0f)
                                      : detuneCents;
-    processPlayheadPitchAndReverse (stereoBuffer, n, reversePlayhead, pitchSemitones, effDetuneCents, transientReverse, playheadPitchMode);
+    processPlayheadPitchAndReverse (stereoBuffer, n, reversePlayhead, pitchSemitones, effDetuneCents, transientReverse, playheadPitchMode, pitchLfoActive);
 
     // 2. Per-tap Filter (with optional Verbos envelope-follower & per-tap LFO cutoff modulation)
     const float maxCutoff = static_cast<float> (sampleRate * 0.45);
