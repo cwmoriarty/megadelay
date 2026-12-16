@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
   <meta name="text-scale" content="scale">
-  <title>MegaDelay MD-1 — Multi-Tap Delay with Per-Tap VST3 &amp; AU Hosting</title>
-  <meta name="description" content="Multi-tap delay plugin (2–16 taps, 1–9000 ms) for macOS, Windows, and Linux (VST3, AU, CLAP, Standalone) where each playhead hosts its own VST3 or AudioUnit effect.">
+  <title>MegaDelay MD-1 — Multi-Tap Delay with Per-Tap VST3, AU &amp; CLAP Hosting</title>
+  <meta name="description" content="Multi-tap delay plugin (2–16 taps, 1–9000 ms) for macOS, Windows, and Linux (VST3, AU, CLAP, Standalone) where each playhead hosts its own VST3, AudioUnit, or CLAP effect.">
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
   <style>
     @property --icon-start {
@@ -543,14 +543,14 @@
       </h1>
 
       <p class="tagline">
-        Multi-tap delay (<code>2–16</code> taps, <code>1–9000 ms</code>) where each playhead hosts its own <strong>VST3</strong> or <strong>AudioUnit</strong> effect.
+        Multi-tap delay (<code>2–16</code> taps, <code>1–9000 ms</code>) where each playhead hosts its own <strong>VST3</strong>, <strong>AudioUnit</strong>, or <strong>CLAP</strong> effect.
       </p>
 
       <div class="install-box">
         <a id="primary-install-btn"
            class="primary-cta icon-start"
            href="https://github.com/cwmoriarty/megadelay/releases/latest/download/MegaDelay-macOS-universal.pkg">
-          <span id="primary-install-label">Download for macOS (v1.10.0)</span>
+          <span id="primary-install-label">Download for macOS (v1.11.0)</span>
         </a>
         <div class="other-platforms" aria-label="Downloads and release links">
           <a id="link-macos" href="https://github.com/cwmoriarty/megadelay/releases/latest/download/MegaDelay-macOS-universal.pkg" hidden>macOS (Universal .pkg)</a>
@@ -636,7 +636,7 @@
 
   <div class="libleft">
     <div class="libleft-brand">👨‍💻 <a href="https://cwmoriarty.com">cwmoriarty.com</a></div>
-    <a class="libleft-updated" href="https://github.com/cwmoriarty/megadelay/commit/b9da4a4f4e8cb9d17b1e329a4fae3dd7fecebafc" target="_blank" rel="noopener noreferrer"><span>Updated</span><span class="tabular">2026-12-14 07:07</span></a>
+    <a class="libleft-updated" href="https://github.com/cwmoriarty/megadelay/commit/bed4c9d2c98d7ec3e424a11b5aaf781cd356bb58" target="_blank" rel="noopener noreferrer"><span>Updated</span><span class="tabular">2026-12-16 07:08</span></a>
   </div>
 
   <script>
@@ -664,9 +664,9 @@
 
       const activate = (os) => {
         const targets = {
-          macos:   { url: macUrl, text: "Download for macOS (v1.10.0)",   card: cardMac, badge: badgeMac, link: linkMac },
-          windows: { url: winUrl, text: "Download for Windows (v1.10.0)", card: cardWin, badge: badgeWin, link: linkWin },
-          linux:   { url: linUrl, text: "Download for Linux (v1.10.0)",   card: cardLin, badge: badgeLin, link: linkLin }
+          macos:   { url: macUrl, text: "Download for macOS (v1.11.0)",   card: cardMac, badge: badgeMac, link: linkMac },
+          windows: { url: winUrl, text: "Download for Windows (v1.11.0)", card: cardWin, badge: badgeWin, link: linkWin },
+          linux:   { url: linUrl, text: "Download for Linux (v1.11.0)",   card: cardLin, badge: badgeLin, link: linkLin }
         };
         for (const [key, item] of Object.entries(targets)) {
           const active = key === os;
