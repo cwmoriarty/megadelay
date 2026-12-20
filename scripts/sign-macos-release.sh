@@ -146,13 +146,20 @@ for bundle in "${BUNDLES[@]}"; do
     BUNDLE_ENTITLEMENTS="${ENTITLEMENTS_PLUGIN}"
   fi
   echo "==> Signing $(basename "${bundle}")..."
-  # Sign any nested helper Mach-O binaries inside Contents/MacOS or Contents/Resources first
+  # Sign nested helper Mach-O binaries (e.g. Contents/Helpers/*) BEFORE signing the main executable/bundle
   while IFS= read -r -d '' macho; do
     codesign ${CODESIGN_KC_ARGS[@]+"${CODESIGN_KC_ARGS[@]}"} --force --timestamp --options runtime \
       --entitlements "${BUNDLE_ENTITLEMENTS}" \
       --sign "${APP_IDENTITY}" \
       "${macho}"
-  done < <(find "${bundle}/Contents" -type f -perm +111 -print0 2>/dev/null)
+  done < <(find "${bundle}/Contents" -type f -perm +111 ! -path "${bundle}/Contents/MacOS/*" -print0 2>/dev/null)
+
+  while IFS= read -r -d '' macho; do
+    codesign ${CODESIGN_KC_ARGS[@]+"${CODESIGN_KC_ARGS[@]}"} --force --timestamp --options runtime \
+      --entitlements "${BUNDLE_ENTITLEMENTS}" \
+      --sign "${APP_IDENTITY}" \
+      "${macho}"
+  done < <(find "${bundle}/Contents/MacOS" -type f -perm +111 -print0 2>/dev/null)
 
   codesign ${CODESIGN_KC_ARGS[@]+"${CODESIGN_KC_ARGS[@]}"} --force --timestamp --options runtime \
     --entitlements "${BUNDLE_ENTITLEMENTS}" \
