@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
   <meta name="text-scale" content="scale">
-  <title>MegaDelay MD-1 — Multi-Tap Delay with Per-Tap VST3, AU &amp; CLAP Hosting</title>
-  <meta name="description" content="Multi-tap delay plugin (2–16 taps, 1–9000 ms) for macOS, Windows, and Linux (VST3, AU, CLAP, Standalone) where each playhead hosts its own VST3, AudioUnit, or CLAP effect.">
+  <title>MegaDelay MD-1 — Multi-Tap Delay with VST3, AU &amp; CLAP Hosting</title>
+  <meta name="description" content="Multi-tap delay plugin (2–16 taps, 1–9000 ms) for macOS, Windows, and Linux (VST3, AU, CLAP, Standalone) with per-tap, feedback-loop, and master-wet VST3, AudioUnit, and CLAP plugin hosting.">
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
   <style>
     @property --icon-start {
@@ -322,6 +322,212 @@
       margin-bottom: 0.55rem;
     }
 
+    /* Visually hidden utility (accessible to screen readers) */
+    .visually-hidden:where(:not(:focus-within, :active)) {
+      position: absolute !important;
+      clip-path: inset(50%) !important;
+      overflow: hidden !important;
+      width: 1px !important;
+      height: 1px !important;
+      margin: -1px !important;
+      padding: 0 !important;
+      border: 0 !important;
+      white-space: nowrap !important;
+    }
+
+    :where(a:any-link, button, input):focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    /* Interface showcase */
+    .view-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem;
+      margin: 0 0 0.9rem;
+    }
+
+    .view-tab,
+    .filter-pill,
+    .rig-more-btn {
+      appearance: none;
+      font: inherit;
+      font-size: 0.85rem;
+      font-weight: 550;
+      min-block-size: 2.15rem;
+      padding: 0.35rem 0.85rem;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+      transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+    }
+
+    .view-tab:hover,
+    .filter-pill:hover,
+    .rig-more-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .view-tab[aria-pressed="true"],
+    .filter-pill[aria-pressed="true"] {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--btn-fg);
+    }
+
+    .ui-figure {
+      margin: 0;
+    }
+
+    .ui-figure[hidden] {
+      display: none;
+    }
+
+    .ui-figure picture {
+      display: block;
+    }
+
+    .ui-figure img {
+      display: block;
+      width: 100%;
+      height: auto;
+      border-radius: 0.65rem;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+    }
+
+    .ui-figure figcaption {
+      margin-top: 0.55rem;
+      font-size: 0.86rem;
+      color: var(--muted);
+    }
+
+    /* Pedal Rigs directory */
+    .rig-controls {
+      display: flex;
+      flex-direction: column;
+      gap: 0.65rem;
+      margin: 0 0 0.85rem;
+    }
+
+    .rig-search-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.65rem;
+    }
+
+    .rig-search {
+      flex: 1 1 16rem;
+      min-block-size: 2.35rem;
+      padding: 0.45rem 0.8rem;
+      font: inherit;
+      font-size: 0.92rem;
+      color: var(--text);
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 0.5rem;
+    }
+
+    .rig-status {
+      margin: 0;
+      font-size: 0.84rem;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .filter-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+    }
+
+    .filter-pill {
+      font-size: 0.8rem;
+      min-block-size: 1.95rem;
+      padding: 0.25rem 0.7rem;
+    }
+
+    @media (pointer: coarse) {
+      .view-tab,
+      .filter-pill,
+      .rig-more-btn,
+      .rig-search {
+        min-block-size: 2.75rem;
+      }
+    }
+
+    .rig-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 15.25rem), 1fr));
+      gap: 0.65rem;
+      margin: 0.75rem 0 0;
+      list-style: none;
+      padding: 0;
+    }
+
+    .rig-card {
+      margin: 0;
+      padding: 0.7rem 0.85rem;
+      border-radius: 0.55rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 0.28rem;
+      content-visibility: auto;
+      contain-intrinsic-size: auto none auto 96px;
+    }
+
+    .rig-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+
+    .rig-name {
+      font-size: 0.9rem;
+      font-weight: 620;
+      color: var(--text);
+    }
+
+    .rig-meta {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.72rem;
+      color: var(--accent);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .rig-sub {
+      margin: 0;
+      font-size: 0.8rem;
+      line-height: 1.45;
+      color: var(--muted);
+    }
+
+    .rig-macros {
+      margin: 0.15rem 0 0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.72rem;
+      color: var(--muted);
+    }
+
+    .rig-more-wrap {
+      margin-top: 0.85rem;
+      display: flex;
+      justify-content: center;
+    }
+
+    .rig-more-wrap[hidden] {
+      display: none;
+    }
+
     /* Preset list grid */
     .preset-grid {
       display: grid;
@@ -543,14 +749,14 @@
       </h1>
 
       <p class="tagline">
-        Multi-tap delay (<code>2–16</code> taps, <code>1–9000 ms</code>) where each playhead hosts its own <strong>VST3</strong>, <strong>AudioUnit</strong>, or <strong>CLAP</strong> effect.
+        Multi-tap delay (<code>2–16</code> taps, <code>1–9000 ms</code>) with per-tap, feedback-loop, and master-wet <strong>VST3</strong>, <strong>AudioUnit</strong>, and <strong>CLAP</strong> hosting.
       </p>
 
       <div class="install-box">
         <a id="primary-install-btn"
            class="primary-cta icon-start"
            href="https://github.com/cwmoriarty/megadelay/releases/latest/download/MegaDelay-macOS-universal.pkg">
-          <span id="primary-install-label">Download for macOS (v1.11.0)</span>
+          <span id="primary-install-label">Download for macOS (v1.12.0)</span>
         </a>
         <div class="other-platforms" aria-label="Downloads and release links">
           <a id="link-macos" href="https://github.com/cwmoriarty/megadelay/releases/latest/download/MegaDelay-macOS-universal.pkg" hidden>macOS (Universal .pkg)</a>
@@ -564,9 +770,47 @@
 
     <hr class="divider">
 
+    <section aria-labelledby="interface-heading">
+      <h2 id="interface-heading">Interface</h2>
+      <div class="view-bar" role="group" aria-label="Interface views">
+        <button type="button" class="view-tab" data-view="rack" aria-pressed="true">Rack</button>
+        <button type="button" class="view-tab" data-view="rig" aria-pressed="false">Stompbox Rig</button>
+        <button type="button" class="view-tab" data-view="loop" aria-pressed="false">Copicat Loop</button>
+      </div>
+
+      <figure class="ui-figure" data-view-panel="rack">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="assets/ui/rack-dark.webp" type="image/webp">
+          <source media="(prefers-color-scheme: light)" srcset="assets/ui/rack-light.webp" type="image/webp">
+          <img src="assets/ui/rack-light.webp" alt="MegaDelay MD-1 rack view showing global controls, Voice drawer, timeline, and six tap strips" width="2480" height="1468" loading="lazy" decoding="async">
+        </picture>
+        <figcaption>Rack view with per-tap FX hosting, Voice drawer, feedback and master inserts, and interactive timeline.</figcaption>
+      </figure>
+
+      <figure class="ui-figure" data-view-panel="rig" hidden>
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="assets/ui/rig-dark.webp" type="image/webp">
+          <source media="(prefers-color-scheme: light)" srcset="assets/ui/rig-light.webp" type="image/webp">
+          <img src="assets/ui/rig-light.webp" alt="MegaDelay MD-1 Stompbox Rig faceplate showing core controls and four mapped macros" width="2240" height="892" loading="lazy" decoding="async">
+        </picture>
+        <figcaption>Stompbox Rig faceplate with 4 mapped macros, quick routing modes, and core lock.</figcaption>
+      </figure>
+
+      <figure class="ui-figure" data-view-panel="loop" hidden>
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="assets/ui/loop-dark.webp" type="image/webp">
+          <source media="(prefers-color-scheme: light)" srcset="assets/ui/loop-light.webp" type="image/webp">
+          <img src="assets/ui/loop-light.webp" alt="MegaDelay MD-1 Copicat tape loop view with eight draggable playheads and live routing cables" width="2480" height="1328" loading="lazy" decoding="async">
+        </picture>
+        <figcaption>Copicat tape loop view with draggable playheads, splice marker, and live routing cables.</figcaption>
+      </figure>
+    </section>
+
+    <hr class="divider">
+
     <section aria-labelledby="presets-heading">
       <h2 id="presets-heading">Built-In Presets</h2>
-      <ul class="preset-grid">
+      <ul class="preset-grid" role="list">
         <li><strong>1. 8-Tap</strong><span> 8-tap rhythmic spread</span></li>
         <li><strong>2. Tape Slap and Echo</strong><span>3-head EP-3 preamp and tape roll-off</span></li>
         <li><strong>3. Echorec 4-Head</strong><span>Tube drive, 4-head drum spacing, and feedback sourced from all taps (sweep)</span></li>
@@ -578,6 +822,32 @@
         <li><strong>9. Resonant Cluster</strong><span>Dragged 8-tap 24 dB bandpass cluster</span></li>
         <li><strong>10. 4-Slot FX Rack</strong><span>NOdelay mixer for 4 plugins</span></li>
       </ul>
+    </section>
+
+    <hr class="divider">
+
+    <section aria-labelledby="rigs-heading">
+      <h2 id="rigs-heading">121 Pedal Rigs</h2>
+      <search class="rig-controls" aria-label="Filter pedal rigs">
+        <div class="rig-search-row">
+          <label for="rig-search" class="visually-hidden">Search 121 pedal rigs</label>
+          <input id="rig-search" class="rig-search" type="search" placeholder="Search rigs, circuits, or macros (e.g. Meraki, oil can, BBD, shimmer)">
+          <p id="rig-status" class="rig-status" aria-live="polite" aria-atomic="true">Showing 121 of 121 rigs</p>
+        </div>
+        <div class="filter-row" role="group" aria-label="Rig categories">
+          <button type="button" class="filter-pill" data-cat="All" aria-pressed="true">All (121)</button>
+          <button type="button" class="filter-pill" data-cat="Analog &amp; BBD" aria-pressed="false">Analog &amp; BBD (27)</button>
+          <button type="button" class="filter-pill" data-cat="Tape &amp; Drum" aria-pressed="false">Tape &amp; Drum (17)</button>
+          <button type="button" class="filter-pill" data-cat="Digital &amp; Studio Rack" aria-pressed="false">Digital &amp; Studio Rack (29)</button>
+          <button type="button" class="filter-pill" data-cat="Ambient, Pitch &amp; Multi-Tap" aria-pressed="false">Ambient, Pitch &amp; Multi-Tap (23)</button>
+          <button type="button" class="filter-pill" data-cat="Modulation &amp; Chaos" aria-pressed="false">Modulation &amp; Chaos (10)</button>
+          <button type="button" class="filter-pill" data-cat="Experimental &amp; Lab" aria-pressed="false">Experimental &amp; Lab (15)</button>
+        </div>
+      </search>
+      <ul id="rig-grid" class="rig-grid" role="list"></ul>
+      <div id="rig-more-wrap" class="rig-more-wrap" hidden>
+        <button type="button" id="rig-toggle-all" class="rig-more-btn">Show all 121 rigs</button>
+      </div>
     </section>
 
     <hr class="divider">
@@ -636,8 +906,10 @@
 
   <div class="libleft">
     <div class="libleft-brand">👨‍💻 <a href="https://cwmoriarty.com">cwmoriarty.com</a></div>
-    <a class="libleft-updated" href="https://github.com/cwmoriarty/megadelay/commit/bed4c9d2c98d7ec3e424a11b5aaf781cd356bb58" target="_blank" rel="noopener noreferrer"><span>Updated</span><span class="tabular">2026-12-16 07:08</span></a>
+    <a class="libleft-updated" href="https://github.com/cwmoriarty/megadelay/commit/d55c78956e2dbb2a85e480d41d397048de8faff0" target="_blank" rel="noopener noreferrer"><span>Updated</span><span class="tabular">2026-12-19 22:33</span></a>
   </div>
+
+  <script type="application/json" id="rig-data">[{"id":1,"name":"Dual MN3005 BBD","subtitle":"Walrus Meraki-inspired dual analog stereo BBD","category":"Analog & BBD","taps":2,"timeMs":390,"macros":["Swirl","Phase","Tone","Drive"]},{"id":2,"name":"Cross-BBD Chaos","subtitle":"Flower Dahlia-inspired dual cross-mod BBD","category":"Analog & BBD","taps":4,"timeMs":360,"macros":["Cross","Mod","Chaos","Tone"]},{"id":3,"name":"Dual Series Halo","subtitle":"Keeley Halo-inspired dual series Memory Man","category":"Analog & BBD","taps":4,"timeMs":440,"macros":["Halo","Mod","Tone","Drive"]},{"id":4,"name":"Dark Oil Can","subtitle":"OBNE Black Fountain & Tel-Ray oil-can echo","category":"Modulation & Chaos","taps":3,"timeMs":410,"macros":["Fluid","Wah","Grit","Tone"]},{"id":5,"name":"Multi-Tap Hazarai","subtitle":"EHX Hazarai-inspired multi-tap & reverse","category":"Ambient, Pitch & Multi-Tap","taps":6,"timeMs":520,"macros":["Decay","Mod","Reverse","Filter"]},{"id":6,"name":"Rubberneck Analog","subtitle":"DOD Rubberneck-inspired BBD with FX loop","category":"Analog & BBD","taps":2,"timeMs":370,"macros":["Gain","Tone","Mod","Rubber"]},{"id":7,"name":"Vintage DMM Chorus","subtitle":"EHX Deluxe Memory Man-inspired BBD chorus","category":"Analog & BBD","taps":2,"timeMs":420,"macros":["Chorus","Drive","Tone","Age"]},{"id":8,"name":"Meet Maude Dark BBD","subtitle":"Fairfield Meet Maude-inspired dark random BBD","category":"Analog & BBD","taps":2,"timeMs":430,"macros":["Drift","Random","Tone","Grit"]},{"id":9,"name":"Sending V2 Chaos","subtitle":"EAE Sending V2-inspired preamp & Lorenz BBD","category":"Analog & BBD","taps":3,"timeMs":400,"macros":["Preamp","Chaos","HiCut","LoCut"]},{"id":10,"name":"Replica Warm Tap","subtitle":"T-Rex Replica-inspired warm brown-tone tap","category":"Analog & BBD","taps":2,"timeMs":410,"macros":["Brown","Warmth","Spread","Mod"]},{"id":11,"name":"Zen Tube Filter","subtitle":"Erica Zen Delay-inspired tube & 24dB filter","category":"Analog & BBD","taps":3,"timeMs":350,"macros":["Tube","Cutoff","Res","Dub"]},{"id":12,"name":"VRS23 Matrix Flange","subtitle":"Dynacord VRS23/TAM21-inspired vertical BBD","category":"Analog & BBD","taps":4,"timeMs":240,"macros":["Matrix","Rate","Smear","Tone"]},{"id":13,"name":"Time Modulator TZ","subtitle":"Marshall 5002-inspired through-zero BBD flange","category":"Analog & BBD","taps":2,"timeMs":180,"macros":["Depth","Rate","Regen","Width"]},{"id":14,"name":"Dimension D Space","subtitle":"Roland SDD-320-inspired motionless BBD chorus","category":"Analog & BBD","taps":2,"timeMs":42,"macros":["Mode","Spread","Detune","Tone"]},{"id":15,"name":"Echorec 4-Head Drum","subtitle":"Binson Echorec-inspired 4-head magnetic drum","category":"Tape & Drum","taps":4,"timeMs":420,"macros":["Swell","Tube","Tone","Wow"]},{"id":16,"name":"Copicat 3-Head Loop","subtitle":"Watkins WEM Copicat-inspired endless tape loop","category":"Tape & Drum","taps":3,"timeMs":380,"macros":["Splice","Drive","Flutter","Tone"]},{"id":17,"name":"Echoplex EP-3 Tape","subtitle":"Echoplex EP-3-inspired FET preamp tape echo","category":"Tape & Drum","taps":2,"timeMs":340,"macros":["Preamp","Age","Wow","Tone"]},{"id":18,"name":"Volante Drum & Tape","subtitle":"Strymon Volante/El Capistan-inspired 4-head","category":"Tape & Drum","taps":4,"timeMs":460,"macros":["Mech","Wear","Spring","Spacing"]},{"id":19,"name":"T-120 Videotape","subtitle":"Demedash T-120-inspired VHS scrape & glide","category":"Tape & Drum","taps":2,"timeMs":390,"macros":["Tape","Glide","Random","Quality"]},{"id":20,"name":"EchoBoy Studio Tape","subtitle":"Soundtoys EchoBoy/ATR-102-inspired groove tape","category":"Tape & Drum","taps":4,"timeMs":440,"macros":["Groove","Feel","Accent","Sat"]},{"id":21,"name":"Tape T Burned Oxide","subtitle":"Ezhi & Aka Tape T-inspired burned oxide & trem","category":"Tape & Drum","taps":3,"timeMs":410,"macros":["Burn","RevTrem","Wobble","Tone"]},{"id":22,"name":"Taken Direct Loop","subtitle":"Pladask Taken-inspired direct loop & warble","category":"Tape & Drum","taps":2,"timeMs":460,"macros":["Warble","Random","Tone","Grit"]},{"id":23,"name":"Prime Time 12-Bit","subtitle":"Lexicon Prime Time/PCM 70-inspired 12-bit rack","category":"Digital & Studio Rack","taps":4,"timeMs":480,"macros":["VCO","Diffuse","RecPan","Filter"]},{"id":24,"name":"SDD-3000 Preamp","subtitle":"Korg SDD-3000-inspired hot preamp & sweep mod","category":"Digital & Studio Rack","taps":2,"timeMs":375,"macros":["Preamp","Mod","Sweep","HiCut"]},{"id":25,"name":"2290 Dynamic Duck","subtitle":"TC 2290/Flashback-inspired ducked stereo rack","category":"Digital & Studio Rack","taps":2,"timeMs":400,"macros":["Duck","PanMod","Mash","Tone"]},{"id":26,"name":"SDE-3000 & Tera","subtitle":"Boss SDE-3000 & TE-2-inspired warm dispersion","category":"Digital & Studio Rack","taps":4,"timeMs":420,"macros":["Spread","Mod","Tone","Swell"]},{"id":27,"name":"DPS-D7 Surgical EQ","subtitle":"Sony DPS-D7-inspired high-Q EQ & autopan rack","category":"Digital & Studio Rack","taps":4,"timeMs":430,"macros":["EqFreq","EqQ","EqGain","AutoPan"]},{"id":28,"name":"Quadraverb 10-Bit","subtitle":"Alesis Quadraverb-inspired 10-bit swell echo","category":"Digital & Studio Rack","taps":6,"timeMs":480,"macros":["Swell","AutoPan","Diffuse","Tone"]},{"id":29,"name":"Effectron II ADM","subtitle":"DeltaLab Effectron II-inspired 1-bit ADM rack","category":"Digital & Studio Rack","taps":2,"timeMs":340,"macros":["VCO","Mod","Crunch","Filter"]},{"id":30,"name":"H3000 UltraTap","subtitle":"Eventide H3000/UltraTap-inspired micro-pitch","category":"Digital & Studio Rack","taps":8,"timeMs":500,"macros":["Detune","Taper","Slurm","Spread"]},{"id":31,"name":"Echosystem Dual","subtitle":"Empress Echosystem-inspired dual-engine 2xN","category":"Digital & Studio Rack","taps":4,"timeMs":420,"macros":["Thing1","Thing2","Tone","Drive"]},{"id":32,"name":"DL4 Sweep & Euclid","subtitle":"Line 6 DL4/Echo Pro-inspired CrissX sweep","category":"Digital & Studio Rack","taps":4,"timeMs":410,"macros":["Sweep","LoRes","Tweak","Tone"]},{"id":33,"name":"4ms Dual Looper","subtitle":"4ms DLD-inspired dual clock-ratio looping delay","category":"Digital & Studio Rack","taps":2,"timeMs":500,"macros":["Cross","Reverse","Filter","Drift"]},{"id":34,"name":"Afterneath Cluster","subtitle":"EQD Afterneath/Rainbow-inspired cavern cluster","category":"Ambient, Pitch & Multi-Tap","taps":10,"timeMs":480,"macros":["Drag","Diffuse","Magic","Damp"]},{"id":35,"name":"Polymoon Barber Wash","subtitle":"Meris Polymoon-inspired barberpole & dimension","category":"Ambient, Pitch & Multi-Tap","taps":6,"timeMs":460,"macros":["Dim","Barber","Rate","Flange"]},{"id":36,"name":"Solis Crossover","subtitle":"GFI Solis Ventus-inspired split-band shimmer","category":"Ambient, Pitch & Multi-Tap","taps":6,"timeMs":520,"macros":["Xover","SubOct","Shim","Tone"]},{"id":37,"name":"Joshua Triple Octave","subtitle":"MXR Joshua-inspired dark BBD & 3-octave choir","category":"Ambient, Pitch & Multi-Tap","taps":4,"timeMs":460,"macros":["SubOct","Up1Oct","Up2Oct","Mod"]},{"id":38,"name":"TimeBender Harmony","subtitle":"DigiTech TimeBender-inspired diatonic repeats","category":"Ambient, Pitch & Multi-Tap","taps":4,"timeMs":420,"macros":["Voice","Spread","Mod","Swell"]},{"id":39,"name":"Nemesis Helix Rev","subtitle":"Source Audio Nemesis-inspired reverse octave","category":"Ambient, Pitch & Multi-Tap","taps":4,"timeMs":480,"macros":["Helix","Spread","Degrade","Tone"]},{"id":40,"name":"ChowMatrix Tree","subtitle":"ChowMatrix-inspired branching multi-tap tree","category":"Ambient, Pitch & Multi-Tap","taps":8,"timeMs":460,"macros":["Spread","Filter","Taper","Mod"]},{"id":41,"name":"MultiTap FX Rack","subtitle":"Steinberg MultiTap-inspired 6-slot VST host","category":"Ambient, Pitch & Multi-Tap","taps":6,"timeMs":440,"macros":["Macro","Taper","Filter","Width"]},{"id":42,"name":"Valhalla Ghost Mod","subtitle":"Valhalla Delay/UberMod-inspired Ghost & OverMod","category":"Ambient, Pitch & Multi-Tap","taps":4,"timeMs":480,"macros":["Ghost","OverMod","Diffuse","Tone"]},{"id":43,"name":"Raster 2 Spiral","subtitle":"Red Panda Raster 2-inspired feedback Hz spiral","category":"Modulation & Chaos","taps":2,"timeMs":380,"macros":["Shift","ShiftMix","Reverse","Filter"]},{"id":44,"name":"Bode Linear Shift","subtitle":"Bode-inspired Hilbert SSB linear Hz shifter","category":"Modulation & Chaos","taps":2,"timeMs":190,"macros":["Coarse","Mix","Ghost","Tone"]},{"id":45,"name":"Echo Degrader Static","subtitle":"Industrialectric-inspired clock degrade static","category":"Modulation & Chaos","taps":2,"timeMs":360,"macros":["Degrade","Stability","Drive","Tone"]},{"id":46,"name":"Wow & Flutter Warp","subtitle":"Snazzy FX-inspired envelope tape-eating warp","category":"Modulation & Chaos","taps":2,"timeMs":340,"macros":["Warp","Thresh","Flutter","Tone"]},{"id":47,"name":"Reel ADT & STEED","subtitle":"Abbey Road-inspired negative ADT & RS127 EQ","category":"Experimental & Lab","taps":2,"timeMs":160,"macros":["Offset","Varispd","STEED","Tape"]},{"id":48,"name":"DMX 15-80S Xing","subtitle":"AMS DMX 15-80S-inspired zero-crossing pitch","category":"Experimental & Lab","taps":2,"timeMs":240,"macros":["Detune","Stereo","Tone","Mod"]},{"id":49,"name":"Eltro Rotary Drum","subtitle":"Eltro Mark II-inspired 4-head rotary pitch","category":"Experimental & Lab","taps":2,"timeMs":280,"macros":["Detune","Motor","Tone","Splice"]},{"id":50,"name":"Publison DHM 89","subtitle":"Publison DHM 89-inspired dual Xing harmonizer","category":"Experimental & Lab","taps":4,"timeMs":320,"macros":["Detune","Reverse","Diffuse","Tone"]},{"id":51,"name":"Satin 7.5 IPS Tape","subtitle":"u-he Satin-inspired IPS gap, azimuth & Dolby A","category":"Tape & Drum","taps":4,"timeMs":390,"macros":["Azimuth","Xtalk","Drive","Wear"]},{"id":52,"name":"Cooper Time Cube","subtitle":"UREI 920-inspired 14/16/30ms garden-hose tube","category":"Experimental & Lab","taps":2,"timeMs":16,"macros":["TubeMix","Drive","STEED","Tone"]},{"id":53,"name":"BD-80S Loop Edit","subtitle":"Bel BD-80S-inspired 1V/Oct & 300ms splice trim","category":"Experimental & Lab","taps":2,"timeMs":420,"macros":["TrimSt","TrimEnd","Pitch","Tone"]},{"id":54,"name":"Habit & MOOD Memory","subtitle":"Chase Bliss-inspired 3-min memory & micro-loop","category":"Experimental & Lab","taps":4,"timeMs":440,"macros":["Scan","Micro","Drop","Tone"]},{"id":55,"name":"Loupe Buffer Jump","subtitle":"Glou-Glou Loupe-inspired click-free buffer jumps","category":"Experimental & Lab","taps":4,"timeMs":460,"macros":["JumpPrb","JumpHz","Trim","Tone"]},{"id":56,"name":"SL-20 Step Slicer","subtitle":"Boss SL-20-inspired 16-step stereo audio slicer","category":"Modulation & Chaos","taps":4,"timeMs":360,"macros":["Depth","Rate","Attack","Tone"]},{"id":57,"name":"Stretch Weaver","subtitle":"Drolo Stamme[n]-inspired cross-tap grain weave","category":"Experimental & Lab","taps":4,"timeMs":480,"macros":["Weave","Stutter","Drop","Tone"]},{"id":58,"name":"Microcosm Mosaic","subtitle":"Hologram Microcosm-inspired granular mosaic","category":"Ambient, Pitch & Multi-Tap","taps":6,"timeMs":540,"macros":["Activity","Shape","Space","Filter"]},{"id":59,"name":"Count to 5 Scanner","subtitle":"Montreal Assembly-inspired quantized tap scan","category":"Experimental & Lab","taps":6,"timeMs":400,"macros":["ScanHz","Dir","Len","Tone"]},{"id":60,"name":"Thyme+ Robot Seq","subtitle":"Bastl Thyme+/Basil-inspired Robot & 2x Blur","category":"Experimental & Lab","taps":4,"timeMs":340,"macros":["Robot","RobRate","Blur","Tone"]},{"id":61,"name":"Echo Dream 2 Fuzz","subtitle":"DBA Echo Dream 2-inspired PT2399 + master fuzz","category":"Modulation & Chaos","taps":2,"timeMs":360,"macros":["Fuzz","ModDep","ModSpd","Tone"]},{"id":62,"name":"Cosmos Prime Drift","subtitle":"SOMA Cosmos/Lyra-8-inspired prime drift & FM","category":"Ambient, Pitch & Multi-Tap","taps":8,"timeMs":920,"macros":["Drift","SelfFM","Blur","Drive"]},{"id":63,"name":"Space Station 282","subtitle":"Ursa Major SST-282-inspired 16-tap early room","category":"Digital & Studio Rack","taps":16,"timeMs":260,"macros":["Audition","Broken","Width","Tone"]},{"id":64,"name":"Supermassive Warp","subtitle":"Valhalla Supermassive-inspired warped echo cloud","category":"Ambient, Pitch & Multi-Tap","taps":8,"timeMs":560,"macros":["Warp","Density","Mod","Tone"]},{"id":65,"name":"Taps & Portals","subtitle":"Lunacy-inspired tuned tap bank & nested portals","category":"Ambient, Pitch & Multi-Tap","taps":8,"timeMs":420,"macros":["ResMix","Portals","RetDly","TapeFx"]},{"id":66,"name":"Karplus 1V/Oct Comb","subtitle":"Mimeophon/Rainmaker-inspired 1V/Oct modal string","category":"Experimental & Lab","taps":2,"timeMs":180,"macros":["Pitch","Decay","Color","Modal"]},{"id":67,"name":"Raw 512-Stage BBD","subtitle":"Doepfer A-188-1-inspired raw BBD & clock bleed","category":"Analog & BBD","taps":2,"timeMs":220,"macros":["Bleed","Mod","Drive","Tone"]},{"id":68,"name":"Spring Tank Echo","subtitle":"Magneto/Fusion-inspired spring drip & tube sub","category":"Tape & Drum","taps":4,"timeMs":380,"macros":["Spring","TubeSub","Age","Tone"]},{"id":69,"name":"Data Bender CD-Skip","subtitle":"Qu-Bit/Tyme Sefari-inspired CD-skip & A-Law RAM","category":"Modulation & Chaos","taps":4,"timeMs":320,"macros":["Skip","Bend","Scrub","Tone"]},{"id":70,"name":"Morphagene Splice","subtitle":"Morphagene/Strega-inspired reel genes & Chroma","category":"Experimental & Lab","taps":4,"timeMs":460,"macros":["Gene","Spar","Chroma","Wear"]},{"id":71,"name":"Dual Channel Digital","subtitle":"Joyo / Wave-X D-SEED 4-mode copy/analog/mod/reverse delay","category":"Digital & Studio Rack","taps":2,"timeMs":380,"macros":["Analog","Mod","Reverse","Spread"]},{"id":72,"name":"Waza 300ms Analog","subtitle":"Boss DM-2 / DM-2W-inspired MN3005 BBD echo","category":"Analog & BBD","taps":2,"timeMs":295,"macros":["Custom","Warmth","Slew","Spread"]},{"id":73,"name":"12-Mode 8-Chip BBD","subtitle":"Boss DM-101-inspired 8-BBD multi-head analog delay","category":"Analog & BBD","taps":4,"timeMs":410,"macros":["Mod","Var","Tone","Drive"]},{"id":74,"name":"Dark Carbon BBD","subtitle":"MXR Carbon Copy / Deluxe-inspired dark BBD echo","category":"Analog & BBD","taps":2,"timeMs":360,"macros":["Bright","Mod","Drive","Width"]},{"id":75,"name":"Nine-Chip 900ms BBD","subtitle":"Ibanez AD-9 / AD-999-inspired warm multi-chip BBD","category":"Analog & BBD","taps":2,"timeMs":460,"macros":["Tone","Bloom","Slew","Mod"]},{"id":76,"name":"Bright 300ms Slap","subtitle":"Way Huge Aqua-Puss-inspired punchy analog slapback","category":"Analog & BBD","taps":2,"timeMs":135,"macros":["Snap","Drive","Slap","Bleed"]},{"id":77,"name":"Moogerfooger BBD","subtitle":"Moog MF-104M-inspired lush drive & LFO BBD","category":"Analog & BBD","taps":2,"timeMs":480,"macros":["Drive","LFO","Spill","Shape"]},{"id":78,"name":"Red Knob RKM BBD","subtitle":"Chase Bliss Tonal Recall RKM-inspired dual-MN3005 BBD","category":"Analog & BBD","taps":2,"timeMs":430,"macros":["Tone","Mod","Ramp","Drive"]},{"id":79,"name":"Discovery Sculpt BBD","subtitle":"Suhr Discovery-inspired sculpted filter analog BBD","category":"Analog & BBD","taps":2,"timeMs":400,"macros":["HiCut","LoCut","Mod","Drive"]},{"id":80,"name":"Memory Lane Tilt","subtitle":"Diamond Memory Lane 2 / Jr.-inspired tilt-EQ analog delay","category":"Analog & BBD","taps":2,"timeMs":415,"macros":["Tilt","Mod","Warmth","Spread"]},{"id":81,"name":"Panther Roast BBD","subtitle":"JHS Panther Cub V2-inspired warm modulated BBD","category":"Analog & BBD","taps":2,"timeMs":425,"macros":["Roast","Mod","Ratio","Width"]},{"id":82,"name":"Dark 616 Vibrato","subtitle":"Malekko Ekko 616-inspired compact modulated BBD","category":"Analog & BBD","taps":2,"timeMs":340,"macros":["Depth","Speed","Dark","Bleed"]},{"id":83,"name":"Vapor Trail Runaway","subtitle":"Seymour Duncan Vapor Trail Deluxe-inspired runaway BBD","category":"Analog & BBD","taps":2,"timeMs":410,"macros":["Mod","Runaway","Tone","Duck"]},{"id":84,"name":"Space Echo 201 Spring","subtitle":"Roland RE-201 / Boss RE-202-inspired 3-head tape & spring","category":"Tape & Drum","taps":3,"timeMs":395,"macros":["Spring","TapeAge","Preamp","Tone"]},{"id":85,"name":"Dual-Deck Tape Lag","subtitle":"Strymon Deco-inspired studio tape lag & saturation","category":"Tape & Drum","taps":2,"timeMs":165,"macros":["Sat","Wobble","Lag","Tone"]},{"id":86,"name":"Flanged Tape SOS","subtitle":"Keeley Eccos-inspired stereo flanged tape echo","category":"Tape & Drum","taps":2,"timeMs":390,"macros":["Flange","Tone","Tape","Duck"]},{"id":87,"name":"All-Tube Tape Loop","subtitle":"Fulltone Tube Tape Echo-inspired tube preamp tape delay","category":"Tape & Drum","taps":2,"timeMs":365,"macros":["Tube","Tone","Flutter","Motor"]},{"id":88,"name":"Chrome Cassette Dual","subtitle":"T-Rex Replicator-inspired dual-head cassette tape echo","category":"Tape & Drum","taps":2,"timeMs":375,"macros":["Chorus","Cassette","Sat","Tone"]},{"id":89,"name":"Dual Transport Bleed","subtitle":"EQD Disaster Transport Sr.-inspired dual modulated bleed","category":"Tape & Drum","taps":4,"timeMs":420,"macros":["Bleed","Mod","Reverb","Tone"]},{"id":90,"name":"Organic Flutter Tape","subtitle":"Skreddy Echo-inspired warm flutter tape echo","category":"Tape & Drum","taps":2,"timeMs":385,"macros":["Flutter","Tone","Age","Spread"]},{"id":91,"name":"Bucket-Loss Multi BBD","subtitle":"Strymon Brig-inspired multi-voiced bucket-loss BBD","category":"Analog & BBD","taps":2,"timeMs":410,"macros":["BktLoss","Filter","Mod","Drive"]},{"id":92,"name":"Stutter Hold Digital","subtitle":"Boss DD-2 / DD-3 / DD-3T-inspired classic 12-bit hold delay","category":"Digital & Studio Rack","taps":2,"timeMs":340,"macros":["Hold","Tone","Bit12","Spread"]},{"id":93,"name":"Compact Glitch & Warm","subtitle":"Boss DD-7 / DD-8-inspired warm/glitch digital echo","category":"Digital & Studio Rack","taps":2,"timeMs":390,"macros":["Warm","Glitch","Mod","Shimmer"]},{"id":94,"name":"Giga Twist & Smooth","subtitle":"Boss DD-20-inspired dual-head smooth & twist digital delay","category":"Digital & Studio Rack","taps":4,"timeMs":420,"macros":["Smooth","Twist","Mod","Tone"]},{"id":95,"name":"PDS 8-Sec Lo-Bit","subtitle":"DigiTech PDS 1002 / 8000-inspired lo-bit sampling delay","category":"Digital & Studio Rack","taps":2,"timeMs":520,"macros":["LoBit","HalfSpd","Hold","Tone"]},{"id":96,"name":"Obscura Altered Echo","subtitle":"DigiTech Obscura-inspired degraded tape & lo-fi altered echo","category":"Digital & Studio Rack","taps":2,"timeMs":405,"macros":["Degrade","Tone","Mod","Reverse"]},{"id":97,"name":"Cult Oscillating Echo","subtitle":"Ibanez DE7-inspired warm oscillating echo mode","category":"Digital & Studio Rack","taps":2,"timeMs":370,"macros":["EchoMode","Darken","Slew","Spread"]},{"id":98,"name":"Compact Lo-Fi 87","subtitle":"Walrus Audio ARP-87-inspired compact lo-fi & slap digital","category":"Digital & Studio Rack","taps":2,"timeMs":355,"macros":["Dampen","X-Mod","LoFi","Width"]},{"id":99,"name":"Mako Dual Spread","subtitle":"Walrus Audio Mako D1 V2-inspired stereo attack digital","category":"Digital & Studio Rack","taps":2,"timeMs":410,"macros":["Attack","Age","Mod","Spread"]},{"id":100,"name":"Grand Canyon Multi","subtitle":"EHX Canyon / Grand Canyon-inspired multi-tap & octave echo","category":"Digital & Studio Rack","taps":4,"timeMs":415,"macros":["Octave","Mod","Shimmer","Tone"]},{"id":101,"name":"Caverns Spring & Shimmer","subtitle":"Keeley Caverns V2-inspired modulated delay & shimmer spring","category":"Ambient, Pitch & Multi-Tap","taps":2,"timeMs":430,"macros":["Spring","Shimmer","Mod","Warmth"]},{"id":102,"name":"Twelve-Machine Studio","subtitle":"Strymon TimeLine-inspired dual-band dTape & Ice studio echo","category":"Digital & Studio Rack","taps":4,"timeMs":425,"macros":["Smear","Grit","Ice","Filter"]},{"id":103,"name":"Dual 32-Bit Pattern","subtitle":"Boss DD-500-inspired dual-line 32-bit pattern delay","category":"Digital & Studio Rack","taps":4,"timeMs":400,"macros":["Pattern","Mod","Duck","Tone"]},{"id":104,"name":"Dual Band FilterPong","subtitle":"Eventide TimeFactor-inspired dual resonant filter ping-pong","category":"Digital & Studio Rack","taps":4,"timeMs":415,"macros":["Filter","Xnob","Mod","Tone"]},{"id":105,"name":"Modular Preamp & Pitch","subtitle":"Meris LVX-inspired modular preamp, pitch & granular echo","category":"Ambient, Pitch & Multi-Tap","taps":4,"timeMs":435,"macros":["Preamp","Pitch","Mod","Space"]},{"id":106,"name":"Flight Time Precision","subtitle":"Free The Tone FT-2Y-inspired precision hi-fi studio delay","category":"Digital & Studio Rack","taps":2,"timeMs":390,"macros":["HiCut","LoCut","Mod","Duck"]},{"id":107,"name":"Hybrid Multiplier Rose","subtitle":"Eventide Rose-inspired hybrid clock-multiplier delay","category":"Digital & Studio Rack","taps":2,"timeMs":380,"macros":["Mult","Mod","Filter","Reverse"]},{"id":108,"name":"Ten-Mode Morph Rewind","subtitle":"Alexander Rewind-inspired multi-voice morphing digital echo","category":"Digital & Studio Rack","taps":4,"timeMs":405,"macros":["Filter","Mod","Tweak","Pitch"]},{"id":109,"name":"Granular Chop & Freeze","subtitle":"Red Panda Particle 2-inspired granular chop & pitch delay","category":"Experimental & Lab","taps":4,"timeMs":360,"macros":["Chop","Density","Pitch","Reverse"]},{"id":110,"name":"Multi-Dir Mode C","subtitle":"Chase Bliss Reverse Mode C-inspired forward/reverse/octave taps","category":"Ambient, Pitch & Multi-Tap","taps":4,"timeMs":430,"macros":["RevMix","OctUp","Seq","Tone"]},{"id":111,"name":"Avalanche Plate Swell","subtitle":"EQD Avalanche Run-inspired reverse swell & ambient wash","category":"Ambient, Pitch & Multi-Tap","taps":2,"timeMs":460,"macros":["Reverb","Swell","Reverse","Tone"]},{"id":112,"name":"Dispatch Master Wash","subtitle":"EQD Dispatch Master-inspired pristine delay & hall wash","category":"Ambient, Pitch & Multi-Tap","taps":2,"timeMs":420,"macros":["Reverb","Wash","Tone","Spread"]},{"id":113,"name":"Double-Speed Minim","subtitle":"OBNE Minim-inspired double-speed reverse & harmonic wash","category":"Ambient, Pitch & Multi-Tap","taps":4,"timeMs":440,"macros":["Rev2x","Wash","Harm","Tone"]},{"id":114,"name":"Baklengs Clock Stretch","subtitle":"Pladask Elektrisk Baklengs-inspired clock-stretched reverse","category":"Experimental & Lab","taps":4,"timeMs":470,"macros":["Clock","Stretch","Reverse","Mod"]},{"id":115,"name":"Dual Reverse Lore","subtitle":"Walrus Audio Lore-inspired dual reverse soundscape generator","category":"Ambient, Pitch & Multi-Tap","taps":4,"timeMs":480,"macros":["Reverse","Octave","Space","Mod"]},{"id":116,"name":"3-Voice Key Harmony","subtitle":"Meris Hedra-inspired 3-voice scale-quantized pitch delay","category":"Ambient, Pitch & Multi-Tap","taps":3,"timeMs":385,"macros":["Micro","Glide","Space","Tone"]},{"id":117,"name":"Kilobyte Havoc PT2399","subtitle":"Caroline Kilobyte / Megabyte-inspired driven PT2399 havoc","category":"Modulation & Chaos","taps":2,"timeMs":390,"macros":["Attack","Mod","Havoc","Tone"]},{"id":118,"name":"Clari-Not Envelope Fuzz","subtitle":"Mid-Fi Clari(not)-inspired envelope-warped fuzz delay","category":"Modulation & Chaos","taps":2,"timeMs":345,"macros":["Track","Fuzz","Chaos","Tone"]},{"id":119,"name":"Deep Blue Amp Echo","subtitle":"Mad Professor Deep Blue Delay-inspired natural amp-voiced echo","category":"Analog & BBD","taps":2,"timeMs":365,"macros":["Tone","Warmth","Slew","Spread"]},{"id":120,"name":"12-Bit Trigger Sampler","subtitle":"Boss DSD-2 / DSD-3-inspired 12-bit triggered jump sampler","category":"Digital & Studio Rack","taps":2,"timeMs":360,"macros":["Trig","Thresh","LoBit","Tone"]},{"id":121,"name":"Cirrus S&H Ambient","subtitle":"KMA Machines Cirrus-inspired S&H filter & shimmer ambient","category":"Ambient, Pitch & Multi-Tap","taps":4,"timeMs":445,"macros":["S&H","Reverb","Shimmer","Sens"]}]</script>
 
   <script>
     (function detectPlatformAndConfigureDownload() {
@@ -664,9 +936,9 @@
 
       const activate = (os) => {
         const targets = {
-          macos:   { url: macUrl, text: "Download for macOS (v1.11.0)",   card: cardMac, badge: badgeMac, link: linkMac },
-          windows: { url: winUrl, text: "Download for Windows (v1.11.0)", card: cardWin, badge: badgeWin, link: linkWin },
-          linux:   { url: linUrl, text: "Download for Linux (v1.11.0)",   card: cardLin, badge: badgeLin, link: linkLin }
+          macos:   { url: macUrl, text: "Download for macOS (v1.12.0)",   card: cardMac, badge: badgeMac, link: linkMac },
+          windows: { url: winUrl, text: "Download for Windows (v1.12.0)", card: cardWin, badge: badgeWin, link: linkWin },
+          linux:   { url: linUrl, text: "Download for Linux (v1.12.0)",   card: cardLin, badge: badgeLin, link: linkLin }
         };
         for (const [key, item] of Object.entries(targets)) {
           const active = key === os;
@@ -690,6 +962,136 @@
       } else {
         activate("macos");
       }
+    })();
+
+    (function initInterfaceSwitcher() {
+      const buttons = document.querySelectorAll(".view-tab");
+      const panels = document.querySelectorAll("[data-view-panel]");
+      for (const btn of buttons) {
+        btn.addEventListener("click", () => {
+          const target = btn.dataset.view;
+          for (const b of buttons) {
+            b.setAttribute("aria-pressed", String(b.dataset.view === target));
+          }
+          for (const p of panels) {
+            if (p.dataset.viewPanel === target) {
+              p.removeAttribute("hidden");
+            } else {
+              p.setAttribute("hidden", "");
+            }
+          }
+        });
+      }
+    })();
+
+    (function initRigDirectory() {
+      const dataEl = document.getElementById("rig-data");
+      const grid = document.getElementById("rig-grid");
+      const input = document.getElementById("rig-search");
+      const status = document.getElementById("rig-status");
+      const pills = document.querySelectorAll(".filter-pill");
+      const moreWrap = document.getElementById("rig-more-wrap");
+      const moreBtn = document.getElementById("rig-toggle-all");
+      if (!dataEl || !grid || !input || !status) return;
+
+      let rigs = [];
+      try {
+        rigs = JSON.parse(dataEl.textContent || "[]");
+      } catch {
+        return;
+      }
+
+      const INITIAL_LIMIT = 12;
+      let activeCat = "All";
+      let expanded = false;
+      let statusTimer = 0;
+
+      const makeCard = (r) => {
+        const li = document.createElement("li");
+        li.className = "rig-card";
+
+        const head = document.createElement("div");
+        head.className = "rig-head";
+
+        const name = document.createElement("span");
+        name.className = "rig-name";
+        name.textContent = r.name;
+
+        const meta = document.createElement("span");
+        meta.className = "rig-meta";
+        meta.textContent = `${r.taps}T · ${r.timeMs}ms`;
+
+        head.append(name, meta);
+
+        const sub = document.createElement("p");
+        sub.className = "rig-sub";
+        sub.textContent = r.subtitle;
+
+        const macros = document.createElement("p");
+        macros.className = "rig-macros";
+        macros.textContent = Array.isArray(r.macros) ? r.macros.join(" · ") : "";
+
+        li.append(head, sub, macros);
+        return li;
+      };
+
+      const render = (debounceStatus) => {
+        const q = input.value.trim().toLowerCase();
+        const filtered = rigs.filter((r) => {
+          if (activeCat !== "All" && r.category !== activeCat) return false;
+          if (!q) return true;
+          const hay = `${r.name} ${r.subtitle} ${r.category} ${(r.macros || []).join(" ")}`.toLowerCase();
+          return hay.includes(q);
+        });
+
+        const showAll = expanded || q.length > 0 || activeCat !== "All";
+        const visible = showAll ? filtered : filtered.slice(0, INITIAL_LIMIT);
+
+        const frag = document.createDocumentFragment();
+        for (const r of visible) {
+          frag.appendChild(makeCard(r));
+        }
+        grid.replaceChildren(frag);
+
+        if (moreWrap && moreBtn) {
+          if (!q && activeCat === "All" && filtered.length > INITIAL_LIMIT) {
+            moreWrap.removeAttribute("hidden");
+            moreBtn.textContent = expanded ? "Show fewer rigs" : `Show all ${filtered.length} rigs`;
+          } else {
+            moreWrap.setAttribute("hidden", "");
+          }
+        }
+
+        const msg = q || activeCat !== "All"
+          ? `Showing ${filtered.length} of ${rigs.length} rigs`
+          : `Showing ${visible.length} of ${rigs.length} rigs`;
+
+        window.clearTimeout(statusTimer);
+        if (debounceStatus) {
+          statusTimer = window.setTimeout(() => { status.textContent = msg; }, 180);
+        } else {
+          status.textContent = msg;
+        }
+      };
+
+      input.addEventListener("input", () => render(true));
+      for (const pill of pills) {
+        pill.addEventListener("click", () => {
+          activeCat = pill.dataset.cat || "All";
+          for (const p of pills) {
+            p.setAttribute("aria-pressed", String(p === pill));
+          }
+          render(false);
+        });
+      }
+      if (moreBtn) {
+        moreBtn.addEventListener("click", () => {
+          expanded = !expanded;
+          render(false);
+        });
+      }
+
+      render(false);
     })();
   </script>
 </body>
