@@ -574,6 +574,21 @@ void MegaDelayEditor::MegaDelayLookAndFeel::drawLinearSlider (juce::Graphics& g,
         g.drawRoundedRectangle (slot, 1.0f, 1.0f);
 
         const float cy = juce::jlimit (topY, botY, sliderPos);
+        MegaDelayProcessor::ParamVisualIndication ind;
+        if (procPtr != nullptr && slider.getProperties().contains ("clapParamId"))
+            ind = procPtr->getParamVisualIndication (slider.getProperties()["clapParamId"].toString());
+        if (std::abs (ind.modOffsetNorm) > 0.002f)
+        {
+            const float baseFrac = juce::jlimit (0.0f, 1.0f, (botY - cy) / len);
+            const float modFrac = juce::jlimit (0.0f, 1.0f, baseFrac + ind.modOffsetNorm);
+            const float modY = botY - modFrac * len;
+            const auto modCol = (ind.hasMapping && ind.mappingColourArgb != 0u)
+                                    ? juce::Colour (ind.mappingColourArgb)
+                                    : juce::Colour (kVfdAccent);
+            g.setColour (modCol.withAlpha (0.78f));
+            g.fillRoundedRectangle (cx - 2.2f, juce::jmin (cy, modY), 4.4f, juce::jmax (2.0f, std::abs (modY - cy)), 1.0f);
+        }
+
         const juce::Rectangle<float> cap (cx - 8.5f, cy - 5.0f, 17.0f, 10.0f);
         g.setColour (juce::Colour (kChassisSeam));
         g.fillRoundedRectangle (cap.expanded (1.0f), 1.5f);
@@ -585,6 +600,18 @@ void MegaDelayEditor::MegaDelayLookAndFeel::drawLinearSlider (juce::Graphics& g,
 
         g.setColour (juce::Colour (kAccentGreen));
         g.fillRect (cap.getX() + 1.0f, cy - 1.0f, cap.getWidth() - 2.0f, 2.0f);
+        if (ind.automationState > 0u || ind.hasMapping)
+        {
+            const juce::Colour dotCol = (ind.automationState > 0u && ind.automationColourArgb != 0u)
+                                            ? juce::Colour (ind.automationColourArgb)
+                                            : (ind.hasMapping && ind.mappingColourArgb != 0u)
+                                                  ? juce::Colour (ind.mappingColourArgb)
+                                                  : (ind.automationState == 3u ? juce::Colour (kDangerRed)
+                                                     : (ind.automationState == 4u ? juce::Colour (kSoloAmber)
+                                                                                  : juce::Colour (kAccentGreen)));
+            g.setColour (dotCol);
+            g.fillEllipse (static_cast<float> (x + width) - 5.0f, static_cast<float> (y) + 1.0f, 4.0f, 4.0f);
+        }
         return;
     }
 
@@ -610,6 +637,21 @@ void MegaDelayEditor::MegaDelayLookAndFeel::drawLinearSlider (juce::Graphics& g,
     g.drawRoundedRectangle (slot, 1.0f, 1.0f);
 
     const float cx = juce::jlimit (leftX, rightX, sliderPos);
+    MegaDelayProcessor::ParamVisualIndication ind;
+    if (procPtr != nullptr && slider.getProperties().contains ("clapParamId"))
+        ind = procPtr->getParamVisualIndication (slider.getProperties()["clapParamId"].toString());
+    if (std::abs (ind.modOffsetNorm) > 0.002f)
+    {
+        const float baseFrac = juce::jlimit (0.0f, 1.0f, (cx - leftX) / len);
+        const float modFrac = juce::jlimit (0.0f, 1.0f, baseFrac + ind.modOffsetNorm);
+        const float modX = leftX + modFrac * len;
+        const auto modCol = (ind.hasMapping && ind.mappingColourArgb != 0u)
+                                ? juce::Colour (ind.mappingColourArgb)
+                                : juce::Colour (kVfdAccent);
+        g.setColour (modCol.withAlpha (0.78f));
+        g.fillRoundedRectangle (juce::jmin (cx, modX), cy - 2.2f, juce::jmax (2.0f, std::abs (modX - cx)), 4.4f, 1.0f);
+    }
+
     const juce::Rectangle<float> cap (cx - 5.0f, cy - 7.5f, 10.0f, 15.0f);
     g.setColour (juce::Colour (kChassisSeam));
     g.fillRoundedRectangle (cap.expanded (1.0f), 1.5f);
@@ -621,6 +663,18 @@ void MegaDelayEditor::MegaDelayLookAndFeel::drawLinearSlider (juce::Graphics& g,
 
     g.setColour (juce::Colour (kAccentGreen));
     g.fillRect (cx - 1.0f, cap.getY() + 1.0f, 2.0f, cap.getHeight() - 2.0f);
+    if (ind.automationState > 0u || ind.hasMapping)
+    {
+        const juce::Colour dotCol = (ind.automationState > 0u && ind.automationColourArgb != 0u)
+                                        ? juce::Colour (ind.automationColourArgb)
+                                        : (ind.hasMapping && ind.mappingColourArgb != 0u)
+                                              ? juce::Colour (ind.mappingColourArgb)
+                                              : (ind.automationState == 3u ? juce::Colour (kDangerRed)
+                                                 : (ind.automationState == 4u ? juce::Colour (kSoloAmber)
+                                                                              : juce::Colour (kAccentGreen)));
+        g.setColour (dotCol);
+        g.fillEllipse (rightX - 4.5f, static_cast<float> (y) + 1.0f, 4.0f, 4.0f);
+    }
 }
 
 void MegaDelayEditor::MegaDelayLookAndFeel::drawRotarySlider (juce::Graphics& g,
@@ -663,6 +717,30 @@ void MegaDelayEditor::MegaDelayLookAndFeel::drawRotarySlider (juce::Graphics& g,
         g.strokePath (valArc, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     }
 
+    MegaDelayProcessor::ParamVisualIndication ind;
+    if (procPtr != nullptr && slider.getProperties().contains ("clapParamId"))
+        ind = procPtr->getParamVisualIndication (slider.getProperties()["clapParamId"].toString());
+    if (std::abs (ind.modOffsetNorm) > 0.002f)
+    {
+        const float modPos = juce::jlimit (0.0f, 1.0f, sliderPos + ind.modOffsetNorm);
+        const float modAng = rotaryStartAngle + modPos * (rotaryEndAngle - rotaryStartAngle);
+        if (std::abs (modAng - angle) > 0.01f)
+        {
+            const auto modCol = (ind.hasMapping && ind.mappingColourArgb != 0u)
+                                    ? juce::Colour (ind.mappingColourArgb)
+                                    : juce::Colour (kVfdAccent);
+            juce::Path modArc;
+            modArc.addCentredArc (cx, cy, radius + 2.4f, radius + 2.4f, 0.0f,
+                                  juce::jmin (angle, modAng), juce::jmax (angle, modAng), true);
+            g.setColour (modCol.withAlpha (0.86f));
+            g.strokePath (modArc, juce::PathStrokeType (2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+            const float ma = modAng - juce::MathConstants<float>::halfPi;
+            g.fillEllipse (cx + std::cos (ma) * (radius + 2.4f) - 1.8f,
+                           cy + std::sin (ma) * (radius + 2.4f) - 1.8f, 3.6f, 3.6f);
+        }
+    }
+
     // Recessed mounting collar + fluted matte hardware knob cap
     const float capR = juce::jmax (6.0f, radius - 2.2f);
     g.setColour (juce::Colour (kChassisSeam));
@@ -677,6 +755,19 @@ void MegaDelayEditor::MegaDelayLookAndFeel::drawRotarySlider (juce::Graphics& g,
     g.setColour (juce::Colour (kAccentGreen));
     g.drawLine (cx + std::cos (pa) * (capR * 0.25f), cy + std::sin (pa) * (capR * 0.25f),
                 cx + std::cos (pa) * (capR - 1.5f),  cy + std::sin (pa) * (capR - 1.5f), 2.0f);
+
+    if (ind.automationState > 0u || ind.hasMapping)
+    {
+        const juce::Colour dotCol = (ind.automationState > 0u && ind.automationColourArgb != 0u)
+                                        ? juce::Colour (ind.automationColourArgb)
+                                        : (ind.hasMapping && ind.mappingColourArgb != 0u)
+                                              ? juce::Colour (ind.mappingColourArgb)
+                                              : (ind.automationState == 3u ? juce::Colour (kDangerRed)
+                                                 : (ind.automationState == 4u ? juce::Colour (kSoloAmber)
+                                                                              : juce::Colour (kAccentGreen)));
+        g.setColour (dotCol);
+        g.fillEllipse (static_cast<float> (x + width) - 6.0f, static_cast<float> (y) + 1.5f, 4.5f, 4.5f);
+    }
 }
 
 void MegaDelayEditor::MegaDelayLookAndFeel::drawComboBox (juce::Graphics& g, int width, int height, bool,

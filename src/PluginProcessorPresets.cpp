@@ -698,6 +698,8 @@ void MegaDelayProcessor::setCurrentProgram (int index)
 
         for (auto& idxAtom : tapMacroParamIndices)
             idxAtom.store (-1, std::memory_order_release);
+        for (auto& idxAtom : globalSlotMacroParamIndices)
+            idxAtom.store (-1, std::memory_order_release);
 
         {
             const juce::ScopedLock sl (morphLock);
@@ -815,6 +817,165 @@ void MegaDelayProcessor::setPresetLockCore (bool locked)
     setPresetBool (apvts, "presetLockCore", locked);
 }
 
+void MegaDelayProcessor::randomizeParameters (bool mutateOnly, uint32_t seed)
+{
+    recordUndoCheckpointNow();
+    {
+        const ScopedPollSuppress undoGuard (suppressUndoCapture);
+        const ScopedPollSuppress rigGuard (suppressRigMacroPoll);
+        const ScopedPollSuppress morphGuard (suppressMorphPoll);
+        const ScopedPollSuppress metaGuard (suppressMetaPoll);
+
+        uint32_t rng = seed != 0u
+                           ? seed
+                           : static_cast<uint32_t> (juce::Time::getHighResolutionTicks() ^ 0x9e3779b9u);
+        if (rng == 0u)
+            rng = 0x6d2b79f5u;
+
+        auto nextU32 = [&rng]() noexcept -> uint32_t
+        {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            return rng;
+        };
+        auto nextFloat = [&nextU32] (float lo, float hi) noexcept -> float
+        {
+            const float u = static_cast<float> (nextU32() & 0x00ffffffu) / static_cast<float> (0x01000000u);
+            return lo + u * (hi - lo);
+        };
+        auto nextInt = [&nextU32] (int lo, int hi) noexcept -> int
+        {
+            if (hi <= lo)
+                return lo;
+            return lo + static_cast<int> (nextU32() % static_cast<uint32_t> (hi - lo + 1));
+        };
+        auto readFloat = [this] (const juce::String& id, float fallback) noexcept -> float
+        {
+            if (const auto* raw = apvts.getRawParameterValue (id))
+                return raw->load (std::memory_order_relaxed);
+            return fallback;
+        };
+        auto nudgeFloat = [&] (const juce::String& id, float maxDelta, float lo, float hi)
+        {
+            const float cur = readFloat (id, 0.5f * (lo + hi));
+            const float nxt = juce::jlimit (lo, hi, cur + nextFloat (-maxDelta, maxDelta));
+            setPresetFloat (apvts, id, nxt);
+        };
+
+        const bool lockCore = isPresetLockCoreEnabled();
+
+        if (mutateOnly)
+        {
+            if (! lockCore)
+            {
+                const float curTime = readFloat ("timeMs", 420.0f);
+                setPresetFloat (apvts, "timeMs", juce::jlimit (40.0f, 1800.0f, curTime * nextFloat (0.86f, 1.15f)));
+                nudgeFloat ("mix", 0.08f, 0.16f, 0.72f);
+            }
+
+            nudgeFloat ("feedback", 0.12f, 0.08f, 0.76f);
+            nudgeFloat ("taper", 0.18f, -0.65f, 0.45f);
+            nudgeFloat ("drag", 0.14f, 0.0f, 0.65f);
+            nudgeFloat ("preampDrive", 0.15f, 0.0f, 0.62f);
+            nudgeFloat ("duck", 0.12f, 0.0f, 0.55f);
+            nudgeFloat ("stereoWidth", 0.22f, 0.25f, 1.55f);
+            nudgeFloat ("echoDensity", 0.16f, 0.0f, 0.65f);
+            nudgeFloat ("tapeAge", 0.14f, 0.0f, 0.55f);
+            nudgeFloat ("clockModDepth", 0.10f, 0.0f, 0.42f);
+
+            if (hasActiveRig())
+            {
+                for (int m = 0; m < kNumRigMacros; ++m)
+                    nudgeFloat ("rigMacro" + juce::String (m), 0.18f, 0.08f, 0.92f);
+                applyRigMacros();
+            }
+
+            const int activeTaps = getActiveTapCount();
+            for (int t = 0; t < activeTaps; ++t)
+            {
+                nudgeFloat (tapParamId (t, "pan"), 0.24f, -0.92f, 0.92f);
+                nudgeFloat (tapParamId (t, "gain"), 0.16f, 0.35f, 1.05f);
+                const float curHi = readFloat (tapParamId (t, "hiCut"), 10000.0f);
+                setPresetFloat (apvts, tapParamId (t, "hiCut"),
+                                juce::jlimit (1200.0f, 19000.0f, curHi * nextFloat (0.78f, 1.25f)));
+                const float curLo = readFloat (tapParamId (t, "loCut"), 80.0f);
+                setPresetFloat (apvts, tapParamId (t, "loCut"),
+                                juce::jlimit (20.0f, 480.0f, curLo * nextFloat (0.75f, 1.30f)));
+                nudgeFloat (tapParamId (t, "disp"), 0.15f, 0.0f, 0.60f);
+                nudgeFloat (tapParamId (t, "attack"), 0.12f, 0.0f, 0.45f);
+            }
+        }
+        else
+        {
+            // Full musically bounded random delay — preserves core params when Lock is enabled and keeps hosted plugins intact.
+            {
+                const juce::ScopedLock sl (userPresetLock);
+                activeUserPresetFile = juce::File();
+                activeUserPresetName.clear();
+            }
+            clearActiveRig();
+            applyFactoryPresetParamsOnly (0, lockCore);
+
+            if (! lockCore)
+            {
+                setPresetInt (apvts, "numTaps", nextInt (2, 8));
+                setPresetFloat (apvts, "timeMs", nextFloat (110.0f, 980.0f));
+                setPresetFloat (apvts, "mix", nextFloat (0.24f, 0.56f));
+                setPresetBool (apvts, "killDry", false);
+            }
+
+            const float fb = nextFloat (0.18f, 0.66f);
+            setPresetFloat (apvts, "feedback", fb);
+            setPresetBool (apvts, "fbAllTaps", nextInt (0, 1) == 1);
+            setPresetBool (apvts, "fbComp", fb > 0.48f);
+            setPresetInt (apvts, "spacingMode", nextInt (0, 5));
+            setPresetFloat (apvts, "taper", nextFloat (-0.48f, 0.25f));
+            setPresetFloat (apvts, "drag", nextInt (0, 2) == 0 ? nextFloat (0.05f, 0.48f) : 0.0f);
+            setPresetInt (apvts, "preampModel", nextInt (0, 4));
+            setPresetFloat (apvts, "preampDrive", nextFloat (0.0f, 0.46f));
+            setPresetInt (apvts, "dacModel", nextInt (0, 9));
+            setPresetFloat (apvts, "duck", nextInt (0, 2) == 0 ? nextFloat (0.08f, 0.42f) : 0.0f);
+            setPresetInt (apvts, "stereoMode", nextInt (0, 4));
+            setPresetFloat (apvts, "stereoWidth", nextFloat (0.45f, 1.45f));
+            setPresetFloat (apvts, "echoDensity", nextInt (0, 1) == 1 ? nextFloat (0.08f, 0.54f) : 0.0f);
+            setPresetFloat (apvts, "tapeAge", nextFloat (0.0f, 0.42f));
+            setPresetInt (apvts, "clockModWave", nextInt (0, 5));
+            setPresetFloat (apvts, "clockModRate", nextFloat (0.25f, 3.8f));
+            setPresetFloat (apvts, "clockModDepth", nextInt (0, 1) == 1 ? nextFloat (0.04f, 0.30f) : 0.0f);
+
+            const int activeTaps = getActiveTapCount();
+            const bool cascade = (nextInt (0, 3) == 0);
+            for (int t = 0; t < activeTaps; ++t)
+            {
+                setPresetBool (apvts, tapParamId (t, "freeTime"), false);
+                setPresetInt (apvts, tapParamId (t, "subdiv"), nextInt (2, 10));
+                setPresetBool (apvts, tapParamId (t, "mute"), false);
+                setPresetBool (apvts, tapParamId (t, "solo"), false);
+                setPresetFloat (apvts, tapParamId (t, "gain"), nextFloat (0.45f, 0.98f));
+                const float spread = nextFloat (0.18f, 0.85f);
+                setPresetFloat (apvts, tapParamId (t, "pan"), (t % 2 == 0) ? -spread : spread);
+                setPresetFloat (apvts, tapParamId (t, "hiCut"), nextFloat (1800.0f, 15500.0f));
+                setPresetFloat (apvts, tapParamId (t, "loCut"), nextFloat (40.0f, 280.0f));
+                setPresetBool (apvts, tapParamId (t, "reverse"), (t > 0) && (nextInt (0, 5) == 0));
+                const int pRoll = nextInt (0, 9);
+                const int pitchChoice = (pRoll == 0) ? 5 : ((pRoll == 1) ? 6 : ((pRoll == 2) ? 0 : 3));
+                setPresetInt (apvts, tapParamId (t, "pitch"), pitchChoice);
+                setPresetFloat (apvts, tapParamId (t, "disp"), nextInt (0, 1) == 1 ? nextFloat (0.05f, 0.48f) : 0.0f);
+                setPresetFloat (apvts, tapParamId (t, "attack"), nextInt (0, 2) == 0 ? nextFloat (0.05f, 0.34f) : 0.0f);
+                setPresetFloat (apvts, tapParamId (t, "serial"), (t > 0 && cascade && (t % 2 == 1)) ? 1.0f : 0.0f);
+            }
+        }
+
+        bumpStateRevision();
+    }
+
+    if (auto* mm = juce::MessageManager::getInstanceWithoutCreating())
+        if (mm->isThisTheMessageThread())
+            syncReportedLatencyOnMessageThread();
+    recordUndoCheckpointNow();
+}
+
 int MegaDelayProcessor::getRigQuickRoutingMode() const noexcept
 {
     const int active = getActiveTapCount();
@@ -919,9 +1080,10 @@ void MegaDelayProcessor::pollRigMacroAutomation()
     for (int m = 0; m < kNumRigMacros; ++m)
     {
         auto* raw = rawGlobal.rigMacros[static_cast<size_t> (m)];
-        if (raw == nullptr)
+        auto* modP = rawGlobal.modRigMacros[static_cast<size_t> (m)];
+        if (raw == nullptr && modP == nullptr)
             continue;
-        const float cur = raw->load (std::memory_order_relaxed);
+        const float cur = (modP != nullptr) ? modP->getEffectivePlain() : raw->load (std::memory_order_relaxed);
         if (std::abs (cur - lastAppliedRigMacros[static_cast<size_t> (m)].load (std::memory_order_relaxed)) > 0.0005f)
         {
             lastAppliedRigMacros[static_cast<size_t> (m)].store (cur, std::memory_order_relaxed);
@@ -951,6 +1113,8 @@ void MegaDelayProcessor::loadPedalRig (int rigIndex)
         }
 
         for (auto& idxAtom : tapMacroParamIndices)
+            idxAtom.store (-1, std::memory_order_release);
+        for (auto& idxAtom : globalSlotMacroParamIndices)
             idxAtom.store (-1, std::memory_order_release);
 
         {
@@ -1079,6 +1243,16 @@ std::unique_ptr<juce::XmlElement> MegaDelayProcessor::createStateXml (const juce
                 auto* t = macrosElem->createNewChildElement ("Tap");
                 t->setAttribute ("index", i);
                 t->setAttribute ("paramIndex", pIdx);
+            }
+        }
+        for (int g = 0; g < kNumGlobalSlots; ++g)
+        {
+            const int pIdx = getGlobalSlotMacroParamIndex (g);
+            if (pIdx >= 0)
+            {
+                auto* ge = macrosElem->createNewChildElement ("GlobalSlot");
+                ge->setAttribute ("index", g);
+                ge->setAttribute ("paramIndex", pIdx);
             }
         }
     }
@@ -1228,6 +1402,25 @@ std::unique_ptr<juce::XmlElement> MegaDelayProcessor::createStateXml (const juce
             }
         }
     }
+    for (int g = 0; g < kNumGlobalSlots; ++g)
+    {
+        juce::PluginDescription desc;
+        juce::MemoryBlock chunk;
+        if (globalSlots[static_cast<size_t> (g)].getState (desc, chunk))
+        {
+            auto* gElem = pluginsElem->createNewChildElement ("GlobalSlot");
+            gElem->setAttribute ("index", g);
+
+            if (auto descXml = desc.createXml())
+                gElem->addChildElement (descXml.release());
+
+            if (chunk.getSize() > 0)
+            {
+                auto* stateElem = gElem->createNewChildElement ("PluginState");
+                stateElem->addTextElement (chunk.toBase64Encoding());
+            }
+        }
+    }
 
     return root;
 }
@@ -1238,7 +1431,8 @@ void MegaDelayProcessor::getStateInformation (juce::MemoryBlock& destData)
         copyXmlToBinary (*root, destData);
 }
 
-void MegaDelayProcessor::applyTapRestores (std::array<PendingTapRestore, kNumTaps> restores)
+void MegaDelayProcessor::applyTapRestores (std::array<PendingTapRestore, kNumTaps> restores,
+                                           std::array<PendingTapRestore, kNumGlobalSlots> globalRestores)
 {
     const double sr = getPreparedSampleRate();
 
@@ -1257,36 +1451,53 @@ void MegaDelayProcessor::applyTapRestores (std::array<PendingTapRestore, kNumTap
             slot.unload (&deletionPool);
         }
     }
+
+    for (int g = 0; g < kNumGlobalSlots; ++g)
+    {
+        auto& item = globalRestores[static_cast<size_t> (g)];
+        auto& slot = globalSlots[static_cast<size_t> (g)];
+
+        if (item.hasPlugin && ! isMegaDelayPluginDescription (item.desc))
+        {
+            const juce::MemoryBlock* statePtr = item.stateChunk.getSize() > 0 ? &item.stateChunk : nullptr;
+            slot.loadPlugin (item.desc, getFormatManager(), sr, kMaxInternalChunk, &deletionPool, statePtr, nullptr);
+        }
+        else
+        {
+            slot.unload (&deletionPool);
+        }
+    }
 }
 
 bool MegaDelayProcessor::loadStateFromXml (const juce::XmlElement& root, bool preserveLockedCore)
 {
-    auto dispatchTapRestores = [this] (std::array<PendingTapRestore, kNumTaps> restores)
+    auto dispatchTapRestores = [this] (std::array<PendingTapRestore, kNumTaps> restores,
+                                       std::array<PendingTapRestore, kNumGlobalSlots> globalRestores)
     {
         const uint64_t gen = tapRestoreGen.fetch_add (1u, std::memory_order_acq_rel) + 1u;
         if (auto* mm = juce::MessageManager::getInstanceWithoutCreating())
         {
             if (mm->isThisTheMessageThread())
             {
-                applyTapRestores (std::move (restores));
+                applyTapRestores (std::move (restores), std::move (globalRestores));
                 syncReportedLatencyOnMessageThread();
                 return;
             }
             latencySyncNeeded.store (true, std::memory_order_release);
-            mm->callAsync ([this, gate = asyncLifeGate, gen, r = std::move (restores)]() mutable
+            mm->callAsync ([this, gate = asyncLifeGate, gen, r = std::move (restores), gr = std::move (globalRestores)]() mutable
             {
                 const juce::ScopedLock sl (gate->lock);
                 if (! gate->alive.load (std::memory_order_acquire))
                     return;
                 if (tapRestoreGen.load (std::memory_order_acquire) != gen)
                     return;
-                applyTapRestores (std::move (r));
+                applyTapRestores (std::move (r), std::move (gr));
                 syncReportedLatencyOnMessageThread();
             });
         }
         else
         {
-            applyTapRestores (std::move (restores));
+            applyTapRestores (std::move (restores), std::move (globalRestores));
             syncReportedLatencyOnMessageThread();
         }
     };
@@ -1363,6 +1574,8 @@ bool MegaDelayProcessor::loadStateFromXml (const juce::XmlElement& root, bool pr
         }
         for (auto& idxAtom : tapMacroParamIndices)
             idxAtom.store (-1, std::memory_order_release);
+        for (auto& idxAtom : globalSlotMacroParamIndices)
+            idxAtom.store (-1, std::memory_order_release);
         {
             const juce::ScopedLock sl (midiMapLock);
             midiMappings.clear();
@@ -1387,7 +1600,8 @@ bool MegaDelayProcessor::loadStateFromXml (const juce::XmlElement& root, bool pr
         }
 
         std::array<PendingTapRestore, kNumTaps> emptyRestores;
-        dispatchTapRestores (std::move (emptyRestores));
+        std::array<PendingTapRestore, kNumGlobalSlots> emptyGlobalRestores;
+        dispatchTapRestores (std::move (emptyRestores), std::move (emptyGlobalRestores));
 
         bumpStateRevision();
         bumpRigVersion();
@@ -1602,9 +1816,17 @@ bool MegaDelayProcessor::loadStateFromXml (const juce::XmlElement& root, bool pr
                 tapMacroParamIndices[static_cast<size_t> (idx)].store (juce::jmax (-1, t->getIntAttribute ("paramIndex", -1)),
                                                                         std::memory_order_release);
         }
+        for (auto* ge : macrosElem->getChildWithTagNameIterator ("GlobalSlot"))
+        {
+            const int idx = ge->getIntAttribute ("index", -1);
+            if (idx >= 0 && idx < kNumGlobalSlots)
+                globalSlotMacroParamIndices[static_cast<size_t> (idx)].store (juce::jmax (-1, ge->getIntAttribute ("paramIndex", -1)),
+                                                                              std::memory_order_release);
+        }
     }
 
     std::array<PendingTapRestore, kNumTaps> restores;
+    std::array<PendingTapRestore, kNumGlobalSlots> globalRestores;
     if (const auto* pluginsElem = root.getChildByName ("HostedPlugins"))
     {
         for (auto* tapElem : pluginsElem->getChildWithTagNameIterator ("Tap"))
@@ -1632,9 +1854,34 @@ bool MegaDelayProcessor::loadStateFromXml (const juce::XmlElement& root, bool pr
                 }
             }
         }
+        for (auto* gElem : pluginsElem->getChildWithTagNameIterator ("GlobalSlot"))
+        {
+            const int idx = gElem->getIntAttribute ("index", -1);
+            if (idx < 0 || idx >= kNumGlobalSlots)
+                continue;
+
+            if (auto* descXml = gElem->getChildByName ("PLUGIN"))
+            {
+                juce::PluginDescription parsedDesc;
+                if (parsedDesc.loadFromXml (*descXml) && ! isMegaDelayPluginDescription (parsedDesc))
+                {
+                    auto& dst = globalRestores[static_cast<size_t> (idx)];
+                    dst.hasPlugin = true;
+                    dst.desc = parsedDesc;
+                    dst.stateChunk.reset();
+
+                    if (auto* stateElem = gElem->getChildByName ("PluginState"))
+                    {
+                        const auto b64 = stateElem->getAllSubText().trim();
+                        if (b64.isNotEmpty())
+                            decodeValidatedBase64 (b64, dst.stateChunk);
+                    }
+                }
+            }
+        }
     }
 
-    dispatchTapRestores (std::move (restores));
+    dispatchTapRestores (std::move (restores), std::move (globalRestores));
 
     bumpStateRevision();
     bumpRigVersion();
@@ -1769,7 +2016,157 @@ bool MegaDelayProcessor::presetLoadFromLocation (uint32_t location_kind,
         return false;
     }
 }
+
+void MegaDelayProcessor::paramIndicationSetMapping (const juce::RangedAudioParameter& param,
+                                                    bool has_mapping,
+                                                    const juce::Colour* colour,
+                                                    const juce::String&,
+                                                    const juce::String&) noexcept
+{
+    const auto it = paramIndicationIndex.find (param.getParameterID().toStdString());
+    if (it == paramIndicationIndex.end())
+        return;
+
+    auto& slot = *paramIndications[it->second];
+    slot.hasMapping.store (has_mapping, std::memory_order_relaxed);
+    slot.mappingColourArgb.store (colour != nullptr ? colour->getARGB() : 0u, std::memory_order_relaxed);
+    paramIndicationRevision.fetch_add (1u, std::memory_order_release);
+}
+
+void MegaDelayProcessor::paramIndicationSetAutomation (const juce::RangedAudioParameter& param,
+                                                       uint32_t automation_state,
+                                                       const juce::Colour* colour) noexcept
+{
+    const auto it = paramIndicationIndex.find (param.getParameterID().toStdString());
+    if (it == paramIndicationIndex.end())
+        return;
+
+    auto& slot = *paramIndications[it->second];
+    slot.automationState.store (automation_state, std::memory_order_relaxed);
+    slot.automationColourArgb.store (colour != nullptr ? colour->getARGB() : 0u, std::memory_order_relaxed);
+    paramIndicationRevision.fetch_add (1u, std::memory_order_release);
+}
+
+bool MegaDelayProcessor::remoteControlsPageFill (uint32_t pageIndex,
+                                                 juce::String& sectionName,
+                                                 uint32_t& pageID,
+                                                 juce::String& pageName,
+                                                 std::array<juce::AudioProcessorParameter*, CLAP_REMOTE_CONTROLS_COUNT>& params) noexcept
+{
+    params.fill (nullptr);
+    auto setIds = [this, &params] (const std::array<const char*, CLAP_REMOTE_CONTROLS_COUNT>& ids)
+    {
+        for (size_t i = 0; i < CLAP_REMOTE_CONTROLS_COUNT; ++i)
+            params[i] = (ids[i] != nullptr) ? apvts.getParameter (ids[i]) : nullptr;
+    };
+
+    try
+    {
+        switch (pageIndex)
+        {
+            case 0:
+                sectionName = "Main";
+                pageID = 0u;
+                pageName = hasActiveRig() ? ("Rig: " + getActiveRigDefinition().name)
+                                          : juce::String ("Main & Rig Macros");
+                setIds ({ "timeMs", "feedback", "mix", "vstMacro",
+                          "rigMacro0", "rigMacro1", "rigMacro2", "rigMacro3" });
+                return true;
+
+            case 1:
+                sectionName = "Voice";
+                pageID = 1u;
+                pageName = "Voice & Tone";
+                setIds ({ "taper", "drag", "preampDrive", "inputSwell",
+                          "duck", "stereoWidth", "echoDensity", "xoverFreq" });
+                return true;
+
+            case 2:
+                sectionName = "Modulation";
+                pageID = 2u;
+                pageName = "Clock & Wear";
+                setIds ({ "clockModRate", "clockModDepth", "tapeAge", "degradeAmt",
+                          "freqShiftHz", "freqShiftMix", "ghostAmt", "magicAmt" });
+                return true;
+
+            case 3:
+                sectionName = "Inserts";
+                pageID = 3u;
+                pageName = "Global Inserts & Tap 1";
+                setIds ({ "fbInsertMix", "fbInsertBypass", "masterWetMix", "masterWetBypass",
+                          "tap0gain", "tap0pan", "tap0hiCut", "tap0vstMix" });
+                return true;
+
+            default:
+                return false;
+        }
+    }
+    catch (...)
+    {
+        return false;
+    }
+}
 #endif
+
+void MegaDelayProcessor::bumpRigVersion() noexcept
+{
+    rigVersion.fetch_add (1u, std::memory_order_release);
+   #if HAS_CLAP_JUCE_EXTENSIONS
+    if (auto* mm = juce::MessageManager::getInstanceWithoutCreating())
+    {
+        if (mm->isThisTheMessageThread())
+        {
+            remoteControlsChanged();
+        }
+        else
+        {
+            auto gate = asyncLifeGate;
+            mm->callAsync ([this, gate]
+            {
+                const juce::ScopedLock sl (gate->lock);
+                if (gate->alive.load (std::memory_order_acquire))
+                    remoteControlsChanged();
+            });
+        }
+    }
+   #endif
+}
+
+MegaDelayProcessor::ParamVisualIndication MegaDelayProcessor::getParamVisualIndication (const juce::String& paramId) const noexcept
+{
+    ParamVisualIndication out;
+    const auto it = paramIndicationIndex.find (paramId.toStdString());
+    if (it == paramIndicationIndex.end())
+        return out;
+
+    const auto& slot = *paramIndications[it->second];
+    out.modOffsetNorm = (slot.modParam != nullptr) ? slot.modParam->getModulationOffsetNormalized() : 0.0f;
+    out.hasMapping = slot.hasMapping.load (std::memory_order_relaxed);
+    out.mappingColourArgb = slot.mappingColourArgb.load (std::memory_order_relaxed);
+    out.automationState = slot.automationState.load (std::memory_order_relaxed);
+    out.automationColourArgb = slot.automationColourArgb.load (std::memory_order_relaxed);
+    return out;
+}
+
+bool MegaDelayProcessor::hasAnyActiveModulationOrIndication() const noexcept
+{
+    for (const auto& slot : paramIndications)
+    {
+        if (slot->hasMapping.load (std::memory_order_relaxed)
+            || slot->automationState.load (std::memory_order_relaxed) != 0u)
+            return true;
+        if (slot->modParam != nullptr && std::abs (slot->modParam->getModulationOffsetNormalized()) > 1.0e-4f)
+            return true;
+    }
+    return false;
+}
+
+void MegaDelayProcessor::resetAllClapModulation() noexcept
+{
+    for (auto* p : allClapModParams)
+        if (p != nullptr)
+            p->resetModulation();
+}
 
 juce::File MegaDelayProcessor::getUserPresetsDirectory() const
 {
@@ -1969,6 +2366,8 @@ MegaDelayProcessor::QuickStateSnapshot MegaDelayProcessor::captureQuickStateSnap
         snap.tapMacroParamIndices[i] = tapMacroParamIndices[i].load (std::memory_order_acquire);
         snap.slotTokens[i] = taps[i].getSlot().getInstanceToken();
     }
+    for (size_t g = 0; g < kNumGlobalSlots; ++g)
+        snap.globalSlotMacroParamIndices[g] = globalSlotMacroParamIndices[g].load (std::memory_order_acquire);
     {
         const juce::ScopedLock sl (morphLock);
         snap.robotCustomParamId = robotCustomParamId;
@@ -2012,6 +2411,7 @@ bool MegaDelayProcessor::quickSnapshotsEqual (const QuickStateSnapshot& a, const
     if (a.hasCustomRig && ! rigDefinitionsEqual (a.rigProfile, b.rigProfile))
         return false;
     if (a.tapNames != b.tapNames || a.tapMacroParamIndices != b.tapMacroParamIndices
+        || a.globalSlotMacroParamIndices != b.globalSlotMacroParamIndices
         || a.robotCustomParamId != b.robotCustomParamId || a.slotTokens != b.slotTokens)
     {
         return false;
@@ -2102,6 +2502,12 @@ void MegaDelayProcessor::restoreQuickStateSnapshot (const QuickStateSnapshot& sn
         if (prevMacroIdx[i] != snap.tapMacroParamIndices[i])
             macroChanged = true;
         tapMacroParamIndices[i].store (snap.tapMacroParamIndices[i], std::memory_order_release);
+    }
+    for (size_t g = 0; g < kNumGlobalSlots; ++g)
+    {
+        if (globalSlotMacroParamIndices[g].load (std::memory_order_acquire) != snap.globalSlotMacroParamIndices[g])
+            macroChanged = true;
+        globalSlotMacroParamIndices[g].store (snap.globalSlotMacroParamIndices[g], std::memory_order_release);
     }
     {
         const juce::ScopedLock sl (morphLock);

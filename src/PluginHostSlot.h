@@ -118,6 +118,7 @@ public:
     juce::String getMacroTargetLabel (int targetParamIndex) const;
     void applyMacroToParameter (int targetParamIndex, float macroNormalized, float minRange = 0.0f, float maxRange = 1.0f);
     void applyMacroToPrimaryParameter (float normalizedValue);
+    bool applyModulationToParameter (int targetParamIndex, float modOffsetNormalized);
 
 private:
     // Serializes non-audio lifecycle methods (load/unload/swap/prepare/release/state/editor/params).

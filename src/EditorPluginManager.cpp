@@ -1,6 +1,7 @@
 #include "PluginEditor.h"
 #include "EditorUiHelpers.h"
 #include "ProcessorHelpers.h"
+#include "OutOfProcessScanner.h"
 
 namespace
 {
@@ -73,7 +74,7 @@ public:
         scanFoldersBtn.setTooltip ("Scan standard folders");
         scanFoldersBtn.onClick = [this]
         {
-            if (activeScanner != nullptr)
+            if (oopScanner != nullptr || activeScanner != nullptr)
                 stopManualScan ("Scan stopped");
             else
                 startManualScan();
@@ -111,6 +112,9 @@ public:
     {
         stopTimer();
         fileChooser.reset();
+        if (oopScanner != nullptr)
+            oopScanner->stopScanning();
+        oopScanner.reset();
         activeScanner.reset();
         proc.getKnownPlugins().removeChangeListener (this);
         listBox.setModel (nullptr);
@@ -293,7 +297,7 @@ private:
 
     void updateStatusText()
     {
-        if (activeScanner != nullptr)
+        if (oopScanner != nullptr || activeScanner != nullptr)
             return;
 
         const auto all = proc.getFilteredKnownPlugins ({}, false);
@@ -312,6 +316,26 @@ private:
         if (proc.isAutoScanning())
         {
             syncAutoScanLockState();
+            return;
+        }
+
+        if (megadelay::oop::findScannerHelperExecutable().existsAsFile())
+        {
+            oopScanner = std::make_unique<megadelay::oop::AsyncBatchScanner> (
+                proc.getFormatManager(),
+                proc.getKnownPlugins(),
+                proc.getDeadMansPedalFile(),
+                12000);
+            if (oopScanner->startScanning())
+            {
+                manualScanRunning = true;
+                scanFoldersBtn.setEnabled (true);
+                scanFoldersBtn.setButtonText ("Stop Scan");
+                startTimer (60);
+                return;
+            }
+            oopScanner.reset();
+            stopManualScan ("Up to date");
             return;
         }
 
@@ -352,6 +376,12 @@ private:
     {
         manualScanRunning = false;
         stopTimer();
+        if (oopScanner != nullptr)
+        {
+            oopScanner->stopScanning();
+            oopScanner->drainCompletedInto (proc.getKnownPlugins());
+            oopScanner.reset();
+        }
         activeScanner.reset();
         scanFoldersBtn.setButtonText ("Scan Folders");
         proc.saveKnownPluginsCache();
@@ -369,6 +399,25 @@ private:
             return;
         }
 
+        if (oopScanner != nullptr)
+        {
+            oopScanner->drainCompletedInto (proc.getKnownPlugins());
+            const int pct = juce::roundToInt (oopScanner->getProgress() * 100.0f);
+            const auto cur = oopScanner->getCurrentPluginName();
+            statusLabel.setText ("Scanning (" + juce::String (pct) + "%): " + cur,
+                                 juce::dontSendNotification);
+
+            if (oopScanner->hasFinished())
+            {
+                const int skipped = oopScanner->getCrashedOrTimedOutCount();
+                const auto msg = skipped > 0
+                                     ? ("Scan complete (" + juce::String (skipped) + " skipped)")
+                                     : juce::String ("Scan complete");
+                stopManualScan (msg);
+            }
+            return;
+        }
+
         if (activeScanner == nullptr)
         {
             stopManualScan ("Scan complete");
@@ -376,7 +425,7 @@ private:
         }
 
         const auto nextFile = activeScanner->getNextPluginFileThatWillBeScanned();
-        if (nextFile.containsIgnoreCase ("MegaDelay"))
+        if (nextFile.containsIgnoreCase ("MegaDelay") || nextFile.containsIgnoreCase ("Mdly,Cwma"))
         {
             activeScanner->skipNextFile();
             return;
@@ -424,22 +473,11 @@ private:
                 return;
 
             juce::OwnedArray<juce::PluginDescription> found;
-            safeThis->proc.getKnownPlugins().scanAndAddDragAndDroppedFiles (
-                safeThis->proc.getFormatManager(),
-                juce::StringArray { f.getFullPathName() },
-                found);
-            for (auto* d : found)
-            {
-                if (d == nullptr)
-                    continue;
-                if (isMegaDelayPluginDescription (*d))
-                    safeThis->proc.getKnownPlugins().removeType (*d);
-                else
-                    safeThis->proc.setPluginEnabledForLoad (*d, true);
-            }
-
-            safeThis->proc.saveKnownPluginsCache();
+            juce::String err;
+            safeThis->proc.scanPluginFileSafely (f, found, &err);
             safeThis->refreshList();
+            if (found.isEmpty() && err.isNotEmpty())
+                safeThis->statusLabel.setText (err, juce::dontSendNotification);
         });
     }
 
@@ -456,6 +494,7 @@ private:
     std::vector<juce::AudioPluginFormat*> formatsToScan;
     size_t formatScanIdx = 0;
     bool manualScanRunning = false;
+    std::unique_ptr<megadelay::oop::AsyncBatchScanner> oopScanner;
     std::unique_ptr<juce::PluginDirectoryScanner> activeScanner;
     std::unique_ptr<juce::FileChooser> fileChooser;
 

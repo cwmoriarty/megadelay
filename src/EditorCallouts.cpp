@@ -571,7 +571,55 @@ public:
             rows.push_back (std::move (row));
         }
 
-        const int idealH = juce::jlimit (140, 340, 42 + activeTaps * 30);
+        const std::array<const char*, MegaDelayProcessor::kNumGlobalSlots> gNames { "FB", "MSTR" };
+        const std::array<const char*, MegaDelayProcessor::kNumGlobalSlots> gPrefixes { "fbInsert", "masterWet" };
+        for (int g = 0; g < MegaDelayProcessor::kNumGlobalSlots; ++g)
+        {
+            auto row = std::make_unique<TapMapRow>();
+            row->isGlobalSlot = true;
+            row->slotIndex = g;
+            const auto& slot = processor.getGlobalSlot (g);
+            const auto plugStr = slot.hasInstance() ? slot.getPluginName() : juce::String ("Empty");
+            row->tapLabel.setText (juce::String (gNames[static_cast<size_t> (g)]) + " \xc2\xb7 " + plugStr, juce::dontSendNotification);
+            configureSmallLabel (row->tapLabel, juce::Justification::centredLeft, 11.0f,
+                                 slot.hasInstance() ? juce::Colour (kAccentGreen) : juce::Colour (kTextMuted));
+            container.addAndMakeVisible (row->tapLabel);
+
+            configureActionButton (row->targetBtn);
+            row->targetBtn.setButtonText (slot.getMacroTargetLabel (processor.getGlobalSlotMacroParamIndex (g)));
+            row->targetBtn.setTooltip ("Choose macro parameter");
+            auto* rawBtn = &row->targetBtn;
+            row->targetBtn.onClick = [this, g, rawBtn]
+            {
+                showParamMenuForGlobalSlot (g, *rawBtn);
+            };
+            container.addAndMakeVisible (row->targetBtn);
+
+            const juce::String prefix (gPrefixes[static_cast<size_t> (g)]);
+            configureSmallLabel (row->minLabel, juce::Justification::centredRight, 10.0f, juce::Colour (kTextSecond));
+            container.addAndMakeVisible (row->minLabel);
+            configureLinearSlider (row->minSlider, juce::Slider::LinearHorizontal, 38, 18);
+            row->minSlider.setTooltip ("Macro minimum range");
+            container.addAndMakeVisible (row->minSlider);
+            row->minAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, prefix + "MacroMin", row->minSlider);
+            configurePercentSliderFormatting (row->minSlider);
+            row->minSlider.updateText();
+            row->minSlider.onValueChange = [this] { notifyChanged(); };
+
+            configureSmallLabel (row->maxLabel, juce::Justification::centredRight, 10.0f, juce::Colour (kTextSecond));
+            container.addAndMakeVisible (row->maxLabel);
+            configureLinearSlider (row->maxSlider, juce::Slider::LinearHorizontal, 38, 18);
+            row->maxSlider.setTooltip ("Macro maximum range");
+            container.addAndMakeVisible (row->maxSlider);
+            row->maxAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, prefix + "MacroMax", row->maxSlider);
+            configurePercentSliderFormatting (row->maxSlider);
+            row->maxSlider.updateText();
+            row->maxSlider.onValueChange = [this] { notifyChanged(); };
+
+            rows.push_back (std::move (row));
+        }
+
+        const int idealH = juce::jlimit (140, 360, 42 + static_cast<int> (rows.size()) * 30);
         setSize (476, idealH);
     }
 
@@ -639,6 +687,8 @@ public:
 private:
     struct TapMapRow
     {
+        bool isGlobalSlot = false;
+        int slotIndex = 0;
         juce::Label tapLabel;
         juce::TextButton targetBtn;
         juce::Label minLabel { {}, "MIN" };
@@ -679,6 +729,40 @@ private:
                                 safeThis->proc->setTapMacroParamIndex (tapIdx, newIdx);
                                 if (safeBtn != nullptr)
                                     safeBtn->setButtonText (safeThis->proc->getSlot (tapIdx).getMacroTargetLabel (newIdx));
+                                safeThis->notifyChanged();
+                            });
+    }
+
+    void showParamMenuForGlobalSlot (int gIdx, juce::TextButton& btn)
+    {
+        if (proc == nullptr)
+            return;
+
+        juce::PopupMenu menu;
+        menu.setLookAndFeel (&getLookAndFeel());
+        const int cur = proc->getGlobalSlotMacroParamIndex (gIdx);
+        menu.addItem (1, "Auto (First Parameter)", true, cur < 0);
+
+        const auto params = proc->getGlobalSlot (gIdx).getAutomatableParameters();
+        if (! params.empty())
+        {
+            menu.addSeparator();
+            for (const auto& p : params)
+                menu.addItem (100 + p.index, p.name, true, p.index == cur);
+        }
+
+        juce::Component::SafePointer<GlobalMacroMapCallout> safeThis (this);
+        juce::Component::SafePointer<juce::TextButton> safeBtn (&btn);
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&btn),
+                            [safeThis, safeBtn, gIdx] (int chosenId)
+                            {
+                                if (safeThis == nullptr || safeThis->proc == nullptr || chosenId <= 0)
+                                    return;
+
+                                const int newIdx = (chosenId == 1) ? -1 : (chosenId - 100);
+                                safeThis->proc->setGlobalSlotMacroParamIndex (gIdx, newIdx);
+                                if (safeBtn != nullptr)
+                                    safeBtn->setButtonText (safeThis->proc->getGlobalSlot (gIdx).getMacroTargetLabel (newIdx));
                                 safeThis->notifyChanged();
                             });
     }
@@ -3381,7 +3465,345 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TapVoiceCallout)
 };
 
+class GlobalInsertsCallout : public EditorOwnedCallout,
+                             private juce::Timer
+{
+public:
+    GlobalInsertsCallout (MegaDelayProcessor& processor,
+                          std::function<void (int, juce::Rectangle<int>)> onPickPlugin,
+                          std::function<void (int)> onOpenGui,
+                          std::function<void()> onChanged)
+        : proc (&processor),
+          pickCallback (std::move (onPickPlugin)),
+          guiCallback (std::move (onOpenGui)),
+          changedCallback (std::move (onChanged))
+    {
+        auto& apvts = processor.getAPVTS();
+        const std::array<const char*, MegaDelayProcessor::kNumGlobalSlots> titles { "FEEDBACK", "MASTER" };
+        const std::array<const char*, MegaDelayProcessor::kNumGlobalSlots> prefixes { "fbInsert", "masterWet" };
+
+        for (int g = 0; g < MegaDelayProcessor::kNumGlobalSlots; ++g)
+        {
+            auto& row = slotRows[static_cast<size_t> (g)];
+            const juce::String pfx (prefixes[static_cast<size_t> (g)]);
+
+            row.sectionLbl.setText (titles[static_cast<size_t> (g)], juce::dontSendNotification);
+            configureSmallLabel (row.sectionLbl, juce::Justification::centredLeft, 10.5f, juce::Colour (kAccentGreen));
+            addAndMakeVisible (row.sectionLbl);
+
+            configureSmallLabel (row.pluginLbl, juce::Justification::centredLeft, 11.5f, juce::Colour (kTextPrimary));
+            addAndMakeVisible (row.pluginLbl);
+
+            configureSmallLabel (row.statsLbl, juce::Justification::centredRight, 10.0f, juce::Colour (kTextMuted));
+            addAndMakeVisible (row.statsLbl);
+
+            configureActionButton (row.loadClearBtn);
+            row.loadClearBtn.setTooltip ("Load or clear plugin");
+            row.loadClearBtn.onClick = [this, g]
+            {
+                if (proc == nullptr)
+                    return;
+                if (proc->getGlobalSlot (g).hasInstance())
+                {
+                    proc->clearPluginOnGlobalSlot (g);
+                    refreshState();
+                    if (changedCallback != nullptr)
+                        changedCallback();
+                }
+                else if (pickCallback != nullptr)
+                {
+                    const auto b = slotRows[static_cast<size_t> (g)].loadClearBtn.getScreenBounds();
+                    auto cb = pickCallback;
+                    if (auto* callOut = findParentComponentOfClass<juce::CallOutBox>())
+                        callOut->dismiss();
+                    cb (g, b);
+                }
+            };
+            addAndMakeVisible (row.loadClearBtn);
+
+            configureActionButton (row.guiBtn);
+            row.guiBtn.setTooltip ("Open plugin window");
+            row.guiBtn.onClick = [this, g]
+            {
+                if (guiCallback != nullptr)
+                    guiCallback (g);
+            };
+            addAndMakeVisible (row.guiBtn);
+
+            configureToggleTextButton (row.bypassBtn, juce::Colour (kSoloAmber), juce::Colour (kAccentInk));
+            row.bypassBtn.setTooltip ("Bypass insert");
+            addAndMakeVisible (row.bypassBtn);
+            row.bypassAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, pfx + "Bypass", row.bypassBtn);
+
+            configureToggleTextButton (row.sleepBtn);
+            row.sleepBtn.setTooltip ("Auto sleep on silence");
+            addAndMakeVisible (row.sleepBtn);
+            row.sleepAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, pfx + "Sleep", row.sleepBtn);
+
+            configureActionButton (row.macBtn);
+            row.macBtn.setTooltip ("Map macro target");
+            auto* rawMac = &row.macBtn;
+            row.macBtn.onClick = [this, g, rawMac] { showMacroMenu (g, *rawMac); };
+            addAndMakeVisible (row.macBtn);
+
+            configureSmallLabel (row.mixLbl, juce::Justification::centredLeft, 10.0f, juce::Colour (kTextSecond));
+            addAndMakeVisible (row.mixLbl);
+            configureLinearSlider (row.mixSlider, juce::Slider::LinearHorizontal, 44, 18);
+            row.mixSlider.setTooltip ("Insert wet mix");
+            row.mixSlider.getProperties().set ("clapParamId", pfx + "Mix");
+            addAndMakeVisible (row.mixSlider);
+            row.mixAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, pfx + "Mix", row.mixSlider);
+            configurePercentSliderFormatting (row.mixSlider);
+            row.mixSlider.updateText();
+        }
+
+        setSize (388, 178);
+        refreshState();
+        startTimerHz (10);
+    }
+
+    ~GlobalInsertsCallout() override
+    {
+        detachFromProcessor();
+    }
+
+    void detachFromProcessor() override
+    {
+        stopTimer();
+        for (auto& row : slotRows)
+        {
+            row.loadClearBtn.onClick = nullptr;
+            row.guiBtn.onClick = nullptr;
+            row.macBtn.onClick = nullptr;
+            row.bypassAtt.reset();
+            row.sleepAtt.reset();
+            row.mixAtt.reset();
+        }
+        pickCallback = nullptr;
+        guiCallback = nullptr;
+        changedCallback = nullptr;
+        proc = nullptr;
+        setLookAndFeel (nullptr);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colour (kBgSurface));
+        g.setColour (juce::Colour (kBorderHair));
+        g.drawHorizontalLine (getHeight() / 2, 10.0f, static_cast<float> (getWidth() - 10));
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (10, 8);
+        const int halfH = (r.getHeight() - 8) / 2;
+
+        for (int g = 0; g < MegaDelayProcessor::kNumGlobalSlots; ++g)
+        {
+            auto sec = (g == 0) ? r.removeFromTop (halfH) : r;
+            if (g == 0)
+                r.removeFromTop (8);
+
+            auto& row = slotRows[static_cast<size_t> (g)];
+            auto line1 = sec.removeFromTop (22);
+            row.sectionLbl.setBounds (line1.removeFromLeft (72));
+            row.statsLbl.setBounds (line1.removeFromRight (116));
+            row.pluginLbl.setBounds (line1);
+
+            sec.removeFromTop (4);
+            auto line2 = sec.removeFromTop (24);
+            row.loadClearBtn.setBounds (line2.removeFromLeft (52));
+            line2.removeFromLeft (4);
+            row.guiBtn.setBounds (line2.removeFromLeft (40));
+            line2.removeFromLeft (4);
+            row.bypassBtn.setBounds (line2.removeFromLeft (40));
+            line2.removeFromLeft (4);
+            row.sleepBtn.setBounds (line2.removeFromLeft (40));
+            line2.removeFromLeft (4);
+            row.macBtn.setBounds (line2);
+
+            sec.removeFromTop (4);
+            auto line3 = sec.removeFromTop (22);
+            row.mixLbl.setBounds (line3.removeFromLeft (32));
+            row.mixSlider.setBounds (line3);
+        }
+    }
+
+private:
+    struct SlotRow
+    {
+        juce::Label sectionLbl;
+        juce::Label pluginLbl;
+        juce::Label statsLbl;
+        juce::TextButton loadClearBtn { "Load" };
+        juce::TextButton guiBtn { "GUI" };
+        juce::TextButton bypassBtn { "BYP" };
+        juce::TextButton sleepBtn { "SLP" };
+        juce::TextButton macBtn { "MAC" };
+        juce::Label mixLbl { {}, "MIX" };
+        juce::Slider mixSlider;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> bypassAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> sleepAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> mixAtt;
+    };
+
+    void timerCallback() override
+    {
+        refreshState();
+    }
+
+    void refreshState()
+    {
+        if (proc == nullptr)
+            return;
+
+        for (int g = 0; g < MegaDelayProcessor::kNumGlobalSlots; ++g)
+        {
+            auto& row = slotRows[static_cast<size_t> (g)];
+            const auto& slot = proc->getGlobalSlot (g);
+            const bool hasPlug = slot.hasInstance();
+
+            row.pluginLbl.setText (hasPlug ? slot.getPluginName() : "Empty", juce::dontSendNotification);
+            row.pluginLbl.setColour (juce::Label::textColourId,
+                                     hasPlug ? juce::Colour (kTextPrimary) : juce::Colour (kTextMuted));
+            row.loadClearBtn.setButtonText (hasPlug ? "Clear" : "Load");
+            row.guiBtn.setEnabled (hasPlug);
+            row.macBtn.setEnabled (hasPlug);
+            row.macBtn.setButtonText (hasPlug ? slot.getMacroTargetLabel (proc->getGlobalSlotMacroParamIndex (g)) : "MAC");
+
+            if (! hasPlug)
+            {
+                row.statsLbl.setText ("", juce::dontSendNotification);
+            }
+            else if (proc->isGlobalSlotSleeping (g))
+            {
+                row.statsLbl.setText ("SLEEP", juce::dontSendNotification);
+            }
+            else
+            {
+                const int cpu = juce::roundToInt (proc->getGlobalSlotCpuPercent (g));
+                const int mb = static_cast<int> ((proc->getGlobalSlotMemoryBytes (g) + (512u * 1024u)) / (1024u * 1024u));
+                const int lat = slot.getLatencySamples();
+                auto txt = juce::String (cpu) + "%  " + juce::String (mb) + "MB";
+                if (lat > 0)
+                    txt += "  " + juce::String (lat) + "smp";
+                row.statsLbl.setText (txt, juce::dontSendNotification);
+            }
+        }
+    }
+
+    void showMacroMenu (int gIdx, juce::TextButton& btn)
+    {
+        if (proc == nullptr)
+            return;
+
+        juce::PopupMenu menu;
+        menu.setLookAndFeel (&getLookAndFeel());
+        const int cur = proc->getGlobalSlotMacroParamIndex (gIdx);
+        menu.addItem (1, "Auto (First Parameter)", true, cur < 0);
+
+        const auto params = proc->getGlobalSlot (gIdx).getAutomatableParameters();
+        if (! params.empty())
+        {
+            menu.addSeparator();
+            for (const auto& p : params)
+                menu.addItem (100 + p.index, p.name, true, p.index == cur);
+        }
+
+        juce::Component::SafePointer<GlobalInsertsCallout> safeThis (this);
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&btn),
+                            [safeThis, gIdx] (int chosenId)
+                            {
+                                if (safeThis == nullptr || safeThis->proc == nullptr || chosenId <= 0)
+                                    return;
+                                const int newIdx = (chosenId == 1) ? -1 : (chosenId - 100);
+                                safeThis->proc->setGlobalSlotMacroParamIndex (gIdx, newIdx);
+                                if (const auto* macroPtr = safeThis->proc->getAPVTS().getRawParameterValue ("vstMacro"))
+                                    safeThis->proc->applyVstMacroEscalation (macroPtr->load (std::memory_order_relaxed));
+                                safeThis->refreshState();
+                                if (safeThis->changedCallback != nullptr)
+                                    safeThis->changedCallback();
+                            });
+    }
+
+    juce::WeakReference<MegaDelayProcessor> proc;
+    std::function<void (int, juce::Rectangle<int>)> pickCallback;
+    std::function<void (int)> guiCallback;
+    std::function<void()> changedCallback;
+    std::array<SlotRow, MegaDelayProcessor::kNumGlobalSlots> slotRows;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GlobalInsertsCallout)
+};
+
 } // namespace
+
+void MegaDelayEditor::showPluginQuickLoaderForGlobalSlot (int globalSlotIndex, juce::Rectangle<int> anchorInEditor)
+{
+    juce::Component::SafePointer<MegaDelayEditor> safeEd (this);
+    auto loader = std::make_unique<PluginQuickLoader> (
+        proc,
+        [safeEd, globalSlotIndex] (const juce::PluginDescription& chosen)
+        {
+            if (safeEd != nullptr)
+            {
+                safeEd->closeGlobalHostWindow (globalSlotIndex);
+                safeEd->proc.loadPluginOnGlobalSlot (globalSlotIndex, chosen);
+                safeEd->voiceDrawer.refreshMacroMapState();
+            }
+        },
+        [safeEd]
+        {
+            if (safeEd != nullptr)
+                safeEd->openScannerDialog();
+        },
+        [safeEd, globalSlotIndex]
+        {
+            if (safeEd != nullptr)
+                safeEd->launchFileChooserForGlobalSlot (globalSlotIndex);
+        });
+
+    launchStyledCallout (*this, lookAndFeel, std::move (loader), anchorInEditor);
+}
+
+void MegaDelayEditor::ZoneBDrawer::showGlobalInsertsCallout()
+{
+    juce::Component::SafePointer<MegaDelayEditor> safeEd (&editor);
+    auto content = std::make_unique<GlobalInsertsCallout> (
+        proc,
+        [safeEd] (int gIdx, juce::Rectangle<int> screenAnchor)
+        {
+            if (safeEd == nullptr)
+                return;
+            const auto localAnchor = safeEd->getLocalArea (nullptr, screenAnchor);
+            const auto anchor = localAnchor.isEmpty()
+                                    ? juce::Rectangle<int> (safeEd->getWidth() - 90, 90, 38, 24)
+                                    : localAnchor;
+            safeEd->showPluginQuickLoaderForGlobalSlot (gIdx, anchor);
+        },
+        [safeEd] (int gIdx)
+        {
+            if (safeEd != nullptr)
+                safeEd->openGlobalHostWindow (gIdx);
+        },
+        [safeEd]
+        {
+            if (safeEd != nullptr)
+                safeEd->voiceDrawer.refreshMacroMapState();
+        });
+
+    const auto targetInEditor = insBtn.isShowing()
+                                    ? editor.getLocalArea (&insBtn, insBtn.getLocalBounds())
+                                    : juce::Rectangle<int> (editor.getWidth() - 80, 95, 8, 8);
+    launchStyledCallout (editor, editor.lookAndFeel, std::move (content), targetInEditor);
+}
+
+std::unique_ptr<juce::Component> MegaDelayEditor::createGlobalInsertsCalloutForTest()
+{
+    auto content = std::make_unique<GlobalInsertsCallout> (proc, nullptr, nullptr, nullptr);
+    content->setLookAndFeel (&lookAndFeel);
+    applyCalloutLabelMetrics (*content);
+    return content;
+}
 
 void MegaDelayEditor::ZoneBDrawer::showTapShapeCallout()
 {

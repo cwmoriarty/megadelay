@@ -64,6 +64,16 @@ void MegaDelayEditor::notifyTapPluginReplaced (const MegaDelayProcessor& ownerPr
     }
 }
 
+void MegaDelayEditor::notifyGlobalSlotPluginReplaced (const MegaDelayProcessor& ownerProc, int globalSlotIndex)
+{
+    auto snapshot = liveEditors();
+    for (auto* ed : snapshot)
+    {
+        if (ed != nullptr && &ed->proc == &ownerProc)
+            ed->closeGlobalHostWindow (globalSlotIndex);
+    }
+}
+
 //==============================================================================
 // MegaDelayEditor
 //==============================================================================
@@ -85,6 +95,7 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
     proc.registerEditorOpen();
 
     uiZoomFactor = proc.getUiZoomFactor();
+    lookAndFeel.setProcessor (&proc);
     updateLookAndFeelColourScheme();
     lookAndFeel.setDefaultSansSerifTypefaceName ("Google Sans");
     setLookAndFeel (&lookAndFeel);
@@ -100,6 +111,7 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
     addAndMakeVisible (timeLabel);
     configureLinearSlider (timeSlider, juce::Slider::LinearHorizontal, 62, 20);
     timeSlider.setTooltip ("Base Delay Time");
+    timeSlider.getProperties().set ("clapParamId", "timeMs");
     addAndMakeVisible (timeSlider);
     timeAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "timeMs", timeSlider);
     timeSlider.textFromValueFunction = [] (double val) { return juce::String (val, 1) + " MS"; };
@@ -128,6 +140,7 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
     addAndMakeVisible (feedbackLabel);
     configureLinearSlider (feedbackSlider, juce::Slider::LinearHorizontal, 44, 20);
     feedbackSlider.setTooltip ("Feedback Percent");
+    feedbackSlider.getProperties().set ("clapParamId", "feedback");
     addAndMakeVisible (feedbackSlider);
     feedbackAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "feedback", feedbackSlider);
     feedbackSlider.textFromValueFunction = [] (double val) { return juce::String (juce::roundToInt (val * 100.0)) + "%"; };
@@ -143,6 +156,7 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
     addAndMakeVisible (mixLabel);
     configureLinearSlider (mixSlider, juce::Slider::LinearHorizontal, 42, 20);
     mixSlider.setTooltip ("Wet Mix Percent");
+    mixSlider.getProperties().set ("clapParamId", "mix");
     addAndMakeVisible (mixSlider);
     mixAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "mix", mixSlider);
     mixSlider.textFromValueFunction = [] (double val) { return juce::String (juce::roundToInt (val * 100.0)) + "%"; };
@@ -452,6 +466,7 @@ MegaDelayEditor::~MegaDelayEditor()
         }
     }
 
+    lookAndFeel.setProcessor (nullptr);
     setLookAndFeel (nullptr);
 }
 
@@ -1200,6 +1215,23 @@ void MegaDelayEditor::timerCallback()
     }
 
     limiterLed.updateGainReduction (proc.consumeGainReductionDb());
+
+    const uint64_t paramIndRev = proc.getParamIndicationRevision();
+    const bool hasClapMod = proc.hasAnyActiveModulationOrIndication();
+    if (hasClapMod || lastHadClapMod || paramIndRev != lastParamIndRev)
+    {
+        lastHadClapMod = hasClapMod;
+        lastParamIndRev = paramIndRev;
+        timeSlider.repaint();
+        feedbackSlider.repaint();
+        mixSlider.repaint();
+        if (voiceDrawerOpen)
+            voiceDrawer.repaint();
+        if (rigViewOpen)
+            rigFaceplate.repaint();
+        else if (! routingViewOpen)
+            tapContainer.repaint();
+    }
     if (rigViewOpen)
     {
         rigFaceplate.tickAnimation();
@@ -1283,6 +1315,52 @@ void MegaDelayEditor::closeHostWindow (int tapIndex)
         hostWindows[static_cast<size_t> (tapIndex)].reset();
 }
 
+void MegaDelayEditor::openGlobalHostWindow (int globalSlotIndex)
+{
+    if (globalSlotIndex < 0 || globalSlotIndex >= MegaDelayProcessor::kNumGlobalSlots)
+        return;
+
+    auto& winPtr = globalHostWindows[static_cast<size_t> (globalSlotIndex)];
+    if (winPtr != nullptr)
+    {
+        winPtr->toFront (true);
+        return;
+    }
+
+    auto& slot = proc.getGlobalSlot (globalSlotIndex);
+    if (auto* pluginEditor = slot.createEditor())
+    {
+        const auto prefix = (globalSlotIndex == MegaDelayProcessor::kGlobalSlotFeedback) ? juce::String ("Feedback - ")
+                                                                                         : juce::String ("Master - ");
+        const auto title = prefix + slot.getPluginName();
+        juce::Component::SafePointer<MegaDelayEditor> safeEd (this);
+
+        auto win = std::make_unique<HostPluginWindow> (
+            title,
+            juce::Colour (kBgWindow),
+            [safeEd, globalSlotIndex] (juce::DocumentWindow* closingWin)
+            {
+                if (safeEd != nullptr && closingWin != nullptr
+                    && safeEd->globalHostWindows[static_cast<size_t> (globalSlotIndex)].get() == closingWin)
+                {
+                    safeEd->closeGlobalHostWindow (globalSlotIndex);
+                }
+            });
+
+        win->setContentOwned (pluginEditor, true);
+        win->setResizable (pluginEditor->isResizable(), false);
+        win->centreAroundComponent (this, juce::jmax (300, win->getWidth()), juce::jmax (200, win->getHeight()));
+        win->setVisible (true);
+        winPtr = std::move (win);
+    }
+}
+
+void MegaDelayEditor::closeGlobalHostWindow (int globalSlotIndex)
+{
+    if (globalSlotIndex >= 0 && globalSlotIndex < MegaDelayProcessor::kNumGlobalSlots)
+        globalHostWindows[static_cast<size_t> (globalSlotIndex)].reset();
+}
+
 void MegaDelayEditor::closeOutOfRangeHostWindows (int activeTaps)
 {
     for (int i = juce::jmax (0, activeTaps); i < kNumTaps; ++i)
@@ -1292,6 +1370,8 @@ void MegaDelayEditor::closeOutOfRangeHostWindows (int activeTaps)
 void MegaDelayEditor::closeAllHostWindows()
 {
     for (auto& win : hostWindows)
+        win.reset();
+    for (auto& win : globalHostWindows)
         win.reset();
 }
 
@@ -1380,6 +1460,8 @@ void MegaDelayEditor::showPresetMenu()
     menu.addItem (3500, "Rig View (Stompbox)", true, rigViewOpen);
     menu.addItem (3503, "Edit Rig Macros...");
     menu.addItem (3501, "Lock Time / Mix / Taps", true, proc.isPresetLockCoreEnabled());
+    menu.addItem (3504, "Mutate Current Patch");
+    menu.addItem (3505, "Randomize Delay");
 
     juce::PopupMenu viewMenu;
     viewMenu.addSectionHeader ("UI Zoom");
@@ -1463,6 +1545,14 @@ void MegaDelayEditor::showPresetMenu()
         {
             safeEd->proc.setPresetLockCore (! safeEd->proc.isPresetLockCoreEnabled());
             safeEd->rigFaceplate.syncFromProcessor();
+            return;
+        }
+
+        if (chosenId == 3504 || chosenId == 3505)
+        {
+            safeEd->proc.randomizeParameters (chosenId == 3504);
+            safeEd->closeOutOfRangeHostWindows (safeEd->proc.getActiveTapCount());
+            safeEd->refreshAfterPresetLoaded();
             return;
         }
 
@@ -1591,27 +1681,308 @@ void MegaDelayEditor::launchFileChooserForTap (int tapIndex)
             return;
 
         juce::OwnedArray<juce::PluginDescription> found;
-        safeEd->proc.getKnownPlugins().scanAndAddDragAndDroppedFiles (
-            safeEd->proc.getFormatManager(),
-            juce::StringArray { file.getFullPathName() },
-            found);
-
-        const juce::PluginDescription* validDesc = nullptr;
-        for (auto* d : found)
-        {
-            if (d == nullptr)
-                continue;
-            if (isMegaDelayPluginDescription (*d))
-                safeEd->proc.getKnownPlugins().removeType (*d);
-            else if (validDesc == nullptr)
-                validDesc = d;
-        }
-
-        if (validDesc != nullptr)
+        if (safeEd->proc.scanPluginFileSafely (file, found) && ! found.isEmpty() && found[0] != nullptr)
         {
             safeEd->closeHostWindow (tapIndex);
-            safeEd->proc.loadPluginOnTap (tapIndex, *validDesc);
-            safeEd->proc.saveKnownPluginsCache();
+            safeEd->proc.loadPluginOnTap (tapIndex, *found[0]);
         }
     });
+}
+
+void MegaDelayEditor::launchFileChooserForGlobalSlot (int globalSlotIndex)
+{
+   #if JUCE_MAC
+    const juce::String chooserTitle = "Select VST3, AudioUnit, or CLAP Plugin";
+    const juce::String chooserFilter = "*.vst3;*.component;*.clap";
+   #else
+    const juce::String chooserTitle = "Select VST3 or CLAP Plugin";
+    const juce::String chooserFilter = "*.vst3;*.clap";
+   #endif
+    activeFileChooser = std::make_unique<juce::FileChooser> (
+        chooserTitle,
+        juce::File(),
+        chooserFilter);
+
+    juce::Component::SafePointer<MegaDelayEditor> safeEd (this);
+    activeFileChooser->launchAsync (juce::FileBrowserComponent::openMode
+                                    | juce::FileBrowserComponent::canSelectFiles
+                                    | juce::FileBrowserComponent::canSelectDirectories,
+                                    [safeEd, globalSlotIndex] (const juce::FileChooser& chooser)
+    {
+        if (safeEd == nullptr)
+            return;
+
+        const auto file = chooser.getResult();
+        safeEd->activeFileChooser.reset();
+        if (! file.exists() || file.getFileName().containsIgnoreCase ("MegaDelay"))
+            return;
+
+        juce::OwnedArray<juce::PluginDescription> found;
+        if (safeEd->proc.scanPluginFileSafely (file, found) && ! found.isEmpty() && found[0] != nullptr)
+        {
+            safeEd->closeGlobalHostWindow (globalSlotIndex);
+            safeEd->proc.loadPluginOnGlobalSlot (globalSlotIndex, *found[0]);
+            safeEd->voiceDrawer.refreshMacroMapState();
+        }
+    });
+}
+
+//==============================================================================
+// File Drag-and-Drop (.vst3 / .component / .clap / .mdpreset)
+//==============================================================================
+namespace
+{
+bool isPresetDropFile (const juce::File& f)
+{
+    return f.existsAsFile() && f.hasFileExtension (".mdpreset");
+}
+
+bool isPluginDropFile (const juce::File& f)
+{
+    if (! f.exists() || f.getFileName().containsIgnoreCase ("MegaDelay"))
+        return false;
+    if (f.hasFileExtension (".vst3") || f.hasFileExtension (".clap"))
+        return true;
+   #if JUCE_MAC
+    if (f.hasFileExtension (".component"))
+        return true;
+   #endif
+    return false;
+}
+} // namespace
+
+bool MegaDelayEditor::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    for (const auto& path : files)
+    {
+        const juce::File f (path);
+        if (isPresetDropFile (f) || isPluginDropFile (f))
+            return true;
+    }
+    return false;
+}
+
+void MegaDelayEditor::updateFileDropVisual (const juce::StringArray& files, juce::Point<int> pos)
+{
+    fileDropKind = FileDropKind::None;
+    fileDropTargetIndex = 0;
+    fileDropHighlightRect = {};
+    fileDropLabel.clear();
+
+    bool foundPreset = false;
+    bool foundPlugin = false;
+    for (const auto& path : files)
+    {
+        const juce::File f (path);
+        if (isPresetDropFile (f))
+        {
+            foundPreset = true;
+            break;
+        }
+        if (isPluginDropFile (f))
+            foundPlugin = true;
+    }
+
+    if (foundPreset)
+    {
+        fileDropKind = FileDropKind::Preset;
+        fileDropHighlightRect = getLocalBounds().reduced (6);
+        fileDropLabel = "Drop preset to load";
+        repaint();
+        return;
+    }
+
+    if (! foundPlugin)
+    {
+        repaint();
+        return;
+    }
+
+    const int activeTaps = proc.getActiveTapCount();
+
+    if (voiceDrawerOpen && voiceDrawer.isVisible() && voiceDrawer.getBounds().contains (pos))
+    {
+        fileDropKind = FileDropKind::GlobalPlugin;
+        fileDropTargetIndex = MegaDelayProcessor::kGlobalSlotMasterWet;
+        fileDropHighlightRect = voiceDrawer.getBounds().reduced (2);
+        fileDropLabel = "Drop plugin -> Master Insert";
+        repaint();
+        return;
+    }
+
+    if (timeline.isVisible() && timeline.getBounds().contains (pos))
+    {
+        const auto ptInTimeline = (pos - timeline.getPosition()).toFloat();
+        int bestTap = 0;
+        float bestDist = 1.0e9f;
+        for (int i = 0; i < activeTaps; ++i)
+        {
+            const float d = timeline.getTapHandlePosition (i).getDistanceFrom (ptInTimeline);
+            if (d < bestDist)
+            {
+                bestDist = d;
+                bestTap = i;
+            }
+        }
+        fileDropKind = FileDropKind::TapPlugin;
+        fileDropTargetIndex = bestTap;
+        const auto h = timeline.getTapHandlePosition (bestTap) + timeline.getPosition().toFloat();
+        fileDropHighlightRect = juce::Rectangle<int> (juce::roundToInt (h.x) - 34, juce::roundToInt (h.y) - 24, 68, 48)
+                                    .getIntersection (timeline.getBounds());
+        if (fileDropHighlightRect.isEmpty())
+            fileDropHighlightRect = timeline.getBounds().reduced (4);
+        fileDropLabel = "Drop plugin -> Tap " + juce::String (bestTap + 1).paddedLeft ('0', 2);
+        repaint();
+        return;
+    }
+
+    if (tapViewport.isVisible() && tapViewport.getBounds().contains (pos))
+    {
+        for (int i = 0; i < activeTaps; ++i)
+        {
+            if (auto* strip = tapStrips[static_cast<size_t> (i)].get())
+            {
+                if (strip->isVisible())
+                {
+                    const auto rectInEditor = getLocalArea (strip, strip->getLocalBounds())
+                                                  .getIntersection (tapViewport.getBounds());
+                    if (rectInEditor.contains (pos))
+                    {
+                        fileDropKind = FileDropKind::TapPlugin;
+                        fileDropTargetIndex = i;
+                        fileDropHighlightRect = rectInEditor.reduced (2);
+                        fileDropLabel = "Drop plugin -> Tap " + juce::String (i + 1).paddedLeft ('0', 2);
+                        repaint();
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    // Default fallback (e.g. Stompbox Rig View or Routing View): load on Tap 01.
+    fileDropKind = FileDropKind::TapPlugin;
+    fileDropTargetIndex = 0;
+    fileDropHighlightRect = rigViewOpen && rigFaceplate.isVisible()
+                                ? rigFaceplate.getBounds().reduced (6)
+                                : getLocalBounds().reduced (8);
+    fileDropLabel = "Drop plugin -> Tap 01";
+    repaint();
+}
+
+void MegaDelayEditor::fileDragEnter (const juce::StringArray& files, int x, int y)
+{
+    updateFileDropVisual (files, { x, y });
+}
+
+void MegaDelayEditor::fileDragMove (const juce::StringArray& files, int x, int y)
+{
+    updateFileDropVisual (files, { x, y });
+}
+
+void MegaDelayEditor::fileDragExit (const juce::StringArray&)
+{
+    if (fileDropKind != FileDropKind::None)
+    {
+        fileDropKind = FileDropKind::None;
+        fileDropHighlightRect = {};
+        fileDropLabel.clear();
+        repaint();
+    }
+}
+
+bool MegaDelayEditor::processDroppedFiles (const juce::StringArray& files, juce::Point<int> pos)
+{
+    updateFileDropVisual (files, pos);
+    const auto dropKind = fileDropKind;
+    const int targetIdx = fileDropTargetIndex;
+
+    fileDropKind = FileDropKind::None;
+    fileDropHighlightRect = {};
+    fileDropLabel.clear();
+    repaint();
+
+    if (dropKind == FileDropKind::Preset)
+    {
+        for (const auto& path : files)
+        {
+            const juce::File f (path);
+            if (isPresetDropFile (f))
+            {
+                closeAllHostWindows();
+                if (proc.loadUserPresetFromFile (f))
+                {
+                    refreshAfterPresetLoaded();
+                    return true;
+                }
+                return false;
+            }
+        }
+        return false;
+    }
+
+    if (dropKind == FileDropKind::TapPlugin || dropKind == FileDropKind::GlobalPlugin)
+    {
+        for (const auto& path : files)
+        {
+            const juce::File f (path);
+            if (! isPluginDropFile (f))
+                continue;
+
+            juce::OwnedArray<juce::PluginDescription> found;
+            if (! proc.scanPluginFileSafely (f, found) || found.isEmpty() || found[0] == nullptr)
+                return false;
+
+            if (dropKind == FileDropKind::GlobalPlugin)
+            {
+                closeGlobalHostWindow (targetIdx);
+                const bool ok = proc.loadPluginOnGlobalSlot (targetIdx, *found[0]);
+                voiceDrawer.refreshMacroMapState();
+                return ok;
+            }
+
+            closeHostWindow (targetIdx);
+            const bool ok = proc.loadPluginOnTap (targetIdx, *found[0]);
+            timeline.refresh();
+            routingDiagram.refresh();
+            return ok;
+        }
+    }
+
+    return false;
+}
+
+void MegaDelayEditor::filesDropped (const juce::StringArray& files, int x, int y)
+{
+    processDroppedFiles (files, { x, y });
+}
+
+bool MegaDelayEditor::handleDroppedFilesForTest (const juce::StringArray& files, juce::Point<int> pos)
+{
+    return processDroppedFiles (files, pos);
+}
+
+void MegaDelayEditor::paintOverChildren (juce::Graphics& g)
+{
+    if (fileDropKind == FileDropKind::None || fileDropHighlightRect.isEmpty())
+        return;
+
+    const auto r = fileDropHighlightRect.toFloat();
+    g.setColour (juce::Colour (kAccentGreen).withAlpha (0.14f));
+    g.fillRoundedRectangle (r, 4.0f);
+    g.setColour (juce::Colour (kAccentGreen));
+    g.drawRoundedRectangle (r.reduced (1.0f), 4.0f, 2.0f);
+
+    if (fileDropLabel.isNotEmpty())
+    {
+        const float pillW = juce::jlimit (150.0f, juce::jmax (150.0f, r.getWidth() - 16.0f), 220.0f);
+        const juce::Rectangle<float> pill (r.getCentreX() - pillW * 0.5f, r.getCentreY() - 14.0f, pillW, 28.0f);
+        g.setColour (juce::Colour (kBgVfdScreen).withAlpha (0.94f));
+        g.fillRoundedRectangle (pill, 3.0f);
+        g.setColour (juce::Colour (kAccentGreen));
+        g.drawRoundedRectangle (pill, 3.0f, 1.25f);
+        g.setFont (juce::FontOptions ("Google Sans", 11.5f, juce::Font::bold));
+        g.setColour (juce::Colour (kVfdAccent));
+        g.drawText (fileDropLabel, pill.toNearestInt(), juce::Justification::centred, true);
+    }
 }

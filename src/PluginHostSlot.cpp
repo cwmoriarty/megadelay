@@ -1,4 +1,7 @@
 #include "PluginHostSlot.h"
+#if HAS_CLAP_JUCE_EXTENSIONS
+ #include "ClapHostFormat.h"
+#endif
 #include <cmath>
 
 #if JUCE_MAC || JUCE_IOS
@@ -709,4 +712,48 @@ void HostedSlot::applyMacroToParameter (int targetParamIndex, float macroNormali
 void HostedSlot::applyMacroToPrimaryParameter (float normalizedValue)
 {
     applyMacroToParameter (-1, normalizedValue, 0.0f, 1.0f);
+}
+
+bool HostedSlot::applyModulationToParameter (int targetParamIndex, float modOffsetNormalized)
+{
+   #if HAS_CLAP_JUCE_EXTENSIONS
+    bool applied = false;
+    const juce::ScopedLock lifeSl (lifecycleLock);
+    activeReaders.fetch_add (1, std::memory_order_seq_cst);
+
+    if (auto* current = handle.load (std::memory_order_seq_cst))
+    {
+        if (auto* inst = current->plugin.get())
+        {
+            const auto& params = inst->getParameters();
+            juce::AudioProcessorParameter* chosen = nullptr;
+            if (targetParamIndex >= 0 && targetParamIndex < params.size())
+            {
+                auto* cand = params[targetParamIndex];
+                if (megadelay::ClapHostPluginFormat::isClapParamModulatable (cand))
+                    chosen = cand;
+            }
+            if (chosen == nullptr)
+            {
+                for (auto* p : params)
+                {
+                    if (megadelay::ClapHostPluginFormat::isClapParamModulatable (p))
+                    {
+                        chosen = p;
+                        break;
+                    }
+                }
+            }
+            if (chosen != nullptr)
+                applied = megadelay::ClapHostPluginFormat::tryApplyClapParamModulation (chosen, modOffsetNormalized);
+        }
+    }
+
+    activeReaders.fetch_sub (1, std::memory_order_release);
+    return applied;
+   #else
+    (void) targetParamIndex;
+    (void) modOffsetNormalized;
+    return false;
+   #endif
 }

@@ -152,6 +152,30 @@ public:
         };
         addAndMakeVisible (folderBtn);
 
+        configureActionButton (mutateBtn);
+        mutateBtn.setTooltip ("Subtle patch variation");
+        mutateBtn.onClick = [this]
+        {
+            if (proc == nullptr)
+                return;
+            proc->randomizeParameters (true);
+            if (onLoaded != nullptr)
+                onLoaded (BrowserEntry::Kind::Rig, false);
+        };
+        addAndMakeVisible (mutateBtn);
+
+        configureActionButton (randomBtn);
+        randomBtn.setTooltip ("Randomize delay patch");
+        randomBtn.onClick = [this]
+        {
+            if (proc == nullptr)
+                return;
+            proc->randomizeParameters (false);
+            if (onLoaded != nullptr)
+                onLoaded (BrowserEntry::Kind::Factory, false);
+        };
+        addAndMakeVisible (randomBtn);
+
         rebuildAllEntries();
         applyFilter();
 
@@ -179,6 +203,8 @@ public:
         starBtn.onClick = nullptr;
         deleteBtn.onClick = nullptr;
         folderBtn.onClick = nullptr;
+        mutateBtn.onClick = nullptr;
+        randomBtn.onClick = nullptr;
         lockCoreAtt.reset();
         listBox.setModel (nullptr);
         onLoaded = nullptr;
@@ -222,12 +248,16 @@ public:
         r.removeFromBottom (6);
         listBox.setBounds (r);
 
-        folderBtn.setBounds (foot.removeFromRight (66));
+        folderBtn.setBounds (foot.removeFromRight (58));
+        foot.removeFromRight (4);
+        deleteBtn.setBounds (foot.removeFromRight (54));
+        foot.removeFromRight (4);
+        starBtn.setBounds (foot.removeFromRight (56));
+        foot.removeFromRight (4);
+        randomBtn.setBounds (foot.removeFromRight (58));
+        foot.removeFromRight (4);
+        mutateBtn.setBounds (foot.removeFromRight (56));
         foot.removeFromRight (6);
-        deleteBtn.setBounds (foot.removeFromRight (60));
-        foot.removeFromRight (6);
-        starBtn.setBounds (foot.removeFromRight (66));
-        foot.removeFromRight (8);
         detailLabel.setBounds (foot);
     }
 
@@ -580,6 +610,8 @@ private:
     juce::TextButton starBtn { "Star" };
     juce::TextButton deleteBtn { "Delete" };
     juce::TextButton folderBtn { "Folder" };
+    juce::TextButton mutateBtn { "Mutate" };
+    juce::TextButton randomBtn { "Random" };
 };
 } // namespace
 

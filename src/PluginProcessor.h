@@ -3,6 +3,7 @@
 #include "DelayEngine.h"
 #include "ZoneCLabDsp.h"
 #include "PedalRigs.h"
+#include "ClapModParameter.h"
 #include <juce_audio_processors/juce_audio_processors.h>
 #if HAS_CLAP_JUCE_EXTENSIONS
  #ifdef None
@@ -13,6 +14,9 @@
 #include <array>
 #include <atomic>
 #include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
 class MegaDelayProcessor : public juce::AudioProcessor
 #if HAS_CLAP_JUCE_EXTENSIONS
@@ -54,7 +58,39 @@ public:
 #if HAS_CLAP_JUCE_EXTENSIONS
     bool supportsPresetLoad() const noexcept override { return true; }
     bool presetLoadFromLocation (uint32_t location_kind, const char* location, const char* load_key) noexcept override;
+
+    bool supportsParamIndication() const noexcept override { return true; }
+    void paramIndicationSetMapping (const juce::RangedAudioParameter& param,
+                                    bool has_mapping,
+                                    const juce::Colour* colour,
+                                    const juce::String& label,
+                                    const juce::String& description) noexcept override;
+    void paramIndicationSetAutomation (const juce::RangedAudioParameter& param,
+                                       uint32_t automation_state,
+                                       const juce::Colour* colour) noexcept override;
+
+    bool supportsRemoteControls() const noexcept override { return true; }
+    uint32_t remoteControlsPageCount() noexcept override { return 4u; }
+    bool remoteControlsPageFill (uint32_t pageIndex,
+                                 juce::String& sectionName,
+                                 uint32_t& pageID,
+                                 juce::String& pageName,
+                                 std::array<juce::AudioProcessorParameter*, CLAP_REMOTE_CONTROLS_COUNT>& params) noexcept override;
 #endif
+
+    struct ParamVisualIndication
+    {
+        float modOffsetNorm = 0.0f;
+        bool hasMapping = false;
+        uint32_t mappingColourArgb = 0u;
+        uint32_t automationState = 0u;
+        uint32_t automationColourArgb = 0u;
+    };
+
+    ParamVisualIndication getParamVisualIndication (const juce::String& paramId) const noexcept;
+    bool hasAnyActiveModulationOrIndication() const noexcept;
+    uint64_t getParamIndicationRevision() const noexcept { return paramIndicationRevision.load (std::memory_order_acquire); }
+    void resetAllClapModulation() noexcept;
 
     void getStateInformation (juce::MemoryBlock& destData) override;
     void setStateInformation (const void* data, int sizeInBytes) override;
@@ -73,14 +109,34 @@ public:
     static bool pluginMatchesFilter (const juce::PluginDescription& desc, const juce::String& filterText);
     juce::Array<juce::PluginDescription> getFilteredKnownPlugins (const juce::String& filterText = {},
                                                                   bool onlyEnabled = true) const;
+    bool scanPluginFileSafely (const juce::File& file,
+                               juce::OwnedArray<juce::PluginDescription>& outFound,
+                               juce::String* errorOut = nullptr,
+                               int timeoutMs = 12000);
+
+    static constexpr int kGlobalSlotFeedback = 0;
+    static constexpr int kGlobalSlotMasterWet = 1;
+    static constexpr int kNumGlobalSlots = 2;
 
     Layer3TapStrip& getTap (int index) noexcept { return taps[static_cast<size_t> (index)]; }
     const Layer3TapStrip& getTap (int index) const noexcept { return taps[static_cast<size_t> (index)]; }
     HostedSlot& getSlot (int index) noexcept { return taps[static_cast<size_t> (index)].getSlot(); }
+    HostedSlot& getGlobalSlot (int slotIndex) noexcept { return globalSlots[static_cast<size_t> (juce::jlimit (0, kNumGlobalSlots - 1, slotIndex))]; }
+    const HostedSlot& getGlobalSlot (int slotIndex) const noexcept { return globalSlots[static_cast<size_t> (juce::jlimit (0, kNumGlobalSlots - 1, slotIndex))]; }
     DeletionPool& getDeletionPool() noexcept { return deletionPool; }
 
     bool loadPluginOnTap (int tapIndex, const juce::PluginDescription& desc, juce::String* errorOut = nullptr);
     void clearPluginOnTap (int tapIndex);
+    bool loadPluginOnGlobalSlot (int slotIndex, const juce::PluginDescription& desc, juce::String* errorOut = nullptr);
+    void clearPluginOnGlobalSlot (int slotIndex);
+    bool hasActiveGlobalInserts() const noexcept;
+    bool isGlobalSlotSleeping (int slotIndex) const noexcept;
+    float getGlobalSlotCpuPercent (int slotIndex) const noexcept;
+    size_t getGlobalSlotMemoryBytes (int slotIndex) const noexcept;
+    int getGlobalSlotMacroParamIndex (int slotIndex) const noexcept;
+    void setGlobalSlotMacroParamIndex (int slotIndex, int paramIndex) noexcept;
+    float getGlobalSlotMacroMin (int slotIndex) const noexcept;
+    float getGlobalSlotMacroMax (int slotIndex) const noexcept;
     void panic() noexcept { safety.triggerPanic(); }
 
     int getActiveTapCount() const noexcept;
@@ -238,6 +294,7 @@ public:
     void pollRigMacroAutomation();
     bool isPresetLockCoreEnabled() const noexcept;
     void setPresetLockCore (bool locked);
+    void randomizeParameters (bool mutateOnly, uint32_t seed = 0u);
     int getRigQuickRoutingMode() const noexcept; // 0=Par, 1=PingPong, 2=Ser
     void setRigQuickRoutingMode (int mode);
 
@@ -570,6 +627,35 @@ private:
         std::atomic<float>* fbReturnFeel = nullptr;
         std::atomic<float>* tapeDropouts = nullptr;
         std::atomic<float>* tapeDust = nullptr;
+
+        // Global Feedback-Loop & Master-Wet Plugin Slots
+        std::atomic<float>* fbInsertBypass = nullptr;
+        std::atomic<float>* fbInsertMix = nullptr;
+        std::atomic<float>* fbInsertSleep = nullptr;
+        std::atomic<float>* fbInsertMacroMin = nullptr;
+        std::atomic<float>* fbInsertMacroMax = nullptr;
+        std::atomic<float>* masterWetBypass = nullptr;
+        std::atomic<float>* masterWetMix = nullptr;
+        std::atomic<float>* masterWetSleep = nullptr;
+        std::atomic<float>* masterWetMacroMin = nullptr;
+        std::atomic<float>* masterWetMacroMax = nullptr;
+
+        // Direct CLAP-modulatable typed pointers (immutable after ctor, lock-free RT reads)
+        ClapModAudioParameterFloat* modTimeMs = nullptr;
+        ClapModAudioParameterFloat* modFeedback = nullptr;
+        ClapModAudioParameterFloat* modMix = nullptr;
+        ClapModAudioParameterFloat* modTaper = nullptr;
+        ClapModAudioParameterFloat* modDrag = nullptr;
+        ClapModAudioParameterFloat* modPreampDrive = nullptr;
+        ClapModAudioParameterFloat* modInputSwell = nullptr;
+        ClapModAudioParameterFloat* modDuck = nullptr;
+        ClapModAudioParameterFloat* modVstMacro = nullptr;
+        ClapModAudioParameterFloat* modXoverFreq = nullptr;
+        ClapModAudioParameterFloat* modStereoWidth = nullptr;
+        ClapModAudioParameterFloat* modEchoDensity = nullptr;
+        std::array<ClapModAudioParameterFloat*, 4> modRigMacros {};
+        ClapModAudioParameterFloat* modFbInsertMix = nullptr;
+        ClapModAudioParameterFloat* modMasterWetMix = nullptr;
     };
 
     struct RawTapParams
@@ -608,6 +694,15 @@ private:
         std::atomic<float>* modRate = nullptr;
         std::atomic<float>* modDepth = nullptr;
         std::atomic<float>* vstMix = nullptr;
+
+        ClapModAudioParameterFloat* modLoCut = nullptr;
+        ClapModAudioParameterFloat* modHiCut = nullptr;
+        ClapModAudioParameterFloat* modPan = nullptr;
+        ClapModAudioParameterFloat* modGain = nullptr;
+        ClapModAudioParameterFloat* modRes = nullptr;
+        ClapModAudioParameterFloat* modDisp = nullptr;
+        ClapModAudioParameterFloat* modAttack = nullptr;
+        ClapModAudioParameterFloat* modVstMix = nullptr;
     };
 
     struct BlockParamsSnapshot;
@@ -621,17 +716,41 @@ private:
     void processInternal (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi, bool isBypassed);
     void processMidiRange (const juce::MidiBuffer& midi, int startSample, int endSample, bool updatePerformanceState) noexcept;
     void processChunk (int chunkSamples, juce::AudioPlayHead* activePlayHead, bool isBypassed, const BlockParamsSnapshot& bp);
+    void processGlobalSlotAudio (int slotIndex,
+                                 juce::AudioBuffer<float>& ioView,
+                                 int numSamples,
+                                 bool bypassed,
+                                 float wetMix,
+                                 bool autoSleep,
+                                 juce::AudioPlayHead* activePlayHead,
+                                 bool sampleCpu,
+                                 double sr,
+                                 bool alignDryForLatency) noexcept;
     void clearAllDelayState (bool clearPdcRings) noexcept;
     int computeStablePdcSamples (int& outAdtLookahead) const noexcept;
     void applyFactoryPresetParamsOnly (int idx, bool preserveLockedCore = false);
     std::vector<std::pair<juce::String, float>> buildFactoryPresetSnapshotValues (int idx) const;
     void resetModulatorRuntimeTracking() noexcept;
-    void applyTapRestores (std::array<PendingTapRestore, kNumTaps> restores);
+    void applyTapRestores (std::array<PendingTapRestore, kNumTaps> restores,
+                           std::array<PendingTapRestore, kNumGlobalSlots> globalRestores);
     std::unique_ptr<juce::XmlElement> createStateXml (const juce::String& presetNameAttr = {}) const;
     bool loadStateFromXml (const juce::XmlElement& root, bool preserveLockedCore = false);
     void bumpStateRevision() noexcept { stateRevision.fetch_add (1u, std::memory_order_release); }
-    void bumpRigVersion() noexcept { rigVersion.fetch_add (1u, std::memory_order_release); }
+    void bumpRigVersion() noexcept;
     void bumpMidiMapVersion() noexcept { midiMapVersion.fetch_add (1u, std::memory_order_release); }
+
+    struct AtomicParamIndication
+    {
+        std::atomic<bool> hasMapping { false };
+        std::atomic<uint32_t> mappingColourArgb { 0u };
+        std::atomic<uint32_t> automationState { 0u };
+        std::atomic<uint32_t> automationColourArgb { 0u };
+        ClapModAudioParameterFloat* modParam = nullptr;
+    };
+    std::unordered_map<std::string, size_t> paramIndicationIndex;
+    std::vector<std::unique_ptr<AtomicParamIndication>> paramIndications;
+    std::vector<ClapModAudioParameterFloat*> allClapModParams;
+    std::atomic<uint64_t> paramIndicationRevision { 0u };
 
     struct AsyncLifeGate
     {
@@ -663,6 +782,7 @@ private:
     Layer1Clock clock;
     Layer2Routing routing;
     std::array<Layer3TapStrip, kNumTaps> taps;
+    std::array<HostedSlot, kNumGlobalSlots> globalSlots;
     Layer4Safety safety;
 
     // Zone C Lab DSP engines (#4, #5, #9, #10, #27, #28, #29)
@@ -725,6 +845,9 @@ private:
     juce::AudioBuffer<float> feedbackBuf;
     juce::AudioBuffer<float> serialPrevBuf;
     juce::AudioBuffer<float> outScratchBuf;
+    juce::AudioBuffer<float> globalSlotPreBuf;
+    juce::AudioBuffer<float> masterWetDryAlignRing;
+    int masterWetDryAlignWritePos = 0;
     juce::MidiBuffer scratchMidi;
 
     double psModLfoPhase = 0.0;
@@ -791,6 +914,11 @@ private:
     std::atomic<float> lastAppliedAbMorph { 0.0f };
     std::atomic<int> suppressMorphPoll { 0 };
     std::array<std::atomic<int>, kNumTaps> tapMacroParamIndices {};
+    std::array<std::atomic<int>, kNumGlobalSlots> globalSlotMacroParamIndices {};
+    std::array<std::atomic<float>, kNumGlobalSlots> globalSlotCpuPct {};
+    std::array<float, kNumGlobalSlots> globalSlotCpuSmoothed {};
+    std::array<int, kNumGlobalSlots> globalSlotSilenceSamples {};
+    std::array<std::atomic<bool>, kNumGlobalSlots> globalSlotSleeping {};
 
     struct MorphSnapshot
     {
@@ -858,6 +986,7 @@ private:
         RigDefinition rigProfile;
         std::array<juce::String, kMaxTaps> tapNames;
         std::array<int, kNumTaps> tapMacroParamIndices {};
+        std::array<int, kNumGlobalSlots> globalSlotMacroParamIndices {};
         std::array<juce::String, kNumRobots> robotCustomParamId;
         std::array<MorphSnapshot, 2> morphSnaps;
         std::array<MorphSnapshot, kNumMetaSlots> metaSnaps;

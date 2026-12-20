@@ -1,19 +1,20 @@
 #include "PluginProcessor.h"
 #include "ProcessorHelpers.h"
+#include "ClapModParameter.h"
 
 juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createParameterLayout()
 {
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
 
-    layout.add (std::make_unique<juce::AudioParameterFloat> (
+    layout.add (std::make_unique<ClapModAudioParameterFloat> (
         juce::ParameterID { "timeMs", 1 }, "Base Delay Time",
         juce::NormalisableRange<float> (1.0f, 9000.0f, 0.1f, 0.36f), 500.0f));
 
-    layout.add (std::make_unique<juce::AudioParameterFloat> (
+    layout.add (std::make_unique<ClapModAudioParameterFloat> (
         juce::ParameterID { "feedback", 1 }, "Feedback Percent",
         juce::NormalisableRange<float> (0.0f, 1.2f, 0.01f), 0.35f));
 
-    layout.add (std::make_unique<juce::AudioParameterFloat> (
+    layout.add (std::make_unique<ClapModAudioParameterFloat> (
         juce::ParameterID { "mix", 1 }, "Wet Mix Percent",
         juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.5f));
 
@@ -34,11 +35,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
         juce::ParameterID { "spacingMode", 1 }, "Tap Spacing",
         juce::StringArray { "Subdiv", "Golden", "Bounce", "Euclid", "QuadSw", "Prime", "SST282" }, 0));
 
-    layout.add (std::make_unique<juce::AudioParameterFloat> (
+    layout.add (std::make_unique<ClapModAudioParameterFloat> (
         juce::ParameterID { "taper", 1 }, "Tap Taper",
         juce::NormalisableRange<float> (-1.0f, 1.0f, 0.01f), 0.0f));
 
-    layout.add (std::make_unique<juce::AudioParameterFloat> (
+    layout.add (std::make_unique<ClapModAudioParameterFloat> (
         juce::ParameterID { "drag", 1 }, "Drag Cluster",
         juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
 
@@ -46,11 +47,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
         juce::ParameterID { "preampModel", 1 }, "Preamp Model",
         juce::StringArray { "Clean", "EP-3", "DMM", "Tube", "Tape" }, 0));
 
-    layout.add (std::make_unique<juce::AudioParameterFloat> (
+    layout.add (std::make_unique<ClapModAudioParameterFloat> (
         juce::ParameterID { "preampDrive", 1 }, "Preamp Drive",
         juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
 
-    layout.add (std::make_unique<juce::AudioParameterFloat> (
+    layout.add (std::make_unique<ClapModAudioParameterFloat> (
         juce::ParameterID { "inputSwell", 1 }, "Input Auto-Swell",
         juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
 
@@ -62,7 +63,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
         juce::ParameterID { "clockMult", 1 }, "Clock Multiply",
         juce::StringArray { "1X", "2X", "4X", "8X" }, 0));
 
-    layout.add (std::make_unique<juce::AudioParameterFloat> (
+    layout.add (std::make_unique<ClapModAudioParameterFloat> (
         juce::ParameterID { "duck", 1 }, "Dynamic Ducking",
         juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
 
@@ -78,7 +79,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
     layout.add (std::make_unique<juce::AudioParameterBool> (
         juce::ParameterID { "delayOff", 1 }, "Delay Off Mode", false));
 
-    layout.add (std::make_unique<juce::AudioParameterFloat> (
+    layout.add (std::make_unique<ClapModAudioParameterFloat> (
         juce::ParameterID { "vstMacro", 1 }, "VST Macro Escalation",
         juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
 
@@ -86,7 +87,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
         juce::ParameterID { "xoverMode", 1 }, "Crossover Mode",
         juce::StringArray { "Off", "Split", "Odd/Ev" }, 0));
 
-    layout.add (std::make_unique<juce::AudioParameterFloat> (
+    layout.add (std::make_unique<ClapModAudioParameterFloat> (
         juce::ParameterID { "xoverFreq", 1 }, "Crossover Frequency",
         juce::NormalisableRange<float> (60.0f, 4000.0f, 1.0f, 0.38f), 350.0f));
 
@@ -94,7 +95,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
         juce::ParameterID { "stereoMode", 1 }, "Stereo Matrix",
         juce::StringArray { "Normal", "PingPong", "CrissX", "Mid/Side", "Haas", "Dim-W" }, 0));
 
-    layout.add (std::make_unique<juce::AudioParameterFloat> (
+    layout.add (std::make_unique<ClapModAudioParameterFloat> (
         juce::ParameterID { "stereoWidth", 1 }, "Stereo Width",
         juce::NormalisableRange<float> (-1.0f, 2.0f, 0.01f), 1.0f));
 
@@ -132,7 +133,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
         juce::ParameterID { "eraMode", 1 }, "Era Voicing",
         juce::StringArray { "Present", "Past", "Future" }, 0));
 
-    layout.add (std::make_unique<juce::AudioParameterFloat> (
+    layout.add (std::make_unique<ClapModAudioParameterFloat> (
         juce::ParameterID { "echoDensity", 1 }, "EchoVerb Density",
         juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
 
@@ -371,7 +372,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
 
     for (int m = 0; m < kNumRigMacros; ++m)
     {
-        layout.add (std::make_unique<juce::AudioParameterFloat> (
+        layout.add (std::make_unique<ClapModAudioParameterFloat> (
             juce::ParameterID { "rigMacro" + juce::String (m), 1 },
             "Rig Macro " + juce::String (m + 1),
             juce::NormalisableRange<float> (0.0f, 1.0f, 0.005f), 0.5f));
@@ -797,6 +798,35 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
         juce::ParameterID { "tapeDust", 1 }, "Tape Dust Crackle",
         juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
 
+    // Global Feedback-Loop & Master-Wet Plugin Slots (v1.12.0)
+    layout.add (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "fbInsertBypass", 1 }, "Feedback Insert Bypass", false));
+    layout.add (std::make_unique<ClapModAudioParameterFloat> (
+        juce::ParameterID { "fbInsertMix", 1 }, "Feedback Insert Mix",
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 1.0f));
+    layout.add (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "fbInsertSleep", 1 }, "Feedback Insert Auto Sleep", true));
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "fbInsertMacroMin", 1 }, "Feedback Insert Macro Min",
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "fbInsertMacroMax", 1 }, "Feedback Insert Macro Max",
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 1.0f));
+
+    layout.add (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "masterWetBypass", 1 }, "Master Wet Insert Bypass", false));
+    layout.add (std::make_unique<ClapModAudioParameterFloat> (
+        juce::ParameterID { "masterWetMix", 1 }, "Master Wet Insert Mix",
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 1.0f));
+    layout.add (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "masterWetSleep", 1 }, "Master Wet Insert Auto Sleep", true));
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "masterWetMacroMin", 1 }, "Master Wet Insert Macro Min",
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "masterWetMacroMax", 1 }, "Master Wet Insert Macro Max",
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 1.0f));
+
     juce::StringArray subdivChoices;
     for (const auto& entry : kSubdivTable)
         subdivChoices.add (entry.label);
@@ -826,15 +856,15 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
         layout.add (std::make_unique<juce::AudioParameterBool> (
             juce::ParameterID { tapParamId (i, "bypass"), 1 }, tapParamName (i, "VST Bypass"), false));
 
-        layout.add (std::make_unique<juce::AudioParameterFloat> (
+        layout.add (std::make_unique<ClapModAudioParameterFloat> (
             juce::ParameterID { tapParamId (i, "loCut"), 1 }, tapParamName (i, "Lo Cut"),
             juce::NormalisableRange<float> (20.0f, 20000.0f, 1.0f, 0.3f), 20.0f));
 
-        layout.add (std::make_unique<juce::AudioParameterFloat> (
+        layout.add (std::make_unique<ClapModAudioParameterFloat> (
             juce::ParameterID { tapParamId (i, "hiCut"), 1 }, tapParamName (i, "Hi Cut"),
             juce::NormalisableRange<float> (20.0f, 20000.0f, 1.0f, 0.3f), 20000.0f));
 
-        layout.add (std::make_unique<juce::AudioParameterFloat> (
+        layout.add (std::make_unique<ClapModAudioParameterFloat> (
             juce::ParameterID { tapParamId (i, "pan"), 1 }, tapParamName (i, "Pan"),
             juce::NormalisableRange<float> (-1.0f, 1.0f, 0.01f), 0.0f));
 
@@ -847,7 +877,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
         layout.add (std::make_unique<juce::AudioParameterBool> (
             juce::ParameterID { tapParamId (i, "solo"), 1 }, tapParamName (i, "Solo"), false));
 
-        layout.add (std::make_unique<juce::AudioParameterFloat> (
+        layout.add (std::make_unique<ClapModAudioParameterFloat> (
             juce::ParameterID { tapParamId (i, "gain"), 1 }, tapParamName (i, "Gain"),
             juce::NormalisableRange<float> (0.0f, 2.0f, 0.01f), 0.75f));
 
@@ -870,15 +900,15 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
             juce::ParameterID { tapParamId (i, "fltMode"), 1 }, tapParamName (i, "Filter Mode"),
             fltModeChoices, 0));
 
-        layout.add (std::make_unique<juce::AudioParameterFloat> (
+        layout.add (std::make_unique<ClapModAudioParameterFloat> (
             juce::ParameterID { tapParamId (i, "res"), 1 }, tapParamName (i, "Resonance"),
             juce::NormalisableRange<float> (0.0f, 0.92f, 0.01f), 0.0f));
 
-        layout.add (std::make_unique<juce::AudioParameterFloat> (
+        layout.add (std::make_unique<ClapModAudioParameterFloat> (
             juce::ParameterID { tapParamId (i, "disp"), 1 }, tapParamName (i, "Dispersion"),
             juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
 
-        layout.add (std::make_unique<juce::AudioParameterFloat> (
+        layout.add (std::make_unique<ClapModAudioParameterFloat> (
             juce::ParameterID { tapParamId (i, "attack"), 1 }, tapParamName (i, "Attack Swell"),
             juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
 
@@ -929,7 +959,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
             juce::ParameterID { tapParamId (i, "modDepth"), 1 }, tapParamName (i, "Mod Depth"),
             juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
 
-        layout.add (std::make_unique<juce::AudioParameterFloat> (
+        layout.add (std::make_unique<ClapModAudioParameterFloat> (
             juce::ParameterID { tapParamId (i, "vstMix"), 1 }, tapParamName (i, "Plugin Mix"),
             juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 1.0f));
     }

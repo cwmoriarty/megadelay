@@ -5,6 +5,7 @@
 #include "PedalRigs.h"
 #include "ClapHostFormat.h"
 #include "ClapPresetDiscovery.h"
+#include "OutOfProcessScanner.h"
 #include <juce_graphics/juce_graphics.h>
 #if HAS_CLAP_JUCE_EXTENSIONS
  #ifdef None
@@ -1806,7 +1807,7 @@ public:
 
 void testMacroParameterPickerAndUserPresets()
 {
-    EXPECT_TRUE (juce::String (JucePlugin_VersionString) == "1.11.0");
+    EXPECT_TRUE (juce::String (JucePlugin_VersionString) == "1.12.0");
 
     MegaDelayProcessor proc;
     proc.prepareToPlay (48000.0, 128);
@@ -7996,12 +7997,538 @@ void testV111ClapHostingDiscoveryAndRigs()
 #endif
 }
 
+void testV112ScannerGlobalSlotsClapModAndWorkflow()
+{
+    // 1. Out-of-process crash-safe scanner (normal IPC, crash survival, hang timeout kill)
+    {
+        const auto helper = megadelay::oop::findScannerHelperExecutable();
+        EXPECT_TRUE (helper.existsAsFile());
+
+        // 1a. Normal IPC XML round-trip
+        {
+            const auto res = megadelay::oop::runHelperCommand ({ "--test-echo-dummy", "SandboxedVerb" }, 5000);
+            EXPECT_TRUE (res.usedOutOfProcess);
+            EXPECT_TRUE (res.status == megadelay::oop::ScanResult::Status::Success);
+            EXPECT_TRUE (res.descriptions.size() == 1);
+            if (! res.descriptions.isEmpty() && res.descriptions[0] != nullptr)
+            {
+                EXPECT_TRUE (res.descriptions[0]->name == "SandboxedVerb");
+                EXPECT_TRUE (res.descriptions[0]->pluginFormatName == "CLAP");
+            }
+        }
+
+        // 1b. Crash survival (child aborts with exit 139, parent survives cleanly)
+        {
+            const auto res = megadelay::oop::runHelperCommand ({ "--test-crash" }, 5000);
+            EXPECT_TRUE (res.usedOutOfProcess);
+            EXPECT_TRUE (res.status == megadelay::oop::ScanResult::Status::Crashed);
+            EXPECT_TRUE (res.exitCode != 0);
+        }
+
+        // 1c. Hang timeout kill (child hangs 8s, parent kills it within ~300ms)
+        {
+            const double t0 = juce::Time::getMillisecondCounterHiRes();
+            const auto res = megadelay::oop::runHelperCommand ({ "--test-hang", "8000" }, 300);
+            const double elapsedMs = juce::Time::getMillisecondCounterHiRes() - t0;
+            EXPECT_TRUE (res.usedOutOfProcess);
+            EXPECT_TRUE (res.status == megadelay::oop::ScanResult::Status::TimedOut);
+            EXPECT_TRUE (elapsedMs < 3000.0);
+        }
+    }
+
+    // 2. Global Feedback-Loop & Master-Wet Hosted Plugin Slots (DSP, PDC, Auto-Sleep, XML, RT safety, UI)
+   #if HAS_CLAP_JUCE_EXTENSIONS
+    {
+        static constexpr int kLat = 128;
+        struct ModClapState
+        {
+            double baseGain = 0.5;
+            double modGain = 0.0;
+            std::array<std::array<float, kLat>, 2> ring {};
+            int wp = 0;
+            clap_plugin_t plugin {};
+        };
+
+        static const char* const kFeats[] = { CLAP_PLUGIN_FEATURE_AUDIO_EFFECT, nullptr };
+        static const clap_plugin_descriptor_t kDesc = {
+            CLAP_VERSION, "com.megadelay.test.v112mod", "ModGain128", "CWMFX",
+            "https://megadelay.com", "", "", "1.0.0", "Modulatable 128-sample test CLAP", kFeats
+        };
+        static const clap_plugin_audio_ports_t kPorts = {
+            [] (const clap_plugin_t*, bool) -> uint32_t { return 1u; },
+            [] (const clap_plugin_t*, uint32_t idx, bool isIn, clap_audio_port_info_t* info) -> bool
+            {
+                if (idx != 0u || info == nullptr) return false;
+                std::memset (info, 0, sizeof (*info));
+                info->id = isIn ? 1u : 2u;
+                std::strncpy (info->name, isIn ? "In" : "Out", CLAP_NAME_SIZE - 1);
+                info->flags = CLAP_AUDIO_PORT_IS_MAIN;
+                info->channel_count = 2u;
+                info->port_type = CLAP_PORT_STEREO;
+                info->in_place_pair = isIn ? 2u : 1u;
+                return true;
+            }
+        };
+        static const clap_plugin_params_t kParams = {
+            [] (const clap_plugin_t*) -> uint32_t { return 1u; },
+            [] (const clap_plugin_t*, uint32_t idx, clap_param_info_t* info) -> bool
+            {
+                if (idx != 0u || info == nullptr) return false;
+                std::memset (info, 0, sizeof (*info));
+                info->id = 1u;
+                info->flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_MODULATABLE;
+                std::strncpy (info->name, "Gain", CLAP_NAME_SIZE - 1);
+                info->min_value = 0.0;
+                info->max_value = 2.0;
+                info->default_value = 0.5;
+                return true;
+            },
+            [] (const clap_plugin_t* pl, clap_id id, double* out) -> bool
+            {
+                if (id != 1u || out == nullptr) return false;
+                *out = static_cast<ModClapState*> (pl->plugin_data)->baseGain;
+                return true;
+            },
+            [] (const clap_plugin_t*, clap_id, double val, char* disp, uint32_t sz) -> bool
+            {
+                std::snprintf (disp, sz, "%.2f", val);
+                return true;
+            },
+            [] (const clap_plugin_t*, clap_id, const char* disp, double* out) -> bool
+            {
+                *out = std::strtod (disp, nullptr);
+                return true;
+            },
+            [] (const clap_plugin_t* pl, const clap_input_events_t* in, const clap_output_events_t*)
+            {
+                auto* s = static_cast<ModClapState*> (pl->plugin_data);
+                if (in == nullptr) return;
+                const uint32_t n = in->size (in);
+                for (uint32_t i = 0; i < n; ++i)
+                {
+                    const auto* ev = in->get (in, i);
+                    if (ev == nullptr) continue;
+                    if (ev->type == CLAP_EVENT_PARAM_VALUE)
+                        s->baseGain = reinterpret_cast<const clap_event_param_value_t*> (ev)->value;
+                    else if (ev->type == CLAP_EVENT_PARAM_MOD)
+                        s->modGain = reinterpret_cast<const clap_event_param_mod_t*> (ev)->amount;
+                }
+            }
+        };
+        static const clap_plugin_latency_t kLatency = { [] (const clap_plugin_t*) -> uint32_t { return static_cast<uint32_t> (kLat); } };
+        static const clap_plugin_tail_t kTail = { [] (const clap_plugin_t*) -> uint32_t { return 0u; } };
+        static const clap_plugin_state_t kState = {
+            [] (const clap_plugin_t* pl, const clap_ostream_t* os) -> bool
+            {
+                const double g = static_cast<ModClapState*> (pl->plugin_data)->baseGain;
+                return os->write (os, &g, sizeof (g)) == static_cast<int64_t> (sizeof (g));
+            },
+            [] (const clap_plugin_t* pl, const clap_istream_t* is) -> bool
+            {
+                double g = 0.5;
+                if (is->read (is, &g, sizeof (g)) != static_cast<int64_t> (sizeof (g))) return false;
+                static_cast<ModClapState*> (pl->plugin_data)->baseGain = juce::jlimit (0.0, 2.0, g);
+                return true;
+            }
+        };
+        static const clap_plugin_factory_t kFactory = {
+            [] (const clap_plugin_factory_t*) -> uint32_t { return 1u; },
+            [] (const clap_plugin_factory_t*, uint32_t i) -> const clap_plugin_descriptor_t* { return i == 0u ? &kDesc : nullptr; },
+            [] (const clap_plugin_factory_t*, const clap_host_t*, const char* id) -> const clap_plugin_t*
+            {
+                if (id == nullptr || std::strcmp (id, kDesc.id) != 0) return nullptr;
+                auto* st = new ModClapState();
+                st->plugin.desc = &kDesc;
+                st->plugin.plugin_data = st;
+                st->plugin.init = [] (const clap_plugin_t*) -> bool { return true; };
+                st->plugin.destroy = [] (const clap_plugin_t* pl) { delete static_cast<ModClapState*> (pl->plugin_data); };
+                st->plugin.activate = [] (const clap_plugin_t* pl, double, uint32_t, uint32_t) -> bool
+                {
+                    auto* s = static_cast<ModClapState*> (pl->plugin_data);
+                    s->wp = 0;
+                    for (auto& ch : s->ring) ch.fill (0.0f);
+                    return true;
+                };
+                st->plugin.deactivate = [] (const clap_plugin_t*) {};
+                st->plugin.start_processing = [] (const clap_plugin_t*) -> bool { return true; };
+                st->plugin.stop_processing = [] (const clap_plugin_t*) {};
+                st->plugin.reset = [] (const clap_plugin_t* pl)
+                {
+                    auto* s = static_cast<ModClapState*> (pl->plugin_data);
+                    s->wp = 0;
+                    for (auto& ch : s->ring) ch.fill (0.0f);
+                };
+                st->plugin.process = [] (const clap_plugin_t* pl, const clap_process_t* pr) -> clap_process_status
+                {
+                    auto* s = static_cast<ModClapState*> (pl->plugin_data);
+                    if (pr->in_events != nullptr)
+                    {
+                        const uint32_t n = pr->in_events->size (pr->in_events);
+                        for (uint32_t i = 0; i < n; ++i)
+                        {
+                            const auto* ev = pr->in_events->get (pr->in_events, i);
+                            if (ev == nullptr) continue;
+                            if (ev->type == CLAP_EVENT_PARAM_VALUE)
+                                s->baseGain = reinterpret_cast<const clap_event_param_value_t*> (ev)->value;
+                            else if (ev->type == CLAP_EVENT_PARAM_MOD)
+                                s->modGain = reinterpret_cast<const clap_event_param_mod_t*> (ev)->amount;
+                        }
+                    }
+                    const float effGain = static_cast<float> (juce::jlimit (0.0, 2.0, s->baseGain + s->modGain));
+                    for (uint32_t f = 0; f < pr->frames_count; ++f)
+                    {
+                        for (uint32_t ch = 0; ch < 2u; ++ch)
+                        {
+                            const float inS = (pr->audio_inputs_count > 0 && ch < pr->audio_inputs[0].channel_count)
+                                                  ? pr->audio_inputs[0].data32[ch][f] : 0.0f;
+                            const float d = s->ring[ch][static_cast<size_t> (s->wp)];
+                            s->ring[ch][static_cast<size_t> (s->wp)] = inS;
+                            if (pr->audio_outputs_count > 0 && ch < pr->audio_outputs[0].channel_count)
+                                pr->audio_outputs[0].data32[ch][f] = d * effGain;
+                        }
+                        s->wp = (s->wp + 1) % kLat;
+                    }
+                    return CLAP_PROCESS_CONTINUE;
+                };
+                st->plugin.get_extension = [] (const clap_plugin_t*, const char* extId) -> const void*
+                {
+                    if (std::strcmp (extId, CLAP_EXT_AUDIO_PORTS) == 0) return &kPorts;
+                    if (std::strcmp (extId, CLAP_EXT_PARAMS) == 0)      return &kParams;
+                    if (std::strcmp (extId, CLAP_EXT_LATENCY) == 0)     return &kLatency;
+                    if (std::strcmp (extId, CLAP_EXT_TAIL) == 0)        return &kTail;
+                    if (std::strcmp (extId, CLAP_EXT_STATE) == 0)       return &kState;
+                    return nullptr;
+                };
+                st->plugin.on_main_thread = [] (const clap_plugin_t*) {};
+                return &st->plugin;
+            }
+        };
+        static const clap_plugin_entry_t kEntry = {
+            CLAP_VERSION, [] (const char*) -> bool { return true; }, [] () {},
+            [] (const char* fid) -> const void* { return (fid != nullptr && std::strcmp (fid, CLAP_PLUGIN_FACTORY_ID) == 0) ? &kFactory : nullptr; }
+        };
+
+        // 2a. Master Wet Insert PDC alignment, zero RT allocs, and hosted CLAP CLAP_EVENT_PARAM_MOD forwarding
+        MegaDelayProcessor p;
+        p.prepareToPlay (48000.0, 128);
+        setBoolParam (p, "delayOff", true);
+        p.setActiveTapCount (1);
+        setFloatParam (p, "tap0gain", 1.0f);
+        setFloatParam (p, "feedback", 0.0f);
+        setFloatParam (p, "mix", 1.0f);
+        setBoolParam (p, "killDry", true);
+        setFloatParam (p, "masterWetMix", 1.0f);
+
+        juce::String err;
+        auto inst = megadelay::ClapHostPluginFormat::createInstanceFromEntry (&kEntry, kDesc.id, 48000.0, 128, err);
+        EXPECT_TRUE (inst != nullptr);
+        juce::PluginDescription pd;
+        inst->fillInPluginDescription (pd);
+
+        EXPECT_TRUE (p.getGlobalSlot (MegaDelayProcessor::kGlobalSlotMasterWet).loadPluginInstance (
+            std::move (inst), pd, 48000.0, 128, &p.getDeletionPool()));
+        p.syncReportedLatencyOnMessageThread();
+        EXPECT_TRUE (p.hasActiveGlobalInserts());
+        EXPECT_TRUE (p.getLatencySamples() == kLat);
+
+        // Verify hosted CLAP non-destructive CLAP_EVENT_PARAM_MOD:
+        // Base gain stays 0.5 (norm 0.25), modulate +0.5 normalized (+1.0 plain -> effective gain 1.5!)
+        EXPECT_TRUE (p.getGlobalSlot (MegaDelayProcessor::kGlobalSlotMasterWet).applyModulationToParameter (0, 0.5f));
+        float peakMod = 0.0f;
+        juce::MidiBuffer midi;
+        for (int b = 0; b < 6; ++b)
+        {
+            juce::AudioBuffer<float> buf (2, 128);
+            buf.clear();
+            if (b == 1)
+            {
+                buf.setSample (0, 0, 0.5f);
+                buf.setSample (1, 0, 0.5f);
+            }
+            if (b >= 2)
+            {
+                gRtHeapAllocCount = 0;
+                gTrackRtHeapAllocs = true;
+            }
+            p.processBlock (buf, midi);
+            if (b >= 2)
+            {
+                gTrackRtHeapAllocs = false;
+                EXPECT_TRUE (gRtHeapAllocCount == 0);
+            }
+            for (int s = 0; s < 128; ++s)
+                peakMod = juce::jmax (peakMod, std::abs (buf.getSample (0, s)));
+        }
+        // With base 0.5 * 0.5 input = 0.25; with +1.0 modulation -> effective gain 1.5 -> ~0.75 peak!
+        EXPECT_TRUE (peakMod > 0.50f);
+
+        // Verify bypass removes Master Wet PDC contribution
+        setBoolParam (p, "masterWetBypass", true);
+        p.syncReportedLatencyOnMessageThread();
+        EXPECT_TRUE (p.getLatencySamples() == 0);
+        setBoolParam (p, "masterWetBypass", false);
+        p.syncReportedLatencyOnMessageThread();
+        EXPECT_TRUE (p.getLatencySamples() == kLat);
+
+        // 2b. Feedback Insert slot + auto-sleep + XML state persistence
+        auto fbInst = megadelay::ClapHostPluginFormat::createInstanceFromEntry (&kEntry, kDesc.id, 48000.0, 128, err);
+        EXPECT_TRUE (fbInst != nullptr);
+        EXPECT_TRUE (p.getGlobalSlot (MegaDelayProcessor::kGlobalSlotFeedback).loadPluginInstance (
+            std::move (fbInst), pd, 48000.0, 128, &p.getDeletionPool()));
+        p.setGlobalSlotMacroParamIndex (MegaDelayProcessor::kGlobalSlotFeedback, 0);
+        EXPECT_TRUE (p.getGlobalSlotMacroParamIndex (MegaDelayProcessor::kGlobalSlotFeedback) == 0);
+
+        // Process > 2 seconds of silence with auto-sleep enabled -> feedback slot goes to sleep
+        setBoolParam (p, "fbInsertSleep", true);
+        for (int b = 0; b < 800; ++b)
+        {
+            juce::AudioBuffer<float> silent (2, 128);
+            silent.clear();
+            p.processBlock (silent, midi);
+        }
+        EXPECT_TRUE (p.isGlobalSlotSleeping (MegaDelayProcessor::kGlobalSlotFeedback));
+
+        // Verify XML contains <GlobalSlot> entries for both slots & macro mapping
+        juce::MemoryBlock stateBin;
+        p.getStateInformation (stateBin);
+        auto xml = juce::AudioProcessor::getXmlFromBinary (stateBin.getData(), static_cast<int> (stateBin.getSize()));
+        EXPECT_TRUE (xml != nullptr);
+        if (xml != nullptr)
+        {
+            auto* hp = xml->getChildByName ("HostedPlugins");
+            EXPECT_TRUE (hp != nullptr);
+            int globalCount = 0;
+            if (hp != nullptr)
+                for (auto* gElem : hp->getChildWithTagNameIterator ("GlobalSlot"))
+                    if (gElem != nullptr) ++globalCount;
+            EXPECT_TRUE (globalCount == 2);
+        }
+
+        // Verify GlobalInsertsCallout UI lifecycle (zero leaks)
+        {
+            MegaDelayEditor ed (p);
+            auto callout = ed.createGlobalInsertsCalloutForTest();
+            EXPECT_TRUE (callout != nullptr);
+            if (callout != nullptr)
+            {
+                callout->resized();
+                auto snap = callout->createComponentSnapshot (callout->getLocalBounds(), true, 1.0f);
+                EXPECT_TRUE (snap.isValid());
+            }
+        }
+
+        p.clearPluginOnGlobalSlot (MegaDelayProcessor::kGlobalSlotFeedback);
+        p.clearPluginOnGlobalSlot (MegaDelayProcessor::kGlobalSlotMasterWet);
+        EXPECT_TRUE (! p.hasActiveGlobalInserts());
+    }
+
+    // 3. CLAP Non-Destructive Modulation, Param Indication & Remote Controls
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (48000.0, 128);
+        setBoolParam (p, "delayOff", true);
+        p.setActiveTapCount (1);
+        setFloatParam (p, "tap0gain", 1.0f);
+        setFloatParam (p, "feedback", 0.0f);
+        setBoolParam (p, "killDry", true);
+        setFloatParam (p, "mix", 0.2f);
+
+        auto* mixMod = dynamic_cast<ClapModAudioParameterFloat*> (p.getAPVTS().getParameter ("mix"));
+        EXPECT_TRUE (mixMod != nullptr);
+        if (mixMod != nullptr)
+        {
+            EXPECT_TRUE (mixMod->supportsMonophonicModulation());
+            const float baseNormBefore = mixMod->convertTo0to1 (mixMod->get());
+
+            // Measure base output peak at mix = 0.2
+            juce::MidiBuffer midi;
+            float basePeak = 0.0f;
+            for (int b = 0; b < 4; ++b)
+            {
+                juce::AudioBuffer<float> buf (2, 128);
+                for (int s = 0; s < 128; ++s)
+                {
+                    buf.setSample (0, s, 0.5f);
+                    buf.setSample (1, s, 0.5f);
+                }
+                p.processBlock (buf, midi);
+                if (b == 3)
+                    basePeak = std::abs (buf.getSample (0, 64));
+            }
+
+            // Apply non-destructive +0.6 CLAP modulation -> effective mix = 0.8 while base stays 0.2!
+            mixMod->applyMonophonicModulation (0.6);
+            EXPECT_NEAR (mixMod->convertTo0to1 (mixMod->get()), baseNormBefore, 1.0e-5f);
+            EXPECT_NEAR (p.getParamVisualIndication ("mix").modOffsetNorm, 0.6f, 1.0e-4f);
+            EXPECT_TRUE (p.hasAnyActiveModulationOrIndication());
+
+            float modPeak = 0.0f;
+            for (int b = 0; b < 4; ++b)
+            {
+                juce::AudioBuffer<float> buf (2, 128);
+                for (int s = 0; s < 128; ++s)
+                {
+                    buf.setSample (0, s, 0.5f);
+                    buf.setSample (1, s, 0.5f);
+                }
+                p.processBlock (buf, midi);
+                if (b == 3)
+                    modPeak = std::abs (buf.getSample (0, 64));
+            }
+            EXPECT_TRUE (modPeak > basePeak * 2.2f);
+            EXPECT_NEAR (mixMod->convertTo0to1 (mixMod->get()), baseNormBefore, 1.0e-5f);
+
+            // Param indication mapping & automation state
+            const juce::Colour mapCol (0xff33cc88);
+            p.paramIndicationSetMapping (*mixMod, true, &mapCol, "Macro 1", "Test map");
+            p.paramIndicationSetAutomation (*mixMod, CLAP_PARAM_INDICATION_AUTOMATION_PLAYING, &mapCol);
+            const auto ind = p.getParamVisualIndication ("mix");
+            EXPECT_TRUE (ind.hasMapping);
+            EXPECT_TRUE (ind.mappingColourArgb == mapCol.getARGB());
+            EXPECT_TRUE (ind.automationState == CLAP_PARAM_INDICATION_AUTOMATION_PLAYING);
+
+            // Verify editor paints modulation rings & indicators cleanly
+            {
+                MegaDelayEditor ed (p);
+                ed.refreshUiForTest();
+                auto snap = ed.createComponentSnapshot (ed.getLocalBounds(), true, 1.0f);
+                EXPECT_TRUE (snap.isValid());
+            }
+
+            mixMod->applyMonophonicModulation (0.0);
+        }
+
+        // Remote Controls: 4 pages, valid params, Page 0 updates dynamically with Pedal Rig name
+        EXPECT_TRUE (p.supportsRemoteControls());
+        EXPECT_TRUE (p.remoteControlsPageCount() == 4u);
+
+        std::array<juce::AudioProcessorParameter*, CLAP_REMOTE_CONTROLS_COUNT> pageParams {};
+        juce::String sec, name0Before, name0After;
+        uint32_t pid = 999u;
+        for (uint32_t pg = 0; pg < p.remoteControlsPageCount(); ++pg)
+        {
+            juce::String sName, pName;
+            uint32_t pageId = 999u;
+            EXPECT_TRUE (p.remoteControlsPageFill (pg, sName, pageId, pName, pageParams));
+            EXPECT_TRUE (pageId == pg);
+            EXPECT_TRUE (pName.isNotEmpty());
+            for (auto* rp : pageParams)
+                EXPECT_TRUE (rp != nullptr);
+            if (pg == 0u)
+                name0Before = pName;
+        }
+        p.loadPedalRig (0);
+        EXPECT_TRUE (p.remoteControlsPageFill (0u, sec, pid, name0After, pageParams));
+        EXPECT_TRUE (name0After.startsWith ("Rig: "));
+        EXPECT_TRUE (name0After != name0Before);
+    }
+   #endif
+
+    // 4. File Drag-and-Drop (.mdpreset + self-drop rejection) & Lock-Aware Mutate / Randomize
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (48000.0, 128);
+        setFloatParam (p, "timeMs", 615.0f);
+        setFloatParam (p, "mix", 0.37f);
+        p.setActiveTapCount (5);
+
+        const auto dropPreset = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                    .getChildFile ("megadelay_v112_drop_test.mdpreset");
+        dropPreset.deleteFile();
+        EXPECT_TRUE (p.saveUserPresetToFile (dropPreset, "DropTestPreset"));
+
+        // Change params, then drop the .mdpreset onto the editor
+        setFloatParam (p, "timeMs", 180.0f);
+        {
+            MegaDelayEditor ed (p);
+            EXPECT_TRUE (ed.isInterestedInFileDrag ({ dropPreset.getFullPathName() }));
+            EXPECT_TRUE (! ed.isInterestedInFileDrag ({ "/tmp/MegaDelay MD-1.clap" }));
+            EXPECT_TRUE (! ed.isInterestedInFileDrag ({ "/tmp/MegaDelay MD-1.vst3" }));
+            EXPECT_TRUE (ed.handleDroppedFilesForTest ({ dropPreset.getFullPathName() }, { 240, 220 }));
+            EXPECT_NEAR (p.getAPVTS().getRawParameterValue ("timeMs")->load(), 615.0f, 1.5f);
+            EXPECT_TRUE (p.getActivePresetDisplayName() == "DropTestPreset");
+        }
+        dropPreset.deleteFile();
+
+        // Lock-aware Mutate & Randomize + Undo restoration
+        p.setPresetLockCore (true);
+        const float lockedTime = p.getAPVTS().getRawParameterValue ("timeMs")->load();
+        const float lockedMix  = p.getAPVTS().getRawParameterValue ("mix")->load();
+        const int   lockedTaps = p.getActiveTapCount();
+        const float fbBefore   = p.getAPVTS().getRawParameterValue ("feedback")->load();
+
+        p.randomizeParameters (true, 42u); // Mutate
+        EXPECT_NEAR (p.getAPVTS().getRawParameterValue ("timeMs")->load(), lockedTime, 0.5f);
+        EXPECT_NEAR (p.getAPVTS().getRawParameterValue ("mix")->load(), lockedMix, 0.005f);
+        EXPECT_TRUE (p.getActiveTapCount() == lockedTaps);
+
+        p.randomizeParameters (false, 99u); // Full Randomize with Lock still enabled
+        EXPECT_NEAR (p.getAPVTS().getRawParameterValue ("timeMs")->load(), lockedTime, 0.5f);
+        EXPECT_NEAR (p.getAPVTS().getRawParameterValue ("mix")->load(), lockedMix, 0.005f);
+        EXPECT_TRUE (p.getActiveTapCount() == lockedTaps);
+        EXPECT_TRUE (std::abs (p.getAPVTS().getRawParameterValue ("feedback")->load() - fbBefore) > 1.0e-4f
+                     || p.getAPVTS().getRawParameterValue ("dacModel")->load() != 0.0f);
+
+        // Verify audio after randomize stays finite and clean
+        juce::MidiBuffer midi;
+        bool allFinite = true;
+        for (int b = 0; b < 12; ++b)
+        {
+            juce::AudioBuffer<float> buf (2, 128);
+            buf.clear();
+            if (b == 0)
+            {
+                buf.setSample (0, 0, 0.8f);
+                buf.setSample (1, 0, 0.8f);
+            }
+            p.processBlock (buf, midi);
+            for (int ch = 0; ch < 2; ++ch)
+                for (int s = 0; s < 128; ++s)
+                    if (! std::isfinite (buf.getSample (ch, s)))
+                        allFinite = false;
+        }
+        EXPECT_TRUE (allFinite);
+
+        // Undo restores pre-randomize state
+        EXPECT_TRUE (p.performUndo());
+        EXPECT_TRUE (p.performUndo());
+        EXPECT_NEAR (p.getAPVTS().getRawParameterValue ("feedback")->load(), fbBefore, 0.01f);
+    }
+}
+
 int main (int argc, char** argv)
 {
 #if defined(_WIN32)
     SetUnhandledExceptionFilter (winCrashFilter);
 #endif
     juce::ScopedJuceInitialiser_GUI juceInit;
+
+    if (argc >= 3 && juce::String (argv[1]) == "--export-rigs-json")
+    {
+        const juce::File outFile (argv[2]);
+        juce::Array<juce::var> arr;
+        const int count = PedalRigs::getBuiltInRigCount();
+        for (int i = 0; i < count; ++i)
+        {
+            const auto def = PedalRigs::getBuiltInRig (i);
+            auto* obj = new juce::DynamicObject();
+            obj->setProperty ("id", i + 1);
+            obj->setProperty ("name", def.name);
+            obj->setProperty ("subtitle", def.subtitle);
+            obj->setProperty ("category", def.category);
+            obj->setProperty ("taps", def.numTaps);
+            obj->setProperty ("timeMs", juce::roundToInt (def.defaultTimeMs));
+            juce::Array<juce::var> macros;
+            for (int m = 0; m < MegaDelayProcessor::kNumRigMacros; ++m)
+                macros.add (def.macros[static_cast<size_t> (m)].name);
+            obj->setProperty ("macros", macros);
+            arr.add (juce::var (obj));
+        }
+        outFile.getParentDirectory().createDirectory();
+        const bool ok = outFile.replaceWithText (juce::JSON::toString (juce::var (arr), true));
+        std::cout << "Exported " << count << " rigs to " << outFile.getFullPathName() << std::endl;
+        return ok ? 0 : 1;
+    }
 
     if (argc >= 2 && juce::String (argv[1]) == "--audit-rigs")
     {
@@ -8317,6 +8844,7 @@ int main (int argc, char** argv)
     runTest ("testV110AuditFixesAndDSeed", testV110AuditFixesAndDSeed);
     runTest ("testPostV110DeepAuditFixes", testPostV110DeepAuditFixes);
     runTest ("testV111ClapHostingDiscoveryAndRigs", testV111ClapHostingDiscoveryAndRigs);
+    runTest ("testV112ScannerGlobalSlotsClapModAndWorkflow", testV112ScannerGlobalSlotsClapModAndWorkflow);
     gCurrentTest = "shutdown";
 
     if (argc >= 3 && juce::String (argv[1]) == "--snapshots")
@@ -8645,6 +9173,15 @@ int main (int argc, char** argv)
             if (auto s = lightRigFile.createOutputStream())
                 png.writeImageToStream (imgLightRig, *s);
 
+            edPar8.applyUiTheme (true, false);
+            edPar8.resized();
+            auto imgLightCirc = edPar8.createComponentSnapshot (edPar8.getLocalBounds(), true, 2.0f);
+            const auto lightCircFile = outDir.getChildFile ("routing_circular_light.png");
+            lightCircFile.deleteFile();
+            if (auto s = lightCircFile.createOutputStream())
+                png.writeImageToStream (imgLightCirc, *s);
+
+            edPar8.applyUiTheme (false, false);
             edVoice.applyUiTheme (false, false);
             edRig.applyUiTheme (false, false);
         }

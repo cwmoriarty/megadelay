@@ -50,6 +50,7 @@ MegaDelayEditor::ZoneBDrawer::ZoneBDrawer (MegaDelayEditor& ownerEditor, MegaDel
     addAndMakeVisible (taperLabel);
     configureLinearSlider (taperSlider, juce::Slider::LinearHorizontal, 48, 18);
     taperSlider.setTooltip ("Tap level taper");
+    taperSlider.getProperties().set ("clapParamId", "taper");
     addAndMakeVisible (taperSlider);
     taperAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "taper", taperSlider);
     configureSignedPercentSliderFormatting (taperSlider);
@@ -59,6 +60,7 @@ MegaDelayEditor::ZoneBDrawer::ZoneBDrawer (MegaDelayEditor& ownerEditor, MegaDel
     addAndMakeVisible (dragLabel);
     configureLinearSlider (dragSlider, juce::Slider::LinearHorizontal, 44, 18);
     dragSlider.setTooltip ("Resonator tap cluster");
+    dragSlider.getProperties().set ("clapParamId", "drag");
     addAndMakeVisible (dragSlider);
     dragAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "drag", dragSlider);
     configurePercentSliderFormatting (dragSlider);
@@ -74,6 +76,7 @@ MegaDelayEditor::ZoneBDrawer::ZoneBDrawer (MegaDelayEditor& ownerEditor, MegaDel
     addAndMakeVisible (driveLabel);
     configureLinearSlider (driveSlider, juce::Slider::LinearHorizontal, 44, 18);
     driveSlider.setTooltip ("Preamp input drive");
+    driveSlider.getProperties().set ("clapParamId", "preampDrive");
     addAndMakeVisible (driveSlider);
     driveAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "preampDrive", driveSlider);
     configurePercentSliderFormatting (driveSlider);
@@ -83,6 +86,7 @@ MegaDelayEditor::ZoneBDrawer::ZoneBDrawer (MegaDelayEditor& ownerEditor, MegaDel
     addAndMakeVisible (swellLabel);
     configureLinearSlider (swellSlider, juce::Slider::LinearHorizontal, 44, 18);
     swellSlider.setTooltip ("Input auto swell");
+    swellSlider.getProperties().set ("clapParamId", "inputSwell");
     addAndMakeVisible (swellSlider);
     swellAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "inputSwell", swellSlider);
     configurePercentSliderFormatting (swellSlider);
@@ -104,6 +108,7 @@ MegaDelayEditor::ZoneBDrawer::ZoneBDrawer (MegaDelayEditor& ownerEditor, MegaDel
     addAndMakeVisible (duckLabel);
     configureLinearSlider (duckSlider, juce::Slider::LinearHorizontal, 44, 18);
     duckSlider.setTooltip ("Dynamic wet ducking");
+    duckSlider.getProperties().set ("clapParamId", "duck");
     addAndMakeVisible (duckSlider);
     duckAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "duck", duckSlider);
     configurePercentSliderFormatting (duckSlider);
@@ -148,6 +153,7 @@ MegaDelayEditor::ZoneBDrawer::ZoneBDrawer (MegaDelayEditor& ownerEditor, MegaDel
     addAndMakeVisible (macroLabel);
     configureLinearSlider (vstMacroSlider, juce::Slider::LinearHorizontal, 44, 18);
     vstMacroSlider.setTooltip ("Hosted plugin macro");
+    vstMacroSlider.getProperties().set ("clapParamId", "vstMacro");
     addAndMakeVisible (vstMacroSlider);
     vstMacroAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "vstMacro", vstMacroSlider);
     configurePercentSliderFormatting (vstMacroSlider);
@@ -177,6 +183,7 @@ MegaDelayEditor::ZoneBDrawer::ZoneBDrawer (MegaDelayEditor& ownerEditor, MegaDel
     addAndMakeVisible (xoverFreqLabel);
     configureLinearSlider (xoverFreqSlider, juce::Slider::LinearHorizontal, 46, 18);
     xoverFreqSlider.setTooltip ("Crossover split frequency");
+    xoverFreqSlider.getProperties().set ("clapParamId", "xoverFreq");
     addAndMakeVisible (xoverFreqSlider);
     xoverFreqAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "xoverFreq", xoverFreqSlider);
     configureFreqSliderFormatting (xoverFreqSlider);
@@ -192,6 +199,7 @@ MegaDelayEditor::ZoneBDrawer::ZoneBDrawer (MegaDelayEditor& ownerEditor, MegaDel
     addAndMakeVisible (widthLabel);
     configureLinearSlider (widthSlider, juce::Slider::LinearHorizontal, 50, 18);
     widthSlider.setTooltip ("Wet stereo width");
+    widthSlider.getProperties().set ("clapParamId", "stereoWidth");
     addAndMakeVisible (widthSlider);
     stereoWidthAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "stereoWidth", widthSlider);
     configureWidthPercentSliderFormatting (widthSlider);
@@ -225,6 +233,7 @@ MegaDelayEditor::ZoneBDrawer::ZoneBDrawer (MegaDelayEditor& ownerEditor, MegaDel
     addAndMakeVisible (densityLabel);
     configureLinearSlider (densitySlider, juce::Slider::LinearHorizontal, 44, 18);
     densitySlider.setTooltip ("EchoVerb tap diffusion");
+    densitySlider.getProperties().set ("clapParamId", "echoDensity");
     addAndMakeVisible (densitySlider);
     echoDensityAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "echoDensity", densitySlider);
     configurePercentSliderFormatting (densitySlider);
@@ -288,6 +297,7 @@ MegaDelayEditor::ZoneBDrawer::ZoneBDrawer (MegaDelayEditor& ownerEditor, MegaDel
     setupCalloutBtn (harmBtn,  "Harmony shimmer and scan", [this] { showHarmonyModCallout(); });
     setupCalloutBtn (shiftBtn, "Freq shift and flange",    [this] { showSpectralFxCallout(); });
     setupCalloutBtn (labBtn,   "Zone C lab tools",         [this] { showZoneCLabCallout (0); });
+    setupCalloutBtn (insBtn,   "Feedback & Master inserts",[this] { showGlobalInsertsCallout(); });
 }
 
 MegaDelayEditor::ZoneBDrawer::~ZoneBDrawer()
@@ -329,6 +339,19 @@ void MegaDelayEditor::ZoneBDrawer::refreshMacroMapState()
             break;
         }
     }
+    if (! anyCustom)
+    {
+        for (int g = 0; g < MegaDelayProcessor::kNumGlobalSlots; ++g)
+        {
+            if (proc.getGlobalSlotMacroParamIndex (g) >= 0
+                || proc.getGlobalSlotMacroMin (g) > 0.005f
+                || proc.getGlobalSlotMacroMax (g) < 0.995f)
+            {
+                anyCustom = true;
+                break;
+            }
+        }
+    }
 
     const bool hasA = proc.hasMorphSnapshot (0);
     const bool hasB = proc.hasMorphSnapshot (1);
@@ -343,6 +366,7 @@ void MegaDelayEditor::ZoneBDrawer::refreshMacroMapState()
     syncLed (harmBtn, proc.hasActiveHarmonySettings());
     syncLed (shiftBtn, proc.hasActiveSpectralFxSettings());
     syncLed (labBtn, proc.hasActiveZoneCLabSettings());
+    syncLed (insBtn, proc.hasActiveGlobalInserts());
     syncLed (snapABtn, hasA);
     syncLed (snapBBtn, hasB);
 
@@ -496,8 +520,8 @@ void MegaDelayEditor::ZoneBDrawer::resized()
         clockLabel.setBounds (row1.removeFromLeft (26));
         clockBox.setBounds (place1 (row1));
 
-        constexpr int kFixedRow2 = 36 + 4 + 36 + 6 + 58 + 4 + 50 + 4 + 42 + 4 + 50 + 10 + 34 + 52 + 4 + 46 + 4 + 44 + 10 + 46 + 5 + 40 + 4 + 40;
-        const int flexRow2 = juce::jmax (160, row2.getWidth() - kFixedRow2);
+        constexpr int kFixedRow2 = 36 + 4 + 36 + 6 + 58 + 4 + 50 + 4 + 42 + 4 + 50 + 10 + 34 + 52 + 4 + 46 + 4 + 44 + 10 + 46 + 5 + 38 + 4 + 38 + 4 + 38;
+        const int flexRow2 = juce::jmax (150, row2.getWidth() - kFixedRow2);
         const int duckW = flexRow2 / 2;
 
         duckLabel.setBounds (row2.removeFromLeft (36));
@@ -524,9 +548,11 @@ void MegaDelayEditor::ZoneBDrawer::resized()
         vertDividers[3] = static_cast<float> (row2.removeFromLeft (10).getCentreX());
 
         macroLabel.setBounds (row2.removeFromLeft (46));
-        labBtn.setBounds (place1 (row2.removeFromRight (40), 24));
+        labBtn.setBounds (place1 (row2.removeFromRight (38), 24));
         row2.removeFromRight (4);
-        macroMapBtn.setBounds (place1 (row2.removeFromRight (40), 24));
+        insBtn.setBounds (place1 (row2.removeFromRight (38), 24));
+        row2.removeFromRight (4);
+        macroMapBtn.setBounds (place1 (row2.removeFromRight (38), 24));
         row2.removeFromRight (5);
         vstMacroSlider.setBounds (row2);
 
@@ -612,7 +638,9 @@ void MegaDelayEditor::ZoneBDrawer::resized()
     clockBox.setBounds (placeC (row1.removeFromLeft (44)));
     row1.removeFromLeft (5);
     eraLabel.setBounds (row1.removeFromLeft (26));
-    labBtn.setBounds (placeC (row1.removeFromRight (42)));
+    labBtn.setBounds (placeC (row1.removeFromRight (38)));
+    row1.removeFromRight (3);
+    insBtn.setBounds (placeC (row1.removeFromRight (38)));
     row1.removeFromRight (4);
     eraBox.setBounds (placeC (row1));
 
@@ -854,6 +882,7 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
     addAndMakeVisible (lpLabel);
     configureLinearSlider (lpSlider, juce::Slider::LinearHorizontal, 44, 18);
     lpSlider.setTooltip ("Low-pass filter cutoff");
+    lpSlider.getProperties().set ("clapParamId", paramId ("hiCut"));
     addAndMakeVisible (lpSlider);
     lpAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramId ("hiCut"), lpSlider);
     configureFreqSliderFormatting (lpSlider);
@@ -863,6 +892,7 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
     addAndMakeVisible (hpLabel);
     configureLinearSlider (hpSlider, juce::Slider::LinearHorizontal, 44, 18);
     hpSlider.setTooltip ("High-pass filter cutoff");
+    hpSlider.getProperties().set ("clapParamId", paramId ("loCut"));
     addAndMakeVisible (hpSlider);
     hpAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramId ("loCut"), hpSlider);
     configureFreqSliderFormatting (hpSlider);
@@ -872,6 +902,7 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
     addAndMakeVisible (pnLabel);
     configureLinearSlider (pnSlider, juce::Slider::LinearHorizontal, 44, 18);
     pnSlider.setTooltip ("Stereo pan position");
+    pnSlider.getProperties().set ("clapParamId", paramId ("pan"));
     addAndMakeVisible (pnSlider);
     pnAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramId ("pan"), pnSlider);
     configurePanSliderFormatting (pnSlider);
@@ -881,6 +912,7 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
     addAndMakeVisible (gainLabel);
     configureLinearSlider (gainSlider, juce::Slider::LinearHorizontal, 46, 18);
     gainSlider.setTooltip ("Tap output level");
+    gainSlider.getProperties().set ("clapParamId", paramId ("gain"));
     addAndMakeVisible (gainSlider);
     gainAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramId ("gain"), gainSlider);
     configureDbGainSliderFormatting (gainSlider);
@@ -938,6 +970,7 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
     addAndMakeVisible (resLabel);
     configureLinearSlider (resSlider, juce::Slider::RotaryHorizontalVerticalDrag, 40, 18);
     resSlider.setTooltip ("Tap filter resonance");
+    resSlider.getProperties().set ("clapParamId", paramId ("res"));
     addAndMakeVisible (resSlider);
     resAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramId ("res"), resSlider);
     configurePercentSliderFormatting (resSlider);
@@ -947,6 +980,7 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
     addChildComponent (dispLabel);
     configureLinearSlider (dispSlider, juce::Slider::LinearHorizontal, 42, 18);
     dispSlider.setTooltip ("All-pass tap dispersion");
+    dispSlider.getProperties().set ("clapParamId", paramId ("disp"));
     addChildComponent (dispSlider);
     dispAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramId ("disp"), dispSlider);
     configurePercentSliderFormatting (dispSlider);
@@ -956,6 +990,7 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
     addChildComponent (atkLabel);
     configureLinearSlider (atkSlider, juce::Slider::LinearHorizontal, 42, 18);
     atkSlider.setTooltip ("Soften tap attack");
+    atkSlider.getProperties().set ("clapParamId", paramId ("attack"));
     addChildComponent (atkSlider);
     atkAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramId ("attack"), atkSlider);
     configurePercentSliderFormatting (atkSlider);
@@ -965,6 +1000,7 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
     addChildComponent (vstMixLabel);
     configureLinearSlider (vstMixSlider, juce::Slider::LinearHorizontal, 42, 18);
     vstMixSlider.setTooltip ("Hosted plugin wet mix");
+    vstMixSlider.getProperties().set ("clapParamId", paramId ("vstMix"));
     addChildComponent (vstMixSlider);
     vstMixAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramId ("vstMix"), vstMixSlider);
     configurePercentSliderFormatting (vstMixSlider);

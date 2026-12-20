@@ -367,6 +367,7 @@ struct ClapInputEventSlot
     {
         clap_event_header_t header;
         clap_event_param_value_t paramValue;
+        clap_event_param_mod_t paramMod;
         clap_event_midi_t midi;
     } data;
 };
@@ -401,6 +402,26 @@ struct ClapInputEventList
         ev.channel = -1;
         ev.key = -1;
         ev.value = plainValue;
+    }
+
+    void pushParamMod (uint32_t sampleTime, clap_id paramId, void* cookie, double amount) noexcept
+    {
+        if (count >= slots.size())
+            return;
+        auto& ev = slots[count++].data.paramMod;
+        std::memset (&ev, 0, sizeof (ev));
+        ev.header.size = sizeof (clap_event_param_mod_t);
+        ev.header.time = sampleTime;
+        ev.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+        ev.header.type = CLAP_EVENT_PARAM_MOD;
+        ev.header.flags = 0;
+        ev.param_id = paramId;
+        ev.cookie = cookie;
+        ev.note_id = -1;
+        ev.port_index = -1;
+        ev.channel = -1;
+        ev.key = -1;
+        ev.amount = amount;
     }
 
     void pushMidi (uint32_t sampleTime, const uint8_t* bytes, int numBytes) noexcept
@@ -511,6 +532,21 @@ public:
         return true;
     }
 
+    bool isModulatable() const noexcept
+    {
+        return (flags.load (std::memory_order_acquire) & CLAP_PARAM_IS_MODULATABLE) != 0;
+    }
+
+    bool setModulationNormalized (float modOffsetNorm) noexcept;
+
+    bool consumeModDirtyForAudio (double& outAmount) noexcept
+    {
+        if (! modDirtyForAudio.exchange (false, std::memory_order_acq_rel))
+            return false;
+        outAmount = desiredModPlain.load (std::memory_order_acquire);
+        return true;
+    }
+
     float getValue() const override
     {
         return plainToNorm (desiredPlain.load (std::memory_order_acquire));
@@ -593,6 +629,8 @@ private:
     const double defaultVal;
     std::atomic<double> desiredPlain { 0.0 };
     std::atomic<bool> dirtyForAudio { false };
+    std::atomic<double> desiredModPlain { 0.0 };
+    std::atomic<bool> modDirtyForAudio { false };
     mutable juce::CriticalSection metaLock;
     juce::String displayName;
 };
@@ -606,9 +644,11 @@ public:
     ClapHostedEditor (ClapHostedPluginInstance& ownerInst,
                       const clap_plugin_t* clapPlugin,
                       const clap_plugin_gui_t* guiExtension,
-                      const char* windowApi);
+                      const char* windowApi,
+                      bool floatingMode = false);
     ~ClapHostedEditor() override;
 
+    void paint (juce::Graphics& g) override;
     void parentHierarchyChanged() override;
     void visibilityChanged() override;
     void resized() override;
@@ -624,11 +664,13 @@ private:
     const clap_plugin_t* plugin = nullptr;
     const clap_plugin_gui_t* guiExt = nullptr;
     const char* api = nullptr;
+    bool isFloating = false;
     bool guiCreated = false;
     bool guiAttached = false;
     bool guiShown = false;
     bool canResize = false;
     bool inPluginResize = false;
+    juce::TextButton raiseFloatingBtn { "Show Window" };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ClapHostedEditor)
 };
@@ -678,7 +720,7 @@ public:
         rawHostBox->host.name = "MegaDelay";
         rawHostBox->host.vendor = "cwmoriarty";
         rawHostBox->host.url = "https://megadelay.com";
-        rawHostBox->host.version = "1.11.0";
+        rawHostBox->host.version = "1.12.0";
         rawHostBox->host.get_extension = &ClapHostedPluginInstance::hostGetExtension;
         rawHostBox->host.request_restart = &ClapHostedPluginInstance::hostRequestRestart;
         rawHostBox->host.request_process = &ClapHostedPluginInstance::hostRequestProcess;
@@ -916,6 +958,9 @@ public:
                     double plainVal = 0.0;
                     if (param->consumeDirtyForAudio (plainVal))
                         inputEventList.pushParamValue (0u, param->getClapId(), param->getCookie(), plainVal);
+                    double modAmount = 0.0;
+                    if (param->consumeModDirtyForAudio (modAmount))
+                        inputEventList.pushParamMod (0u, param->getClapId(), param->getCookie(), modAmount);
                 }
                 pushedParamChanges = true;
             }
@@ -1005,17 +1050,46 @@ public:
 
     juce::AudioProcessorEditor* createEditor() override
     {
-        if (guiExt != nullptr && plugin != nullptr)
+        if (guiExt != nullptr && plugin != nullptr && guiExt->is_api_supported != nullptr)
         {
-            const char* api = getNativeGuiApi();
-            if (api != nullptr
-                && guiExt->is_api_supported != nullptr
-                && guiExt->is_api_supported (plugin, api, false))
+           #if JUCE_LINUX
+            const bool waylandSession = juce::SystemStats::getEnvironmentVariable ("WAYLAND_DISPLAY", {}).isNotEmpty();
+            const bool hasX11Display  = juce::SystemStats::getEnvironmentVariable ("DISPLAY", {}).isNotEmpty();
+
+            if ((! waylandSession || hasX11Display) && guiExt->is_api_supported (plugin, CLAP_WINDOW_API_X11, false))
             {
-                auto* ed = new ClapHostedEditor (*this, plugin, guiExt, api);
+                auto* ed = new ClapHostedEditor (*this, plugin, guiExt, CLAP_WINDOW_API_X11, false);
                 activeEditor = ed;
                 return ed;
             }
+            // Wayland / non-embeddable X11 fallback: launch CLAP floating window if supported.
+            for (const char* floatApi : { CLAP_WINDOW_API_WAYLAND, CLAP_WINDOW_API_X11, "" })
+            {
+                if (guiExt->is_api_supported (plugin, floatApi, true))
+                {
+                    auto* ed = new ClapHostedEditor (*this, plugin, guiExt, floatApi, true);
+                    activeEditor = ed;
+                    return ed;
+                }
+            }
+           #else
+            const char* api = getNativeGuiApi();
+            if (api != nullptr && guiExt->is_api_supported (plugin, api, false))
+            {
+                auto* ed = new ClapHostedEditor (*this, plugin, guiExt, api, false);
+                activeEditor = ed;
+                return ed;
+            }
+            for (const char* floatApi : { api != nullptr ? api : "", "" })
+            {
+                if (guiExt->is_api_supported (plugin, floatApi, true))
+                {
+                    auto* ed = new ClapHostedEditor (*this, plugin, guiExt, floatApi, true);
+                    activeEditor = ed;
+                    return ed;
+                }
+            }
+           #endif
         }
         return new juce::GenericAudioProcessorEditor (*this);
     }
@@ -1352,6 +1426,9 @@ private:
                 double plainVal = 0.0;
                 if (param->consumeDirtyForAudio (plainVal))
                     inputEventList.pushParamValue (0u, param->getClapId(), param->getCookie(), plainVal);
+                double modAmount = 0.0;
+                if (param->consumeModDirtyForAudio (modAmount))
+                    inputEventList.pushParamMod (0u, param->getClapId(), param->getCookie(), modAmount);
             }
         }
 
@@ -1833,6 +1910,20 @@ void ClapHostedParameter::setValue (float newValue)
     owner.markParamDirty();
 }
 
+bool ClapHostedParameter::setModulationNormalized (float modOffsetNorm) noexcept
+{
+    if (! isModulatable())
+        return false;
+    const double clampedNorm = std::isfinite (modOffsetNorm)
+                                   ? juce::jlimit (-1.0, 1.0, static_cast<double> (modOffsetNorm))
+                                   : 0.0;
+    const double plainDelta = (maxVal > minVal) ? (clampedNorm * (maxVal - minVal)) : 0.0;
+    desiredModPlain.store (plainDelta, std::memory_order_release);
+    modDirtyForAudio.store (true, std::memory_order_release);
+    owner.markParamDirty();
+    return true;
+}
+
 juce::String ClapHostedParameter::getText (float normalizedValue, int maximumStringLength) const
 {
     return owner.formatParamValue (paramId, normToPlain (normalizedValue)).substring (0, maximumStringLength);
@@ -1852,37 +1943,61 @@ float ClapHostedParameter::getValueForText (const juce::String& text) const
 ClapHostedEditor::ClapHostedEditor (ClapHostedPluginInstance& ownerInst,
                                     const clap_plugin_t* clapPlugin,
                                     const clap_plugin_gui_t* guiExtension,
-                                    const char* windowApi)
+                                    const char* windowApi,
+                                    bool floatingMode)
     : AudioProcessorEditor (ownerInst),
       owner (ownerInst),
       plugin (clapPlugin),
       guiExt (guiExtension),
-      api (windowApi)
+      api (windowApi),
+      isFloating (floatingMode)
 {
     uint32_t initW = 640;
     uint32_t initH = 420;
 
     if (guiExt != nullptr && plugin != nullptr && guiExt->create != nullptr)
     {
-        if (guiExt->create (plugin, api, false))
+        const char* createApi = (api != nullptr && api[0] != '\0') ? api : nullptr;
+        if (guiExt->create (plugin, createApi, isFloating))
         {
             guiCreated = true;
 
-           #if ! JUCE_MAC
-            if (guiExt->set_scale != nullptr)
-                guiExt->set_scale (plugin, getNativeScale());
-           #endif
-
-            if (guiExt->can_resize != nullptr)
-                canResize = guiExt->can_resize (plugin);
-
-            uint32_t w = 0, h = 0;
-            if (guiExt->get_size != nullptr && guiExt->get_size (plugin, &w, &h) && w > 0 && h > 0)
+            if (isFloating)
             {
-                initW = w;
-                initH = h;
+                if (guiExt->suggest_title != nullptr)
+                    guiExt->suggest_title (plugin, owner.getName().toRawUTF8());
+            }
+            else
+            {
+               #if ! JUCE_MAC
+                if (guiExt->set_scale != nullptr)
+                    guiExt->set_scale (plugin, getNativeScale());
+               #endif
+
+                if (guiExt->can_resize != nullptr)
+                    canResize = guiExt->can_resize (plugin);
+
+                uint32_t w = 0, h = 0;
+                if (guiExt->get_size != nullptr && guiExt->get_size (plugin, &w, &h) && w > 0 && h > 0)
+                {
+                    initW = w;
+                    initH = h;
+                }
             }
         }
+    }
+
+    if (isFloating)
+    {
+        raiseFloatingBtn.onClick = [this]
+        {
+            if (guiCreated && guiExt != nullptr && plugin != nullptr && guiExt->show != nullptr)
+                guiShown = guiExt->show (plugin);
+        };
+        addAndMakeVisible (raiseFloatingBtn);
+        setResizable (false, false);
+        setSize (280, 96);
+        return;
     }
 
     const double scale = getNativeScale();
@@ -1890,6 +2005,18 @@ ClapHostedEditor::ClapHostedEditor (ClapHostedPluginInstance& ownerInst,
     const int logicalH = juce::jmax (80, static_cast<int> (std::lround (static_cast<double> (initH) / scale)));
     setResizable (canResize, false);
     setSize (logicalW, logicalH);
+}
+
+void ClapHostedEditor::paint (juce::Graphics& g)
+{
+    if (! isFloating)
+        return;
+
+    g.fillAll (juce::Colour (0xff1a1c1f));
+    g.setColour (juce::Colour (0xffe6e8eb));
+    g.setFont (juce::FontOptions ("Google Sans", 12.0f, juce::Font::bold));
+    g.drawText (owner.getName() + " (Floating CLAP Window)", 12, 12, getWidth() - 24, 24,
+                juce::Justification::centred, true);
 }
 
 ClapHostedEditor::~ClapHostedEditor()
@@ -1920,10 +2047,34 @@ void ClapHostedEditor::tryAttachToPeer()
         return;
 
     auto* peer = getPeer();
-    if (peer == nullptr)
-        return;
+    void* nativeHandle = (peer != nullptr) ? peer->getNativeHandle() : nullptr;
 
-    void* nativeHandle = peer->getNativeHandle();
+    if (isFloating)
+    {
+        if (nativeHandle != nullptr && guiExt->set_transient != nullptr
+            && api != nullptr && api[0] != '\0'
+            && std::strcmp (api, CLAP_WINDOW_API_WAYLAND) != 0)
+        {
+            clap_window_t win {};
+            win.api = api;
+           #if JUCE_MAC
+            win.cocoa = nativeHandle;
+           #elif JUCE_WINDOWS
+            win.win32 = nativeHandle;
+           #elif JUCE_LINUX
+            win.x11 = static_cast<clap_xwnd> (reinterpret_cast<uintptr_t> (nativeHandle));
+           #else
+            win.ptr = nativeHandle;
+           #endif
+            guiExt->set_transient (plugin, &win);
+        }
+
+        guiAttached = true;
+        if (guiExt->show != nullptr && guiExt->show (plugin))
+            guiShown = true;
+        return;
+    }
+
     if (nativeHandle == nullptr)
         return;
 
@@ -1965,6 +2116,12 @@ void ClapHostedEditor::visibilityChanged()
 
 void ClapHostedEditor::resized()
 {
+    if (isFloating)
+    {
+        raiseFloatingBtn.setBounds (getLocalBounds().reduced (14).removeFromBottom (28));
+        return;
+    }
+
     if (! guiAttached || ! canResize || inPluginResize || guiExt == nullptr || plugin == nullptr)
         return;
 
@@ -2247,6 +2404,19 @@ std::unique_ptr<juce::AudioPluginInstance> ClapHostPluginFormat::createInstanceF
     }
 
     return ClapHostedPluginInstance::create (std::move (module), matched, juce::File(), initialSampleRate, initialBufferSize, errorMessage);
+}
+
+bool ClapHostPluginFormat::isClapParamModulatable (const juce::AudioProcessorParameter* param) noexcept
+{
+    const auto* cp = dynamic_cast<const ClapHostedParameter*> (param);
+    return cp != nullptr && cp->isModulatable();
+}
+
+bool ClapHostPluginFormat::tryApplyClapParamModulation (juce::AudioProcessorParameter* param,
+                                                        float modOffsetNormalized) noexcept
+{
+    auto* cp = dynamic_cast<ClapHostedParameter*> (param);
+    return cp != nullptr && cp->setModulationNormalized (modOffsetNormalized);
 }
 
 } // namespace megadelay

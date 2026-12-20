@@ -127,6 +127,7 @@ MegaDelayEditor::RigFaceplateView::RigFaceplateView (MegaDelayEditor& ownerEdito
     setupKnobLabel (mixNameLbl,  juce::Colour (kTextSecond));
 
     configureRotaryKnob (timeKnob, "Base delay time");
+    timeKnob.getProperties().set ("clapParamId", "timeMs");
     timeAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "timeMs", timeKnob);
     timeKnob.textFromValueFunction = [] (double v)
     {
@@ -139,6 +140,7 @@ MegaDelayEditor::RigFaceplateView::RigFaceplateView (MegaDelayEditor& ownerEdito
     timeKnob.updateText();
 
     configureRotaryKnob (fbKnob, "Delay feedback amount");
+    fbKnob.getProperties().set ("clapParamId", "feedback");
     fbAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "feedback", fbKnob);
     configurePercentSliderFormatting (fbKnob);
     fbKnob.valueFromTextFunction = [] (const juce::String& text)
@@ -148,6 +150,7 @@ MegaDelayEditor::RigFaceplateView::RigFaceplateView (MegaDelayEditor& ownerEdito
     fbKnob.updateText();
 
     configureRotaryKnob (mixKnob, "Dry wet balance");
+    mixKnob.getProperties().set ("clapParamId", "mix");
     mixAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "mix", mixKnob);
     configurePercentSliderFormatting (mixKnob);
     mixKnob.updateText();
@@ -160,6 +163,7 @@ MegaDelayEditor::RigFaceplateView::RigFaceplateView (MegaDelayEditor& ownerEdito
         const auto idx = static_cast<size_t> (m);
         setupKnobLabel (macroNameLbls[idx], juce::Colour (kAccentGreen));
         configureRotaryKnob (macroKnobs[idx], kMacroTips[idx]);
+        macroKnobs[idx].getProperties().set ("clapParamId", "rigMacro" + juce::String (m));
         macroAtts[idx] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
             apvts, "rigMacro" + juce::String (m), macroKnobs[idx]);
         macroKnobs[idx].onValueChange = [this]

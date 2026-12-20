@@ -9,6 +9,7 @@
 #include <memory>
 
 class MegaDelayEditor : public juce::AudioProcessorEditor,
+                        public juce::FileDragAndDropTarget,
                         private juce::Timer
 {
 public:
@@ -16,15 +17,25 @@ public:
     ~MegaDelayEditor() override;
 
     void paint (juce::Graphics& g) override;
+    void paintOverChildren (juce::Graphics& g) override;
     void resized() override;
     bool keyPressed (const juce::KeyPress& key) override;
     void setScaleFactor (float newScale) override;
+
+    // File drag-and-drop (.vst3 / .component / .clap / .mdpreset)
+    bool isInterestedInFileDrag (const juce::StringArray& files) override;
+    void fileDragEnter (const juce::StringArray& files, int x, int y) override;
+    void fileDragMove (const juce::StringArray& files, int x, int y) override;
+    void fileDragExit (const juce::StringArray& files) override;
+    void filesDropped (const juce::StringArray& files, int x, int y) override;
+    bool handleDroppedFilesForTest (const juce::StringArray& files, juce::Point<int> pos);
 
     void applyUiZoom (float zoom, bool persist = true);
     float getUiZoom() const noexcept { return uiZoomFactor; }
     void applyUiTheme (bool lightTheme, bool persist = true);
     bool isUiLightThemeActive() const noexcept;
     static void notifyTapPluginReplaced (const MegaDelayProcessor& ownerProc, int tapIndex);
+    static void notifyGlobalSlotPluginReplaced (const MegaDelayProcessor& ownerProc, int globalSlotIndex);
 
     bool isRoutingViewVisible() const noexcept { return routingViewOpen; }
     bool isRoutingCircularMode() const noexcept { return routingCircularMode; }
@@ -41,6 +52,7 @@ public:
     std::unique_ptr<juce::Component> createPresetBrowserCalloutForTest();
     std::unique_ptr<juce::Component> createTapVoiceCalloutForTest (int tapIndex = 0);
     std::unique_ptr<juce::Component> createRigMacroEditorCalloutForTest();
+    std::unique_ptr<juce::Component> createGlobalInsertsCalloutForTest();
     void showMidiMapCallout();
     void showPresetBrowserCallout();
     void showRigMacroEditorCallout();
@@ -55,6 +67,7 @@ private:
     class MegaDelayLookAndFeel : public juce::LookAndFeel_V4
     {
     public:
+        void setProcessor (MegaDelayProcessor* p) noexcept { procPtr = p; }
         void drawButtonBackground (juce::Graphics& g, juce::Button& button,
                                    const juce::Colour& backgroundColour,
                                    bool shouldDrawButtonAsHighlighted,
@@ -74,6 +87,9 @@ private:
         void positionComboBoxText (juce::ComboBox& box, juce::Label& label) override;
         juce::Label* createSliderTextBox (juce::Slider& slider) override;
         void drawLabel (juce::Graphics& g, juce::Label& label) override;
+
+    private:
+        MegaDelayProcessor* procPtr = nullptr;
     };
 
     class BrandBadge : public juce::Component,
@@ -217,6 +233,7 @@ private:
         void showClockModCallout();
         void showSpectralFxCallout();
         void showZoneCLabCallout (int initialTab = 0);
+        void showGlobalInsertsCallout();
 
     private:
         MegaDelayEditor& editor;
@@ -284,6 +301,7 @@ private:
         juce::TextButton harmBtn { "Harm" };
         juce::TextButton shiftBtn { "Shift" };
         juce::TextButton labBtn { "Lab" };
+        juce::TextButton insBtn { "Ins" };
 
         std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> spacingAtt;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> taperAtt;
@@ -553,10 +571,16 @@ private:
     void openTapGuiOrLoadMenu (int tapIndex);
     void openHostWindow (int tapIndex);
     void closeHostWindow (int tapIndex);
+    void openGlobalHostWindow (int globalSlotIndex);
+    void closeGlobalHostWindow (int globalSlotIndex);
     void closeAllHostWindows();
     void openScannerDialog();
     void closeScannerDialog();
     void launchFileChooserForTap (int tapIndex);
+    void launchFileChooserForGlobalSlot (int globalSlotIndex);
+    void showPluginQuickLoaderForGlobalSlot (int globalSlotIndex, juce::Rectangle<int> anchorInEditor);
+    void updateFileDropVisual (const juce::StringArray& files, juce::Point<int> pos);
+    bool processDroppedFiles (const juce::StringArray& files, juce::Point<int> pos);
 
     MegaDelayProcessor& proc;
     struct ThemeInitGuard
@@ -645,8 +669,16 @@ private:
     bool lastTopBarHasMidiMaps = false;
     uint64_t lastTopBarStateRev = 0;
     uint64_t lastTopBarMidiVer = 0;
+    uint64_t lastParamIndRev = 0;
+    bool lastHadClapMod = false;
     int dragReorderFromIndex = -1;
     int dragReorderTargetIndex = -1;
+
+    enum class FileDropKind { None, Preset, TapPlugin, GlobalPlugin };
+    FileDropKind fileDropKind = FileDropKind::None;
+    int fileDropTargetIndex = 0;
+    juce::Rectangle<int> fileDropHighlightRect;
+    juce::String fileDropLabel;
     float hostScaleFactor = 1.0f;
     float uiZoomFactor = 1.0f;
     bool updatingWindowLimits = false;
@@ -654,6 +686,7 @@ private:
 
     std::array<std::unique_ptr<TapStrip>, kNumTaps> tapStrips;
     std::array<std::unique_ptr<juce::DocumentWindow>, kNumTaps> hostWindows;
+    std::array<std::unique_ptr<juce::DocumentWindow>, MegaDelayProcessor::kNumGlobalSlots> globalHostWindows;
     juce::Component::SafePointer<juce::DialogWindow> scannerWindow;
     std::unique_ptr<juce::FileChooser> activeFileChooser;
 

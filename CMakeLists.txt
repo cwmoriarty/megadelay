@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.22)
 if(CMAKE_HOST_APPLE AND (NOT DEFINED CMAKE_SYSTEM_NAME OR CMAKE_SYSTEM_NAME STREQUAL "Darwin"))
     set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "Minimum macOS deployment target")
 endif()
-project(MegaDelay VERSION 1.11.0 LANGUAGES C CXX)
+project(MegaDelay VERSION 1.12.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -86,7 +86,7 @@ if(MEGADELAY_BUILD_CLAP)
         CLAP_FEATURES audio-effect delay multi-effects stereo
         CLAP_MANUAL_URL "https://megadelay.com"
         CLAP_SUPPORT_URL "https://github.com/cwmoriarty/megadelay/issues"
-        CLAP_USE_JUCE_PARAMETER_RANGES ON
+        CLAP_USE_JUCE_PARAMETER_RANGES OFF
         CLAP_SUPPORTS_CUSTOM_FACTORY 1
     )
 endif()
@@ -95,6 +95,7 @@ target_sources(MegaDelay PRIVATE
     src/PluginHostSlot.cpp
     src/ClapHostFormat.cpp
     src/ClapPresetDiscovery.cpp
+    src/OutOfProcessScanner.cpp
     src/DelayEngine.cpp
     src/DelayEngineRoutingAndTaps.cpp
     src/DelayEngineSafety.cpp
@@ -136,6 +137,53 @@ target_link_libraries(MegaDelay PRIVATE
     juce::juce_recommended_warning_flags
 )
 
+juce_add_console_app(MegaDelayScanner PRODUCT_NAME "MegaDelayScanner")
+target_sources(MegaDelayScanner PRIVATE src/PluginScannerWorker.cpp)
+if(MEGADELAY_BUILD_CLAP)
+    target_sources(MegaDelayScanner PRIVATE src/ClapHostFormat.cpp)
+    target_link_libraries(MegaDelayScanner PRIVATE clap_juce_extensions)
+endif()
+target_include_directories(MegaDelayScanner PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_definitions(MegaDelayScanner PRIVATE
+    JUCE_PLUGINHOST_VST3=1
+    JUCE_PLUGINHOST_AU=$<BOOL:${MEGADELAY_PLUGINHOST_AU}>
+    JUCE_PLUGINHOST_VST=0
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_VST3_CAN_REPLACE_VST2=0
+)
+target_link_libraries(MegaDelayScanner PRIVATE
+    juce::juce_audio_utils
+    juce::juce_recommended_config_flags
+    juce::juce_recommended_warning_flags
+)
+
+function(megadelay_stage_scanner target_name dest_dir_expr)
+    if(TARGET ${target_name})
+        add_dependencies(${target_name} MegaDelayScanner)
+        add_custom_command(TARGET ${target_name} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${dest_dir_expr}"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:MegaDelayScanner>" "${dest_dir_expr}/$<TARGET_FILE_NAME:MegaDelayScanner>"
+            COMMENT "Staging MegaDelayScanner for ${target_name}"
+            VERBATIM
+        )
+    endif()
+endfunction()
+
+megadelay_stage_scanner(MegaDelay_VST3 "$<TARGET_FILE_DIR:MegaDelay_VST3>/../Helpers")
+if(APPLE)
+    megadelay_stage_scanner(MegaDelay_AU "$<TARGET_FILE_DIR:MegaDelay_AU>/../Helpers")
+    megadelay_stage_scanner(MegaDelay_Standalone "$<TARGET_FILE_DIR:MegaDelay_Standalone>/../Helpers")
+    if(MEGADELAY_BUILD_CLAP)
+        megadelay_stage_scanner(MegaDelay_CLAP "$<TARGET_FILE_DIR:MegaDelay_CLAP>/../Helpers")
+    endif()
+else()
+    megadelay_stage_scanner(MegaDelay_Standalone "$<TARGET_FILE_DIR:MegaDelay_Standalone>")
+    if(MEGADELAY_BUILD_CLAP)
+        megadelay_stage_scanner(MegaDelay_CLAP "$<TARGET_FILE_DIR:MegaDelay_CLAP>")
+    endif()
+endif()
+
 juce_add_console_app(MegaDelayTests PRODUCT_NAME "MegaDelayTests")
 target_sources(MegaDelayTests PRIVATE src/Tests.cpp)
 target_include_directories(MegaDelayTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -155,3 +203,4 @@ target_link_libraries(MegaDelayTests PRIVATE
 if(MSVC)
     target_link_options(MegaDelayTests PRIVATE /STACK:8388608)
 endif()
+megadelay_stage_scanner(MegaDelayTests "$<TARGET_FILE_DIR:MegaDelayTests>")

@@ -53,6 +53,10 @@ public:
         int initialBufferSize,
         juce::String& errorMessage);
 
+    // Non-destructive CLAP_EVENT_PARAM_MOD forwarding for hosted CLAP plugins advertising CLAP_PARAM_IS_MODULATABLE.
+    static bool isClapParamModulatable (const juce::AudioProcessorParameter* param) noexcept;
+    static bool tryApplyClapParamModulation (juce::AudioProcessorParameter* param, float modOffsetNormalized) noexcept;
+
 protected:
     void createPluginInstance (const juce::PluginDescription& description,
                                double initialSampleRate,
