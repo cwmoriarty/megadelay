@@ -297,7 +297,7 @@ MegaDelayEditor::ZoneBDrawer::ZoneBDrawer (MegaDelayEditor& ownerEditor, MegaDel
     setupCalloutBtn (harmBtn,  "Harmony shimmer and scan", [this] { showHarmonyModCallout(); });
     setupCalloutBtn (shiftBtn, "Freq shift and flange",    [this] { showSpectralFxCallout(); });
     setupCalloutBtn (labBtn,   "Zone C lab tools",         [this] { showZoneCLabCallout (0); });
-    setupCalloutBtn (insBtn,   "Feedback & Master inserts",[this] { showGlobalInsertsCallout(); });
+    setupCalloutBtn (insBtn,   "Global and tap inserts",   [this] { showGlobalInsertsCallout(); });
 }
 
 MegaDelayEditor::ZoneBDrawer::~ZoneBDrawer()

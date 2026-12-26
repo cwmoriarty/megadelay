@@ -66,6 +66,26 @@ inline void readRingLagrangeStereo (const float* bufL, const float* bufR, int si
     outR = eval (bufR[im1], bufR[i0], bufR[i1], bufR[i2]);
 }
 
+inline float readRingLagrangePow2 (const float* buf, int sizeMask, int writeIdx, double delaySamp) noexcept
+{
+    if (sizeMask < 7 || ! std::isfinite (delaySamp))
+        return 0.0f;
+    const double clamped = juce::jlimit (1.0, static_cast<double> (sizeMask - 3), delaySamp);
+    const int dInt = static_cast<int> (clamped);
+    const float f = 1.0f - static_cast<float> (clamped - static_cast<double> (dInt));
+
+    const int i0  = (writeIdx - dInt - 1) & sizeMask;
+    const int im1 = (i0 - 1) & sizeMask;
+    const int i1  = (i0 + 1) & sizeMask;
+    const int i2  = (i0 + 2) & sizeMask;
+
+    const float xm1 = buf[im1], x0 = buf[i0], x1 = buf[i1], x2 = buf[i2];
+    const float c1 = x1 - (1.0f / 3.0f) * xm1 - 0.5f * x0 - (1.0f / 6.0f) * x2;
+    const float c2 = 0.5f * (xm1 + x1) - x0;
+    const float c3 = (1.0f / 6.0f) * (x2 - xm1) + 0.5f * (x0 - x1);
+    return ((c3 * f + c2) * f + c1) * f + x0;
+}
+
 inline void readRingLagrangePow2Stereo (const float* bufL, const float* bufR, int sizeMask, int writeIdx, double delaySamp,
                                         float& outL, float& outR) noexcept
 {
@@ -1300,9 +1320,9 @@ void SpringTankAndEnsemble::prepare (double sampleRate)
         total += apLen[s];
     }
     springApBuf.setSize (2, juce::jmax (64, total), false, true, false);
-    tankLen = juce::jmax (2048, static_cast<int> (std::round (sr * 0.042)) + 32);
+    tankLen = nextPowerOfTwo (juce::jmax (2048, static_cast<int> (std::round (sr * 0.042)) + 32));
     tankRing.setSize (2, tankLen, false, true, false);
-    ensLen = juce::jmax (2048, static_cast<int> (std::round (sr * 0.032)) + 32);
+    ensLen = nextPowerOfTwo (juce::jmax (2048, static_cast<int> (std::round (sr * 0.032)) + 32));
     ensRing.setSize (2, ensLen, false, true, false);
     reset();
 }
@@ -1313,6 +1333,12 @@ void SpringTankAndEnsemble::reset() noexcept
     tankRing.clear();
     ensRing.clear();
     apWrite.fill (0);
+    for (auto& ch : chirpState)
+        ch.fill (0.0f);
+    for (auto& a : springAdaa)
+        a.reset();
+    for (auto& a : ensTubeAdaa)
+        a.reset();
     tankWrite = 0;
     springHp = { 0.0f, 0.0f };
     springLp = { 0.0f, 0.0f };
@@ -1347,55 +1373,161 @@ void SpringTankAndEnsemble::processSpring (juce::AudioBuffer<float>& buffer, int
     float* apBaseL = springApBuf.getWritePointer (0);
     float* apBaseR = springApBuf.getWritePointer (1);
 
+    const int tankMask = tankLen - 1;
+    // Block-constant Lagrange coefficients for fixed tankDelayL & tankDelayR
+    auto makeLagrangeConst = [] (double delay, int& dIntOut, float& w0, float& w1, float& w2, float& w3) noexcept
+    {
+        int dInt = static_cast<int> (delay);
+        float f = 1.0f - static_cast<float> (delay - static_cast<double> (dInt));
+        dIntOut = dInt + 1;
+        const float f2 = f * f;
+        const float f3 = f2 * f;
+        // Horner form: ((c3*f + c2)*f + c1)*f + x0 = wm1*xm1 + w0*x0 + w1*x1 + w2*x2
+        w0 = (-1.0f / 3.0f) * f + 0.5f * f2 - (1.0f / 6.0f) * f3; // weight on xm1 (i0 - 1)
+        w1 = 1.0f - 0.5f * f - f2 + 0.5f * f3;                    // weight on x0  (i0)
+        w2 = f + 0.5f * f2 - 0.5f * f3;                           // weight on x1  (i0 + 1)
+        w3 = (-1.0f / 6.0f) * f + (1.0f / 6.0f) * f3;             // weight on x2  (i0 + 2)
+    };
+    int dIntL = 0, dIntR = 0;
+    float lw0, lw1, lw2, lw3, rw0, rw1, rw2, rw3;
+    makeLagrangeConst (juce::jlimit (2.0, static_cast<double> (tankLen - 4), tankDelayL), dIntL, lw0, lw1, lw2, lw3);
+    makeLagrangeConst (juce::jlimit (2.0, static_cast<double> (tankLen - 4), tankDelayR), dIntR, rw0, rw1, rw2, rw3);
+
+    if (outR != nullptr)
+        sanitizeBlockIfNeeded (outL, outR, numSamples);
+
+    // Hoist 16-stage chirp states & 8-stage allpass pointers into register-resident locals
+   #if MEGADELAY_NEON
+    float32x2_t cSt[kNumChirpAp];
+    for (size_t c = 0; c < kNumChirpAp; ++c)
+        cSt[c] = { chirpState[0][c], chirpState[1][c] };
+    const float32x2_t vChirpA = vdup_n_f32 (-0.62f);
+    const float32x2_t vG = vdup_n_f32 (kG);
+   #else
+    float cStL[kNumChirpAp], cStR[kNumChirpAp];
+    for (size_t c = 0; c < kNumChirpAp; ++c)
+    {
+        cStL[c] = chirpState[0][c];
+        cStR[c] = chirpState[1][c];
+    }
+   #endif
+    int locApWrite[kNumSpringAp];
+    float* locApL[kNumSpringAp];
+    float* locApR[kNumSpringAp];
+    for (size_t st = 0; st < kNumSpringAp; ++st)
+    {
+        locApWrite[st] = apWrite[st];
+        locApL[st] = apBaseL + apOffset[st];
+        locApR[st] = apBaseR + apOffset[st];
+    }
+    int tW = tankWrite & tankMask;
+    float sHpL = springHp[0], sHpR = springHp[1];
+    float sLpL = springLp[0], sLpR = springLp[1];
+    const float dryKeep = 1.0f - amt * 0.45f;
+
     for (int i = 0; i < numSamples; ++i)
     {
-        const float inL = Layer4Safety::sanitizeSample (outL[i]);
-        const float inR = outR != nullptr ? Layer4Safety::sanitizeSample (outR[i]) : inL;
+        const float inL = outL[i];
+        const float inR = outR != nullptr ? outR[i] : inL;
 
-        const float fbL = readRingLagrange (tL, tankLen, tankWrite, tankDelayL) * tankFb;
-        const float fbR = readRingLagrange (tR, tankLen, tankWrite, tankDelayR) * tankFb;
+        const int i0L = (tW - dIntL) & tankMask;
+        const float fbL = (tL[(i0L - 1) & tankMask] * lw0 + tL[i0L] * lw1
+                         + tL[(i0L + 1) & tankMask] * lw2 + tL[(i0L + 2) & tankMask] * lw3) * tankFb;
+        const int i0R = (tW - dIntR) & tankMask;
+        const float fbR = (tR[(i0R - 1) & tankMask] * rw0 + tR[i0R] * rw1
+                         + tR[(i0R + 1) & tankMask] * rw2 + tR[(i0R + 2) & tankMask] * rw3) * tankFb;
 
-        float sigL = inL + fbR * 0.35f + fbL * 0.65f;
-        float sigR = inR + fbL * 0.35f + fbR * 0.65f;
-
-        // 8 cascaded chirped allpass stages produce authentic metallic spring "boing" dispersion
+       #if MEGADELAY_NEON
+        float32x2_t vSig = { inL + fbR * 0.35f + fbL * 0.65f,
+                             inR + fbL * 0.35f + fbR * 0.65f };
+        for (size_t c = 0; c < kNumChirpAp; ++c)
+        {
+            const float32x2_t vY = vfma_f32 (cSt[c], vChirpA, vSig);
+            cSt[c] = vfms_f32 (vSig, vChirpA, vY);
+            vSig = vY;
+        }
         for (size_t st = 0; st < kNumSpringAp; ++st)
         {
-            const int len = apLen[st];
-            int idx = apWrite[st];
-            float* lineL = apBaseL + apOffset[st];
-            float* lineR = apBaseR + apOffset[st];
-
-            const float dL = lineL[idx];
-            const float vL = sigL - kG * dL;
-            lineL[idx] = vL;
-            sigL = dL + kG * vL;
-
-            const float dR = lineR[idx];
-            const float vR = sigR - kG * dR;
-            lineR[idx] = vR;
-            sigR = dR + kG * vR;
-
-            if (++idx >= len) idx = 0;
-            apWrite[st] = idx;
+            int idx = locApWrite[st];
+            const float32x2_t vD = { locApL[st][idx], locApR[st][idx] };
+            const float32x2_t vV = vfms_f32 (vSig, vD, vG);
+            locApL[st][idx] = vget_lane_f32 (vV, 0);
+            locApR[st][idx] = vget_lane_f32 (vV, 1);
+            vSig = vfma_f32 (vD, vV, vG);
+            if (++idx >= apLen[st]) idx = 0;
+            locApWrite[st] = idx;
         }
-        sigL = Layer4Safety::sanitizeSample (sigL);
-        sigR = Layer4Safety::sanitizeSample (sigR);
+        const float sigL = vget_lane_f32 (vSig, 0);
+        const float sigR = vget_lane_f32 (vSig, 1);
+       #else
+        float sigL = inL + fbR * 0.35f + fbL * 0.65f;
+        float sigR = inR + fbL * 0.35f + fbR * 0.65f;
+        constexpr float kChirpA = -0.62f;
+        for (size_t c = 0; c < kNumChirpAp; ++c)
+        {
+            const float yL = kChirpA * sigL + cStL[c];
+            cStL[c] = sigL - kChirpA * yL;
+            sigL = yL;
+            const float yR = kChirpA * sigR + cStR[c];
+            cStR[c] = sigR - kChirpA * yR;
+            sigR = yR;
+        }
+        for (size_t st = 0; st < kNumSpringAp; ++st)
+        {
+            int idx = locApWrite[st];
+            const float dL = locApL[st][idx];
+            const float vL = sigL - kG * dL;
+            locApL[st][idx] = vL;
+            sigL = dL + kG * vL;
+            const float dR = locApR[st][idx];
+            const float vR = sigR - kG * dR;
+            locApR[st][idx] = vR;
+            sigR = dR + kG * vR;
+            if (++idx >= apLen[st]) idx = 0;
+            locApWrite[st] = idx;
+        }
+       #endif
 
-        // Band-limited magnetic pickup tone
-        springHp[0] += hpC * (sigL - springHp[0]);
-        springHp[1] += hpC * (sigR - springHp[1]);
-        springLp[0] += lpC * (fastTanh ((sigL - springHp[0]) * 1.15f) - springLp[0]);
-        springLp[1] += lpC * (fastTanh ((sigR - springHp[1]) * 1.15f) - springLp[1]);
+        // Band-limited magnetic pickup tone with ADAA1 coil saturation
+        sHpL += hpC * (sigL - sHpL);
+        sHpR += hpC * (sigR - sHpR);
+        sLpL += lpC * (springAdaa[0].process ((sigL - sHpL) * 1.15f) - sLpL);
+        sLpR += lpC * (springAdaa[1].process ((sigR - sHpR) * 1.15f) - sLpR);
 
-        tL[tankWrite] = springLp[0];
-        tR[tankWrite] = springLp[1];
-        if (++tankWrite >= tankLen) tankWrite = 0;
+        tL[tW] = sLpL;
+        tR[tW] = sLpR;
+        tW = (tW + 1) & tankMask;
 
-        outL[i] = Layer4Safety::sanitizeSample (inL * (1.0f - amt * 0.45f) + springLp[0] * amt);
+        outL[i] = inL * dryKeep + sLpL * amt;
         if (outR != nullptr)
-            outR[i] = Layer4Safety::sanitizeSample (inR * (1.0f - amt * 0.45f) + springLp[1] * amt);
+            outR[i] = inR * dryKeep + sLpR * amt;
     }
+
+    tankWrite = tW;
+    springHp[0] = sHpL; springHp[1] = sHpR;
+    springLp[0] = sLpL; springLp[1] = sLpR;
+    for (size_t st = 0; st < kNumSpringAp; ++st)
+        apWrite[st] = locApWrite[st];
+   #if MEGADELAY_NEON
+    for (size_t c = 0; c < kNumChirpAp; ++c)
+    {
+        chirpState[0][c] = vget_lane_f32 (cSt[c], 0);
+        chirpState[1][c] = vget_lane_f32 (cSt[c], 1);
+    }
+   #else
+    for (size_t c = 0; c < kNumChirpAp; ++c)
+    {
+        chirpState[0][c] = cStL[c];
+        chirpState[1][c] = cStR[c];
+    }
+   #endif
+    if (outR != nullptr)
+        sanitizeBlockIfNeeded (outL, outR, numSamples);
+
+    for (auto& ch : chirpState)
+        for (auto& s : ch)
+            if (std::abs (s) < 1.0e-20f || ! std::isfinite (s))
+                s = 0.0f;
 }
 
 void SpringTankAndEnsemble::processTubeEnsemble (juce::AudioBuffer<float>& buffer, int numSamples, float amount) noexcept
@@ -1420,27 +1552,47 @@ void SpringTankAndEnsemble::processTubeEnsemble (juce::AudioBuffer<float>& buffe
     auto* eL = ensRing.getWritePointer (0);
     auto* eR = ensRing.getWritePointer (1);
 
+    const double twoPi = juce::MathConstants<double>::twoPi;
+    float sA = static_cast<float> (std::sin (twoPi * ensPhaseA));
+    float cA = static_cast<float> (std::cos (twoPi * ensPhaseA));
+    const float incSA = static_cast<float> (std::sin (twoPi * incA));
+    const float incCA = static_cast<float> (std::cos (twoPi * incA));
+    float sB = static_cast<float> (std::sin (twoPi * ensPhaseB));
+    float cB = static_cast<float> (std::cos (twoPi * ensPhaseB));
+    const float incSB = static_cast<float> (std::sin (twoPi * incB));
+    const float incCB = static_cast<float> (std::cos (twoPi * incB));
+    ensPhaseA += incA * static_cast<double> (numSamples);
+    ensPhaseA -= std::floor (ensPhaseA);
+    ensPhaseB += incB * static_cast<double> (numSamples);
+    ensPhaseB -= std::floor (ensPhaseB);
+    constexpr float kCos120 = -0.5f;
+    constexpr float kSin120 = 0.86602540378f;
+    const int ensMask = ensLen - 1;
+
     for (int i = 0; i < numSamples; ++i)
     {
         const float inL = Layer4Safety::sanitizeSample (outL[i]);
         const float inR = outR != nullptr ? Layer4Safety::sanitizeSample (outR[i]) : inL;
 
-        // DC-compensated asymmetric triode tube warmth entering ensemble bucket line
-        const float tubeL = fastTanh (inL * tubeDrive + tubeBias) - tubeDcRef;
-        const float tubeR = fastTanh (inR * tubeDrive + tubeBias) - tubeDcRef;
+        // DC-compensated asymmetric triode tube warmth (ADAA1 antialiased) entering ensemble bucket line
+        const float tubeL = ensTubeAdaa[0].process (inL * tubeDrive + tubeBias) - tubeDcRef;
+        const float tubeR = ensTubeAdaa[1].process (inR * tubeDrive + tubeBias) - tubeDcRef;
         eL[ensWrite] = tubeL;
         eR[ensWrite] = tubeR;
 
-        ensPhaseA += incA; if (ensPhaseA >= 1.0) ensPhaseA -= 1.0;
-        ensPhaseB += incB; if (ensPhaseB >= 1.0) ensPhaseB -= 1.0;
-        const double twoPi = juce::MathConstants<double>::twoPi;
-        const float dL = baseSamp + slowDep * static_cast<float> (std::sin (twoPi * ensPhaseA))
-                                  + fastDep * static_cast<float> (std::sin (twoPi * ensPhaseB));
-        const float dR = baseSamp + slowDep * static_cast<float> (std::sin (twoPi * (ensPhaseA + 0.333)))
-                                  + fastDep * static_cast<float> (std::sin (twoPi * (ensPhaseB + 0.333)));
+        const float nsA = sA * incCA + cA * incSA;
+        const float ncA = cA * incCA - sA * incSA;
+        sA = nsA; cA = ncA;
+        const float nsB = sB * incCB + cB * incSB;
+        const float ncB = cB * incCB - sB * incSB;
+        sB = nsB; cB = ncB;
+        const float sAR = sA * kCos120 + cA * kSin120;
+        const float sBR = sB * kCos120 + cB * kSin120;
+        const float dL = baseSamp + slowDep * sA + fastDep * sB;
+        const float dR = baseSamp + slowDep * sAR + fastDep * sBR;
 
-        const float chL = readRingLagrange (eL, ensLen, ensWrite, static_cast<double> (dL));
-        const float chR = readRingLagrange (eR, ensLen, ensWrite, static_cast<double> (dR));
+        const float chL = readRingLagrangePow2 (eL, ensMask, ensWrite, static_cast<double> (dL));
+        const float chR = readRingLagrangePow2 (eR, ensMask, ensWrite, static_cast<double> (dR));
 
         // Analog divide-by-2 sub-oscillator with Schmitt-trigger hysteresis (tracks quiet & low notes cleanly)
         constexpr float kHyst = 0.0005f;
@@ -1465,7 +1617,7 @@ void SpringTankAndEnsemble::processTubeEnsemble (juce::AudioBuffer<float>& buffe
         if (outR != nullptr)
             outR[i] = Layer4Safety::sanitizeSample (inR * (1.0f - 0.35f * amt) + chR * (0.62f * amt) + subLp[1] * (0.38f * amt));
 
-        if (++ensWrite >= ensLen) ensWrite = 0;
+        ensWrite = (ensWrite + 1) & ensMask;
     }
 }
 
@@ -1499,6 +1651,8 @@ void CircuitBentReelEngine::reset() noexcept
     inertiaVel = 1.0f;
     inertiaLag = 0.0f;
     wearLp = { 0.0f, 0.0f };
+    for (auto& a : wearAdaa) a.reset();
+    for (auto& a : chromaAdaa) a.reset();
     ptPhaseA = 0.0;
     ptPhaseB = 0.41;
     ptHeld = { 0.0f, 0.0f };
@@ -1798,30 +1952,49 @@ void CircuitBentReelEngine::processFeedbackBlock (juce::AudioBuffer<float>& fbBu
     auto* fL = fbBuf.getWritePointer (0);
     auto* fR = fbBuf.getWritePointer (1);
 
+    const double twoPi = juce::MathConstants<double>::twoPi;
+    const double incPtA = (18.0 + 95.0 * static_cast<double> (safePt)) / sr;
+    const double incPtB = (29.0 + 130.0 * static_cast<double> (safePt)) / sr;
+    float sPtA = (safePt > 0.001f) ? static_cast<float> (std::sin (twoPi * ptPhaseA)) : 0.0f;
+    float cPtA = (safePt > 0.001f) ? static_cast<float> (std::cos (twoPi * ptPhaseA)) : 1.0f;
+    const float incSPtA = (safePt > 0.001f) ? static_cast<float> (std::sin (twoPi * incPtA)) : 0.0f;
+    const float incCPtA = (safePt > 0.001f) ? static_cast<float> (std::cos (twoPi * incPtA)) : 1.0f;
+    float sPtB = (safePt > 0.001f) ? static_cast<float> (std::sin (twoPi * ptPhaseB)) : 0.0f;
+    float cPtB = (safePt > 0.001f) ? static_cast<float> (std::cos (twoPi * ptPhaseB)) : 1.0f;
+    const float incSPtB = (safePt > 0.001f) ? static_cast<float> (std::sin (twoPi * incPtB)) : 0.0f;
+    const float incCPtB = (safePt > 0.001f) ? static_cast<float> (std::cos (twoPi * incPtB)) : 1.0f;
+    if (safePt > 0.001f)
+    {
+        ptPhaseA += incPtA * static_cast<double> (numSamples); ptPhaseA -= std::floor (ptPhaseA);
+        ptPhaseB += incPtB * static_cast<double> (numSamples); ptPhaseB -= std::floor (ptPhaseB);
+    }
+
     for (int i = 0; i < numSamples; ++i)
     {
         float sL = Layer4Safety::sanitizeSample (fL[i]);
         float sR = Layer4Safety::sanitizeSample (fR[i]);
 
-        // 1. Progressive Per-Pass Overdub Tape Wear (Instruo Lubadh)
+        // 1. Progressive Per-Pass Overdub Tape Wear (Instruo Lubadh, ADAA1 saturation)
         if (safeWear > 0.001f)
         {
             wearLp[0] += wearLpC * (sL - wearLp[0]);
             wearLp[1] += wearLpC * (sR - wearLp[1]);
             const float hiss = (nextNoise01() - 0.5f) * (0.012f * safeWear * safeWear);
-            sL = fastTanh ((sL * (1.0f - 0.55f * safeWear) + wearLp[0] * (0.55f * safeWear)) * (1.0f + 0.35f * safeWear)) + hiss;
-            sR = fastTanh ((sR * (1.0f - 0.55f * safeWear) + wearLp[1] * (0.55f * safeWear)) * (1.0f + 0.35f * safeWear)) - hiss;
+            sL = wearAdaa[0].process ((sL * (1.0f - 0.55f * safeWear) + wearLp[0] * (0.55f * safeWear)) * (1.0f + 0.35f * safeWear)) + hiss;
+            sR = wearAdaa[1].process ((sR * (1.0f - 0.55f * safeWear) + wearLp[1] * (0.55f * safeWear)) * (1.0f + 0.35f * safeWear)) - hiss;
         }
 
         // 2. Dual-PT2399 Cross-Modulated Subharmonic Chaos (Make Noise Strega / NLC Delay No More)
         if (safePt > 0.001f)
         {
-            const float modA = 0.09f + 0.25f * std::abs (sR) + 0.14f * static_cast<float> (std::sin (juce::MathConstants<double>::twoPi * ptPhaseB));
-            const float modB = 0.08f + 0.25f * std::abs (sL) + 0.14f * static_cast<float> (std::sin (juce::MathConstants<double>::twoPi * ptPhaseA));
-            ptPhaseA += (18.0 + 95.0 * static_cast<double> (safePt)) / sr;
-            ptPhaseB += (29.0 + 130.0 * static_cast<double> (safePt)) / sr;
-            if (ptPhaseA >= 1.0) ptPhaseA -= 1.0;
-            if (ptPhaseB >= 1.0) ptPhaseB -= 1.0;
+            const float modA = 0.09f + 0.25f * std::abs (sR) + 0.14f * sPtB;
+            const float modB = 0.08f + 0.25f * std::abs (sL) + 0.14f * sPtA;
+            const float nSA = sPtA * incCPtA + cPtA * incSPtA;
+            const float nCA = cPtA * incCPtA - sPtA * incSPtA;
+            sPtA = nSA; cPtA = nCA;
+            const float nSB = sPtB * incCPtB + cPtB * incSPtB;
+            const float nCB = cPtB * incCPtB - sPtB * incSPtB;
+            sPtB = nSB; cPtB = nCB;
 
             ptClockAccumA += juce::jlimit (0.04f, 1.0f, 1.0f - safePt * 0.85f + modA * safePt);
             ptClockAccumB += juce::jlimit (0.04f, 1.0f, 1.0f - safePt * 0.85f + modB * safePt);
@@ -1831,12 +2004,12 @@ void CircuitBentReelEngine::processFeedbackBlock (juce::AudioBuffer<float>& fbBu
             sR = sR * (1.0f - safePt * 0.70f) + ptHeld[1] * (safePt * 0.70f);
         }
 
-        // 3. Qu-Bit Nautilus Chroma Wavefolder + Bitcrush in Feedback Path
+        // 3. Qu-Bit Nautilus Chroma Wavefolder (ADAA1 antialiased) + Bitcrush in Feedback Path
         if (safeChroma > 0.001f)
         {
             const float foldGain = 1.0f + safeChroma * 4.5f;
-            const float wfL = std::sin (sL * foldGain);
-            const float wfR = std::sin (sR * foldGain);
+            const float wfL = chromaAdaa[0].process (sL * foldGain);
+            const float wfR = chromaAdaa[1].process (sR * foldGain);
             const float steps = 24.0f - 18.0f * safeChroma; // 24 down to 6 quantization levels
             const float crL = std::round (wfL * steps) / juce::jmax (2.0f, steps);
             const float crR = std::round (wfR * steps) / juce::jmax (2.0f, steps);
@@ -1918,75 +2091,78 @@ void TapPitchResBank::processTap (int tapIndex,
             lastFreqHz[idx] = freq;
         }
         const float makeup = (mode == 1) ? 1.45f : 2.35f;
-        auto& bq = bpFilters[idx];
-        for (int i = 0; i < numSamples; ++i)
-        {
-            const float inL = Layer4Safety::sanitizeSample (L[i]);
-            const float inR = Layer4Safety::sanitizeSample (R[i]);
-            const float bpL = bq.processSample (0, inL) * makeup;
-            const float bpR = bq.processSample (1, inR) * makeup;
-            L[i] = Layer4Safety::sanitizeSample (inL * (1.0f - safeMix) + bpL * safeMix);
-            R[i] = Layer4Safety::sanitizeSample (inR * (1.0f - safeMix) + bpR * safeMix);
-        }
-        bq.flushDenormals();
+        bpFilters[idx].processBlockMix (L, R, numSamples, 1.0f - safeMix, safeMix * makeup);
     }
     else if (mode == 3) // Per-Tap Tuned Comb Resonator
     {
         if (tapCombL.getNumSamples() < tapCombLen || tapCombLen < 16)
             return;
+        sanitizeBlockIfNeeded (L, R, numSamples);
         auto* cL = tapCombL.getWritePointer (tapIndex);
         auto* cR = tapCombR.getWritePointer (tapIndex);
         const int mask = tapCombLen - 1;
         int wp = tapCombWrite[idx] & mask;
         const double dSamp = juce::jlimit (4.0, static_cast<double> (tapCombLen - 8), sr / static_cast<double> (freq));
         constexpr float kFb = 0.84f;
+        const float invMix = 1.0f - safeMix;
         for (int i = 0; i < numSamples; ++i)
         {
-            const float inL = Layer4Safety::sanitizeSample (L[i]);
-            const float inR = Layer4Safety::sanitizeSample (R[i]);
+            const float inL = L[i];
+            const float inR = R[i];
             float delL, delR;
             readRingLagrangePow2Stereo (cL, cR, mask, wp, dSamp, delL, delR);
-            cL[wp] = fastTanh (inL * 0.55f + delL * kFb);
-            cR[wp] = fastTanh (inR * 0.55f + delR * kFb);
-            L[i] = Layer4Safety::sanitizeSample (inL * (1.0f - safeMix) + delL * safeMix);
-            R[i] = Layer4Safety::sanitizeSample (inR * (1.0f - safeMix) + delR * safeMix);
+            cL[wp] = fastSoftClipNoDiv (inL * 0.55f + delL * kFb);
+            cR[wp] = fastSoftClipNoDiv (inR * 0.55f + delR * kFb);
+            L[i] = inL * invMix + delL * safeMix;
+            R[i] = inR * invMix + delR * safeMix;
             wp = (wp + 1) & mask;
         }
         tapCombWrite[idx] = wp;
     }
     else if (mode == 4) // Per-Tap Hilbert SSB Frequency Shifter (tuned delta from scale root)
     {
+        sanitizeBlockIfNeeded (L, R, numSamples);
         const double shiftHz = juce::jlimit (-2000.0, 2000.0, static_cast<double> (freq - rootFreqHz));
         auto& hilb = tapHilbert[idx];
+        const float invMix = 1.0f - safeMix;
         for (int i = 0; i < numSamples; ++i)
         {
-            const float inL = Layer4Safety::sanitizeSample (L[i]);
-            const float inR = Layer4Safety::sanitizeSample (R[i]);
+            const float inL = L[i];
+            const float inR = R[i];
             const float shL = hilb.processSample (0, inL, shiftHz, sr);
             const float shR = hilb.processSample (1, inR, shiftHz, sr);
-            L[i] = Layer4Safety::sanitizeSample (inL * (1.0f - safeMix) + shL * safeMix);
-            R[i] = Layer4Safety::sanitizeSample (inR * (1.0f - safeMix) + shR * safeMix);
+            L[i] = inL * invMix + shL * safeMix;
+            R[i] = inR * invMix + shR * safeMix;
         }
     }
     else if (mode == 5) // Per-Tap Envelope-Followed Harmonic Tone Generator
     {
+        sanitizeBlockIfNeeded (L, R, numSamples);
         const double inc = static_cast<double> (freq) / sr;
         const float att = static_cast<float> (std::exp (-1.0 / (0.004 * sr)));
         const float rel = static_cast<float> (std::exp (-1.0 / (0.095 * sr)));
-        double ph = tonePhase[idx];
+        const double twoPi = juce::MathConstants<double>::twoPi;
+        float s1 = static_cast<float> (std::sin (twoPi * tonePhase[idx]));
+        float c1 = static_cast<float> (std::cos (twoPi * tonePhase[idx]));
+        const float incS = static_cast<float> (std::sin (twoPi * inc));
+        const float incC = static_cast<float> (std::cos (twoPi * inc));
+        double ph = tonePhase[idx] + inc * static_cast<double> (numSamples);
+        ph -= std::floor (ph);
         float env = toneEnv[idx];
+        const float invMix = 1.0f - safeMix;
         for (int i = 0; i < numSamples; ++i)
         {
-            const float inL = Layer4Safety::sanitizeSample (L[i]);
-            const float inR = Layer4Safety::sanitizeSample (R[i]);
+            const float inL = L[i];
+            const float inR = R[i];
             const float pk = juce::jmax (std::abs (inL), std::abs (inR));
             env = (pk > env) ? (att * env + (1.0f - att) * pk) : (rel * env + (1.0f - rel) * pk);
-            ph += inc;
-            if (ph >= 1.0) ph -= 1.0;
-            const float osc = static_cast<float> (0.78 * std::sin (juce::MathConstants<double>::twoPi * ph)
-                                                + 0.22 * std::sin (2.0 * juce::MathConstants<double>::twoPi * ph)) * env * 1.15f;
-            L[i] = Layer4Safety::sanitizeSample (inL * (1.0f - safeMix) + osc * safeMix);
-            R[i] = Layer4Safety::sanitizeSample (inR * (1.0f - safeMix) + osc * safeMix);
+            const float ns = s1 * incC + c1 * incS;
+            const float nc = c1 * incC - s1 * incS;
+            s1 = ns; c1 = nc;
+            const float s2 = 2.0f * s1 * c1;
+            const float osc = (0.78f * s1 + 0.22f * s2) * env * 1.15f;
+            L[i] = inL * invMix + osc * safeMix;
+            R[i] = inR * invMix + osc * safeMix;
         }
         tonePhase[idx] = ph;
         toneEnv[idx] = env;

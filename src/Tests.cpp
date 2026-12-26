@@ -1807,7 +1807,7 @@ public:
 
 void testMacroParameterPickerAndUserPresets()
 {
-    EXPECT_TRUE (juce::String (JucePlugin_VersionString) == "1.12.0");
+    EXPECT_TRUE (juce::String (JucePlugin_VersionString) == "1.13.0");
 
     MegaDelayProcessor proc;
     proc.prepareToPlay (48000.0, 128);
@@ -8496,6 +8496,853 @@ void testV112ScannerGlobalSlotsClapModAndWorkflow()
     }
 }
 
+void testV113SonicFidelityUpgrades()
+{
+    constexpr double kSr = 48000.0;
+    constexpr int kBlock = 128;
+
+    auto goertzelMag = [] (const std::vector<float>& samples, double freqHz, double sr) -> double
+    {
+        if (samples.empty())
+            return 0.0;
+        const double omega = juce::MathConstants<double>::twoPi * freqHz / sr;
+        const double coeff = 2.0 * std::cos (omega);
+        double s1 = 0.0, s2 = 0.0;
+        for (float x : samples)
+        {
+            const double s0 = static_cast<double> (x) + coeff * s1 - s2;
+            s2 = s1;
+            s1 = s0;
+        }
+        const double power = s1 * s1 + s2 * s2 - coeff * s1 * s2;
+        return std::sqrt (std::max (0.0, power)) * (2.0 / static_cast<double> (samples.size()));
+    };
+
+    // 1. ADAA1 vs naive clipping & HQ 2x oversampling alias suppression
+    {
+        constexpr int kN = 4096;
+        constexpr double kTestHz = 5500.0; // 7th harmonic folds to 9500 Hz, 9th folds to 1500 Hz at 48 kHz
+        std::vector<float> naiveOut (kN), adaaOut (kN);
+        Adaa1Tanh adaa;
+        for (int i = 0; i < kN; ++i)
+        {
+            const float x = 5.5f * std::sin (static_cast<float> (juce::MathConstants<double>::twoPi * kTestHz * i / kSr));
+            naiveOut[static_cast<size_t> (i)] = std::tanh (x);
+            adaaOut[static_cast<size_t> (i)]  = adaa.process (x);
+        }
+        // Skip first 64 samples so ADAA state settles
+        std::vector<float> naiveSteady (naiveOut.begin() + 64, naiveOut.end());
+        std::vector<float> adaaSteady  (adaaOut.begin() + 64, adaaOut.end());
+        const double naiveAlias = goertzelMag (naiveSteady, 9500.0, kSr) + goertzelMag (naiveSteady, 1500.0, kSr);
+        const double adaaAlias  = goertzelMag (adaaSteady,  9500.0, kSr) + goertzelMag (adaaSteady,  1500.0, kSr);
+        EXPECT_TRUE (adaaAlias < naiveAlias * 0.45);
+
+        // Full processor HQ 2x vs 1x ADAA with hot preamp + fuzz
+        auto runDriveAlias = [&] (bool hqOn) -> double
+        {
+            MegaDelayProcessor p;
+            p.prepareToPlay (kSr, kBlock);
+            p.setActiveTapCount (1);
+            setFloatParam (p, "mix", 1.0f);
+            setBoolParam (p, "killDry", true);
+            setBoolParam (p, "delayOff", true);
+            setFloatParam (p, "feedback", 0.0f);
+            setFloatParam (p, "tap0gain", 1.0f);
+            setChoiceParam (p, "preampModel", 4); // Tape
+            setFloatParam (p, "preampDrive", 1.0f);
+            setFloatParam (p, "masterFuzz", 0.85f);
+            setBoolParam (p, "hqMode", hqOn);
+
+            juce::MidiBuffer midi;
+            std::vector<float> captured;
+            captured.reserve (kN);
+            bool allFinite = true;
+            for (int b = 0; b < 48; ++b)
+            {
+                juce::AudioBuffer<float> buf (2, kBlock);
+                for (int s = 0; s < kBlock; ++s)
+                {
+                    const int idx = b * kBlock + s;
+                    const float v = 0.85f * std::sin (static_cast<float> (juce::MathConstants<double>::twoPi * kTestHz * idx / kSr));
+                    buf.setSample (0, s, v);
+                    buf.setSample (1, s, v);
+                }
+                p.processBlock (buf, midi);
+                for (int s = 0; s < kBlock; ++s)
+                {
+                    const float y = buf.getSample (0, s);
+                    if (! std::isfinite (y)) allFinite = false;
+                    if (b >= 16) captured.push_back (y);
+                }
+            }
+            EXPECT_TRUE (allFinite);
+            return goertzelMag (captured, 9500.0, kSr) + goertzelMag (captured, 1500.0, kSr);
+        };
+        const double alias1x = runDriveAlias (false);
+        const double alias2x = runDriveAlias (true);
+        EXPECT_TRUE (alias2x < alias1x * 0.75);
+    }
+
+    // 2. Bandlimited 4-grain Smooth (3) & PSOLA (4) per-tap pitch engines + global Shimmer +1/+2/-1
+    {
+        for (int pitchMode : { 3, 4 })
+        {
+            MegaDelayProcessor p;
+            p.prepareToPlay (kSr, kBlock);
+            p.setActiveTapCount (1);
+            setFloatParam (p, "mix", 1.0f);
+            setBoolParam (p, "killDry", true);
+            setBoolParam (p, "delayOff", true);
+            setFloatParam (p, "feedback", 0.0f);
+            setFloatParam (p, "tap0gain", 1.0f);
+            setBoolParam (p, "tap1mute", true);
+            setChoiceParam (p, "tap0pitch", 6); // +12 st
+            setChoiceParam (p, "playheadPitchMode", pitchMode);
+
+            juce::MidiBuffer midi;
+            std::vector<float> steady;
+            bool allFinite = true;
+            for (int b = 0; b < 160; ++b)
+            {
+                juce::AudioBuffer<float> buf (2, kBlock);
+                for (int s = 0; s < kBlock; ++s)
+                {
+                    const int idx = b * kBlock + s;
+                    const float v = 0.5f * std::sin (static_cast<float> (juce::MathConstants<double>::twoPi * 440.0 * idx / kSr));
+                    buf.setSample (0, s, v);
+                    buf.setSample (1, s, v);
+                }
+                p.processBlock (buf, midi);
+                for (int s = 0; s < kBlock; ++s)
+                {
+                    const float y = buf.getSample (0, s);
+                    if (! std::isfinite (y)) allFinite = false;
+                    if (b >= 80) steady.push_back (y);
+                }
+            }
+            EXPECT_TRUE (allFinite);
+            const double mag880 = goertzelMag (steady, 880.0, kSr);
+            const double mag440 = goertzelMag (steady, 440.0, kSr);
+            EXPECT_TRUE (mag880 > 0.12);
+            EXPECT_TRUE (mag880 > mag440 * 3.0);
+        }
+
+        // Global Shimmer (+1 oct and +2 oct)
+        {
+            MegaDelayProcessor p;
+            p.prepareToPlay (kSr, kBlock);
+            p.setActiveTapCount (1);
+            setFloatParam (p, "mix", 1.0f);
+            setBoolParam (p, "killDry", true);
+            setBoolParam (p, "delayOff", true);
+            setFloatParam (p, "feedback", 0.0f);
+            setFloatParam (p, "tap0gain", 1.0f);
+            setBoolParam (p, "tap1mute", true);
+            setFloatParam (p, "octUp1Mix", 0.9f);
+            setFloatParam (p, "octUp2Mix", 0.7f);
+            setFloatParam (p, "octSubMix", 0.7f);
+
+            juce::MidiBuffer midi;
+            std::vector<float> steady;
+            bool allFinite = true;
+            for (int b = 0; b < 140; ++b)
+            {
+                juce::AudioBuffer<float> buf (2, kBlock);
+                for (int s = 0; s < kBlock; ++s)
+                {
+                    const int idx = b * kBlock + s;
+                    const float v = 0.45f * std::sin (static_cast<float> (juce::MathConstants<double>::twoPi * 440.0 * idx / kSr));
+                    buf.setSample (0, s, v);
+                    buf.setSample (1, s, v);
+                }
+                p.processBlock (buf, midi);
+                for (int s = 0; s < kBlock; ++s)
+                {
+                    const float y = buf.getSample (0, s);
+                    if (! std::isfinite (y)) allFinite = false;
+                    if (b >= 70) steady.push_back (y);
+                }
+            }
+            EXPECT_TRUE (allFinite);
+            EXPECT_TRUE (goertzelMag (steady, 220.0, kSr) > 0.04);
+            EXPECT_TRUE (goertzelMag (steady, 880.0, kSr) > 0.05);
+            EXPECT_TRUE (goertzelMag (steady, 1760.0, kSr) > 0.025);
+        }
+    }
+
+    // 3. 8-Line Modulated Hadamard FDN EchoVerb (stereo decorrelation + HF damping) & Dispersive Spring Chirp
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (kSr, kBlock);
+        p.setActiveTapCount (1);
+        setFloatParam (p, "mix", 1.0f);
+        setBoolParam (p, "killDry", true);
+        setBoolParam (p, "delayOff", true);
+        setFloatParam (p, "feedback", 0.0f);
+        setFloatParam (p, "tap0gain", 1.0f);
+        setFloatParam (p, "echoDensity", 0.88f);
+
+        juce::MidiBuffer midi;
+        std::vector<float> earlyL, lateL;
+        double tailMonoSq = 0.0, tailDiffSq = 0.0;
+        bool allFinite = true;
+        for (int b = 0; b < 240; ++b) // ~640 ms
+        {
+            juce::AudioBuffer<float> buf (2, kBlock);
+            for (int s = 0; s < kBlock; ++s)
+            {
+                const int idx = b * kBlock + s;
+                float v = 0.0f;
+                if (idx < 480) // 10 ms dual-tone burst
+                {
+                    v = 0.35f * std::sin (static_cast<float> (juce::MathConstants<double>::twoPi * 600.0 * idx / kSr))
+                      + 0.35f * std::sin (static_cast<float> (juce::MathConstants<double>::twoPi * 8000.0 * idx / kSr));
+                }
+                buf.setSample (0, s, v);
+                buf.setSample (1, s, v);
+            }
+            p.processBlock (buf, midi);
+            for (int s = 0; s < kBlock; ++s)
+            {
+                const float l = buf.getSample (0, s);
+                const float r = buf.getSample (1, s);
+                if (! std::isfinite (l) || ! std::isfinite (r)) allFinite = false;
+                if (b >= 6 && b < 30) earlyL.push_back (l);
+                if (b >= 90 && b < 170)
+                {
+                    lateL.push_back (l);
+                    const float m = 0.5f * (l + r);
+                    const float d = 0.5f * (l - r);
+                    tailMonoSq += static_cast<double> (m * m);
+                    tailDiffSq += static_cast<double> (d * d);
+                }
+            }
+        }
+        EXPECT_TRUE (allFinite);
+        EXPECT_TRUE (std::sqrt (tailMonoSq / std::max<size_t> (1, lateL.size())) > 0.004);
+        EXPECT_TRUE (std::sqrt (tailDiffSq / std::max<size_t> (1, lateL.size())) > 0.002); // genuine L/R FDN decorrelation
+        const double earlyHfRatio = goertzelMag (earlyL, 8000.0, kSr) / std::max (1.0e-6, goertzelMag (earlyL, 600.0, kSr));
+        const double lateHfRatio  = goertzelMag (lateL,  8000.0, kSr) / std::max (1.0e-6, goertzelMag (lateL,  600.0, kSr));
+        EXPECT_TRUE (lateHfRatio < earlyHfRatio * 0.70); // in-loop HF damping
+
+        // Dispersive Spring Tank chirp
+        MegaDelayProcessor ps;
+        ps.prepareToPlay (kSr, kBlock);
+        ps.setActiveTapCount (1);
+        setFloatParam (ps, "mix", 1.0f);
+        setBoolParam (ps, "killDry", true);
+        setBoolParam (ps, "delayOff", true);
+        setFloatParam (ps, "feedback", 0.0f);
+        setFloatParam (ps, "tap0gain", 1.0f);
+        setChoiceParam (ps, "springMode", 2); // Post
+        setFloatParam (ps, "springAmt", 0.90f);
+        double springTailSq = 0.0;
+        bool springFinite = true;
+        for (int b = 0; b < 140; ++b)
+        {
+            juce::AudioBuffer<float> buf (2, kBlock);
+            buf.clear();
+            if (b == 0)
+            {
+                buf.setSample (0, 0, 0.95f);
+                buf.setSample (1, 0, 0.95f);
+            }
+            ps.processBlock (buf, midi);
+            for (int s = 0; s < kBlock; ++s)
+            {
+                const float l = buf.getSample (0, s);
+                const float r = buf.getSample (1, s);
+                if (! std::isfinite (l) || ! std::isfinite (r)) springFinite = false;
+                if (b >= 40 && b < 100)
+                    springTailSq += static_cast<double> (l * l + r * r);
+            }
+        }
+        EXPECT_TRUE (springFinite);
+        EXPECT_TRUE (std::sqrt (springTailSq / (60.0 * kBlock * 2.0)) > 0.002);
+    }
+
+    // 4. Time-Coupled 4-Pole BBD, Dynamic Tape Self-Erasure & Nonlinear 24 dB Tap Filter
+    {
+        auto measureBbd3500 = [&] (float timeMs) -> double
+        {
+            MegaDelayProcessor p;
+            p.prepareToPlay (kSr, kBlock);
+            p.setActiveTapCount (1);
+            setFloatParam (p, "mix", 1.0f);
+            setBoolParam (p, "killDry", true);
+            setFloatParam (p, "timeMs", timeMs);
+            setFloatParam (p, "feedback", 0.0f);
+            setChoiceParam (p, "dacModel", 2); // BBD
+            setChoiceParam (p, "tap0subdiv", 8); // 1/4 (1.0x)
+            setFloatParam (p, "tap0gain", 1.0f);
+            juce::MidiBuffer midi;
+            const int totalBlocks = static_cast<int> (std::ceil ((timeMs * 0.001 + 0.30) * kSr / kBlock));
+            double sq = 0.0;
+            int cnt = 0;
+            for (int b = 0; b < totalBlocks; ++b)
+            {
+                juce::AudioBuffer<float> buf (2, kBlock);
+                for (int s = 0; s < kBlock; ++s)
+                {
+                    const int idx = b * kBlock + s;
+                    const float v = 0.4f * std::sin (static_cast<float> (juce::MathConstants<double>::twoPi * 3500.0 * idx / kSr));
+                    buf.setSample (0, s, v);
+                    buf.setSample (1, s, v);
+                }
+                p.processBlock (buf, midi);
+                if (b >= totalBlocks - 32)
+                {
+                    for (int s = 0; s < kBlock; ++s)
+                    {
+                        const float y = buf.getSample (0, s);
+                        sq += static_cast<double> (y * y);
+                        ++cnt;
+                    }
+                }
+            }
+            return std::sqrt (sq / std::max (1, cnt));
+        };
+        const double bbdShort = measureBbd3500 (60.0f);
+        const double bbdLong  = measureBbd3500 (700.0f);
+        EXPECT_TRUE (bbdShort > bbdLong * 2.0); // 4-pole Butterworth tracks clock rate
+
+        // Dynamic Tape self-erasure: hot 6.5 kHz signal attenuates more than quiet 6.5 kHz signal
+        auto measureTapeHfGain = [&] (float amp) -> double
+        {
+            MegaDelayProcessor p;
+            p.prepareToPlay (kSr, kBlock);
+            p.setActiveTapCount (1);
+            setFloatParam (p, "mix", 1.0f);
+            setBoolParam (p, "killDry", true);
+            setBoolParam (p, "delayOff", true);
+            setFloatParam (p, "feedback", 0.0f);
+            setChoiceParam (p, "dacModel", 1); // Tape
+            setFloatParam (p, "tap0gain", 1.0f);
+            juce::MidiBuffer midi;
+            double sq = 0.0;
+            int cnt = 0;
+            for (int b = 0; b < 80; ++b)
+            {
+                juce::AudioBuffer<float> buf (2, kBlock);
+                for (int s = 0; s < kBlock; ++s)
+                {
+                    const int idx = b * kBlock + s;
+                    const float v = amp * std::sin (static_cast<float> (juce::MathConstants<double>::twoPi * 6500.0 * idx / kSr));
+                    buf.setSample (0, s, v);
+                    buf.setSample (1, s, v);
+                }
+                p.processBlock (buf, midi);
+                if (b >= 48)
+                {
+                    for (int s = 0; s < kBlock; ++s)
+                    {
+                        const float y = buf.getSample (0, s);
+                        sq += static_cast<double> (y * y);
+                        ++cnt;
+                    }
+                }
+            }
+            const double inRms = static_cast<double> (amp) * 0.70710678;
+            return std::sqrt (sq / std::max (1, cnt)) / inRms;
+        };
+        const double tapeQuietRatio = measureTapeHfGain (0.06f);
+        const double tapeHotRatio   = measureTapeHfGain (0.95f);
+        EXPECT_TRUE (tapeHotRatio < tapeQuietRatio * 0.80);
+
+        // Nonlinear 24 dB resonant tap filter stays bounded & finite at high resonance
+        MegaDelayProcessor pf;
+        pf.prepareToPlay (kSr, kBlock);
+        pf.setActiveTapCount (1);
+        setFloatParam (pf, "mix", 1.0f);
+        setBoolParam (pf, "killDry", true);
+        setBoolParam (pf, "delayOff", true);
+        setFloatParam (pf, "feedback", 0.0f);
+        setFloatParam (pf, "tap0gain", 1.0f);
+        setChoiceParam (pf, "tap0fltMode", 1); // 24LP
+        setFloatParam (pf, "tap0hiCut", 1200.0f);
+        setFloatParam (pf, "tap0res", 0.90f);
+        juce::MidiBuffer midi;
+        float maxPeak = 0.0f;
+        bool fin = true;
+        for (int b = 0; b < 60; ++b)
+        {
+            juce::AudioBuffer<float> buf (2, kBlock);
+            for (int s = 0; s < kBlock; ++s)
+            {
+                const int idx = b * kBlock + s;
+                const float v = 0.8f * std::sin (static_cast<float> (juce::MathConstants<double>::twoPi * 1200.0 * idx / kSr));
+                buf.setSample (0, s, v);
+                buf.setSample (1, s, v);
+            }
+            pf.processBlock (buf, midi);
+            for (int s = 0; s < kBlock; ++s)
+            {
+                const float y = buf.getSample (0, s);
+                if (! std::isfinite (y)) fin = false;
+                maxPeak = juce::jmax (maxPeak, std::abs (y));
+            }
+        }
+        EXPECT_TRUE (fin);
+        EXPECT_TRUE (maxPeak > 0.1f && maxPeak < 2.5f);
+    }
+
+    // 5. Mix-Ready Wet Dynamics: Bass Mono-Maker & Mid-Focused Dynamic Ducking
+    {
+        auto measureSideRms = [&] (double freqHz, float bassMonoHz) -> double
+        {
+            MegaDelayProcessor p;
+            p.prepareToPlay (kSr, kBlock);
+            p.setActiveTapCount (1);
+            setFloatParam (p, "mix", 1.0f);
+            setBoolParam (p, "killDry", true);
+            setBoolParam (p, "delayOff", true);
+            setFloatParam (p, "feedback", 0.0f);
+            setFloatParam (p, "tap0gain", 1.0f);
+            setBoolParam (p, "tap1mute", true);
+            setFloatParam (p, "bassMonoHz", bassMonoHz);
+            juce::MidiBuffer midi;
+            double sideSq = 0.0;
+            int cnt = 0;
+            for (int b = 0; b < 80; ++b)
+            {
+                juce::AudioBuffer<float> buf (2, kBlock);
+                for (int s = 0; s < kBlock; ++s)
+                {
+                    const int idx = b * kBlock + s;
+                    const float v = 0.45f * std::sin (static_cast<float> (juce::MathConstants<double>::twoPi * freqHz * idx / kSr));
+                    buf.setSample (0, s, v);
+                    buf.setSample (1, s, -v); // pure Side signal
+                }
+                p.processBlock (buf, midi);
+                if (b >= 40)
+                {
+                    for (int s = 0; s < kBlock; ++s)
+                    {
+                        const float side = 0.5f * (buf.getSample (0, s) - buf.getSample (1, s));
+                        sideSq += static_cast<double> (side * side);
+                        ++cnt;
+                    }
+                }
+            }
+            return std::sqrt (sideSq / std::max (1, cnt));
+        };
+        const double loOff = measureSideRms (75.0, 0.0f);
+        const double loOn  = measureSideRms (75.0, 200.0f);
+        const double hiOff = measureSideRms (2500.0, 0.0f);
+        const double hiOn  = measureSideRms (2500.0, 200.0f);
+        EXPECT_TRUE (loOn < loOff * 0.25);
+        EXPECT_TRUE (hiOn > hiOff * 0.85);
+
+        // Mid-focused dynamic ducking using external sidechain bus
+        auto measureDuckedRatio = [&] (double wetFreqHz, bool midFocus, float duckAmt) -> double
+        {
+            MegaDelayProcessor p;
+            auto layout = p.getBusesLayout();
+            layout.inputBuses.getReference (1) = juce::AudioChannelSet::stereo();
+            EXPECT_TRUE (p.setBusesLayout (layout));
+            p.prepareToPlay (kSr, kBlock);
+            p.setActiveTapCount (1);
+            setFloatParam (p, "mix", 1.0f);
+            setBoolParam (p, "killDry", true);
+            setBoolParam (p, "delayOff", true);
+            setFloatParam (p, "feedback", 0.0f);
+            setFloatParam (p, "tap0gain", 1.0f);
+            setBoolParam (p, "tap1mute", true);
+            setBoolParam (p, "sidechainExt", true);
+            setFloatParam (p, "duck", duckAmt);
+            setBoolParam (p, "duckMidFocus", midFocus);
+            juce::MidiBuffer midi;
+            double sq = 0.0;
+            int cnt = 0;
+            for (int b = 0; b < 80; ++b)
+            {
+                juce::AudioBuffer<float> buf (4, kBlock);
+                for (int s = 0; s < kBlock; ++s)
+                {
+                    const int idx = b * kBlock + s;
+                    const float w = 0.45f * std::sin (static_cast<float> (juce::MathConstants<double>::twoPi * wetFreqHz * idx / kSr));
+                    const float key = 0.85f * std::sin (static_cast<float> (juce::MathConstants<double>::twoPi * 300.0 * idx / kSr));
+                    buf.setSample (0, s, w);
+                    buf.setSample (1, s, w);
+                    buf.setSample (2, s, key);
+                    buf.setSample (3, s, key);
+                }
+                p.processBlock (buf, midi);
+                if (b >= 45)
+                {
+                    for (int s = 0; s < kBlock; ++s)
+                    {
+                        const float y = buf.getSample (0, s);
+                        sq += static_cast<double> (y * y);
+                        ++cnt;
+                    }
+                }
+            }
+            return std::sqrt (sq / std::max (1, cnt));
+        };
+        const double midUnducked = measureDuckedRatio (1100.0, true, 0.0f);
+        const double midDucked   = measureDuckedRatio (1100.0, true, 0.95f);
+        const double hiUnducked  = measureDuckedRatio (8000.0, true, 0.0f);
+        const double hiDucked    = measureDuckedRatio (8000.0, true, 0.95f);
+        const double midSurvive = midDucked / std::max (1.0e-6, midUnducked);
+        const double hiSurvive  = hiDucked  / std::max (1.0e-6, hiUnducked);
+        EXPECT_TRUE (midSurvive < 0.45);
+        EXPECT_TRUE (hiSurvive > midSurvive * 1.65);
+    }
+
+    // 6. Zero RT heap allocations + Tone LED indicator with all v1.13.0 engines active
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (kSr, kBlock);
+        EXPECT_TRUE (! p.hasActiveToneSettings());
+        setBoolParam (p, "hqMode", true);
+        EXPECT_TRUE (p.hasActiveToneSettings());
+        setBoolParam (p, "hqMode", false);
+        setFloatParam (p, "bassMonoHz", 160.0f);
+        EXPECT_TRUE (p.hasActiveToneSettings());
+        setFloatParam (p, "bassMonoHz", 0.0f);
+        setBoolParam (p, "duckMidFocus", true);
+        EXPECT_TRUE (p.hasActiveToneSettings());
+
+        p.setActiveTapCount (4);
+        setBoolParam (p, "hqMode", true);
+        setFloatParam (p, "bassMonoHz", 180.0f);
+        setBoolParam (p, "duckMidFocus", true);
+        setFloatParam (p, "duck", 0.65f);
+        setChoiceParam (p, "preampModel", 3);
+        setFloatParam (p, "preampDrive", 0.80f);
+        setChoiceParam (p, "dacModel", 2); // BBD
+        setChoiceParam (p, "playheadPitchMode", 4); // PSOLA
+        setChoiceParam (p, "tap0pitch", 6);
+        setChoiceParam (p, "tap0fltMode", 1);
+        setFloatParam (p, "tap0res", 0.80f);
+        setFloatParam (p, "octUp1Mix", 0.45f);
+        setFloatParam (p, "octUp2Mix", 0.30f);
+        setFloatParam (p, "echoDensity", 0.75f);
+        setChoiceParam (p, "springMode", 2);
+        setFloatParam (p, "springAmt", 0.55f);
+        setFloatParam (p, "overdubWear", 0.45f);
+        setFloatParam (p, "chromaAmt", 0.40f);
+        setFloatParam (p, "masterFuzz", 0.55f);
+
+        juce::MidiBuffer midi;
+        juce::AudioBuffer<float> buf (2, kBlock);
+        auto fill = [&] (int b)
+        {
+            for (int s = 0; s < kBlock; ++s)
+            {
+                const int idx = b * kBlock + s;
+                const float v = 0.45f * std::sin (static_cast<float> (juce::MathConstants<double>::twoPi * 440.0 * idx / kSr));
+                buf.setSample (0, s, v);
+                buf.setSample (1, s, v * 0.8f);
+            }
+        };
+        for (int b = 0; b < 4; ++b) { fill (b); p.processBlock (buf, midi); }
+
+        gRtHeapAllocCount = 0;
+        gTrackRtHeapAllocs = true;
+        bool allFinite = true;
+        for (int b = 4; b < 36; ++b)
+        {
+            fill (b);
+            p.processBlock (buf, midi);
+            for (int s = 0; s < kBlock; ++s)
+                if (! std::isfinite (buf.getSample (0, s)) || ! std::isfinite (buf.getSample (1, s)))
+                    allFinite = false;
+        }
+        gTrackRtHeapAllocs = false;
+        EXPECT_TRUE (gRtHeapAllocCount == 0);
+        EXPECT_TRUE (allFinite);
+
+        // Verify bassMonoHz is CLAP-modulatable
+        auto* bassParam = dynamic_cast<ClapModAudioParameterFloat*> (p.getAPVTS().getParameter ("bassMonoHz"));
+        EXPECT_TRUE (bassParam != nullptr);
+    }
+}
+
+void testOddEvenGlobalVstChannels()
+{
+    constexpr double kSr = 48000.0;
+    constexpr int kBlock = 128;
+
+    class DelayGainPlugin final : public juce::AudioPluginInstance
+    {
+    public:
+        DelayGainPlugin (juce::String nameIn, float gainIn, int latencyIn)
+            : AudioPluginInstance (BusesProperties()
+                                       .withInput ("Input", juce::AudioChannelSet::stereo(), true)
+                                       .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+              plugName (std::move (nameIn)),
+              gainVal (gainIn),
+              latSamples (latencyIn)
+        {
+            setLatencySamples (latSamples);
+        }
+
+        const juce::String getName() const override { return plugName; }
+        void fillInPluginDescription (juce::PluginDescription& d) const override
+        {
+            d.name = plugName;
+            d.pluginFormatName = "VST3";
+            d.fileOrIdentifier = "/fake/" + plugName + ".vst3";
+            d.uniqueId = plugName.hashCode();
+            d.numInputChannels = 2;
+            d.numOutputChannels = 2;
+        }
+        void prepareToPlay (double, int) override
+        {
+            ring.setSize (2, juce::jmax (1, latSamples + 4));
+            ring.clear();
+            wp = 0;
+            setLatencySamples (latSamples);
+        }
+        void releaseResources() override {}
+        void processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer&) override
+        {
+            const int n = buf.getNumSamples();
+            if (latSamples <= 0)
+            {
+                buf.applyGain (gainVal);
+                return;
+            }
+            const int rLen = ring.getNumSamples();
+            for (int ch = 0; ch < juce::jmin (2, buf.getNumChannels()); ++ch)
+            {
+                float* d = buf.getWritePointer (ch);
+                float* r = ring.getWritePointer (ch);
+                int pos = wp;
+                for (int s = 0; s < n; ++s)
+                {
+                    const float inS = d[s];
+                    int rd = pos - latSamples;
+                    if (rd < 0) rd += rLen;
+                    d[s] = r[rd] * gainVal;
+                    r[pos] = inS;
+                    if (++pos >= rLen) pos = 0;
+                }
+            }
+            wp = (wp + n) % rLen;
+        }
+        double getTailLengthSeconds() const override { return 0.0; }
+        bool acceptsMidi() const override { return false; }
+        bool producesMidi() const override { return false; }
+        juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+        bool hasEditor() const override { return false; }
+        int getNumPrograms() override { return 1; }
+        int getCurrentProgram() override { return 0; }
+        void setCurrentProgram (int) override {}
+        const juce::String getProgramName (int) override { return {}; }
+        void changeProgramName (int, const juce::String&) override {}
+        void getStateInformation (juce::MemoryBlock&) override {}
+        void setStateInformation (const void*, int) override {}
+
+    private:
+        juce::String plugName;
+        float gainVal = 1.0f;
+        int latSamples = 0;
+        juce::AudioBuffer<float> ring;
+        int wp = 0;
+    };
+
+    auto makeDesc = [] (const juce::String& name)
+    {
+        juce::PluginDescription pd;
+        pd.name = name;
+        pd.pluginFormatName = "VST3";
+        pd.fileOrIdentifier = "/fake/" + name + ".vst3";
+        pd.uniqueId = name.hashCode();
+        pd.numInputChannels = 2;
+        pd.numOutputChannels = 2;
+        return pd;
+    };
+
+    // 1. Strict Odd (T1, T3 -> indices 0, 2) vs Even (T2, T4 -> indices 1, 3) routing
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (kSr, kBlock);
+        p.setActiveTapCount (4);
+        setBoolParam (p, "delayOff", true);
+        setFloatParam (p, "feedback", 0.0f);
+        setFloatParam (p, "mix", 1.0f);
+        setBoolParam (p, "killDry", true);
+        for (int t = 0; t < 4; ++t)
+        {
+            setBoolParam (p, "tap" + juce::String (t) + "mute", true);
+            setFloatParam (p, "tap" + juce::String (t) + "gain", 1.0f);
+        }
+
+        // Load Odd = -1.0x (invert), Even = +0.5x
+        EXPECT_TRUE (p.getGlobalSlot (MegaDelayProcessor::kGlobalSlotOdd).loadPluginInstance (
+            std::make_unique<DelayGainPlugin> ("OddInv", -1.0f, 0), makeDesc ("OddInv"), kSr, kBlock, &p.getDeletionPool()));
+        EXPECT_TRUE (p.getGlobalSlot (MegaDelayProcessor::kGlobalSlotEven).loadPluginInstance (
+            std::make_unique<DelayGainPlugin> ("EvenHalf", 0.5f, 0), makeDesc ("EvenHalf"), kSr, kBlock, &p.getDeletionPool()));
+
+        // Use a 1 kHz sine (passes the 20 Hz DC blocker cleanly) and measure signed correlation ratio vs baseline (no Odd/Even plugins bypassed)
+        auto measureTapSignedRatio = [&] (int tapIdx) -> double
+        {
+            for (int t = 0; t < 4; ++t)
+                setBoolParam (p, "tap" + juce::String (t) + "mute", t != tapIdx);
+            juce::MidiBuffer midi;
+            double dot = 0.0, refSq = 0.0;
+            for (int b = 0; b < 12; ++b)
+            {
+                juce::AudioBuffer<float> buf (2, kBlock);
+                std::array<float, kBlock> ref {};
+                for (int s = 0; s < kBlock; ++s)
+                {
+                    const int idx = b * kBlock + s;
+                    const float v = 0.35f * std::sin (static_cast<float> (juce::MathConstants<double>::twoPi * 1000.0 * idx / kSr));
+                    ref[static_cast<size_t> (s)] = v;
+                    buf.setSample (0, s, v);
+                    buf.setSample (1, s, v);
+                }
+                p.processBlock (buf, midi);
+                if (b >= 8)
+                {
+                    for (int s = 0; s < kBlock; ++s)
+                    {
+                        const double r = static_cast<double> (ref[static_cast<size_t> (s)]);
+                        dot += r * static_cast<double> (buf.getSample (0, s));
+                        refSq += r * r;
+                    }
+                }
+            }
+            return dot / std::max (1.0e-9, refSq);
+        };
+
+        // Measure unity baseline for tap 0 with both Odd and Even bypassed
+        setBoolParam (p, "oddInsertBypass", true);
+        setBoolParam (p, "evenInsertBypass", true);
+        const double baseGain = measureTapSignedRatio (0);
+        EXPECT_TRUE (baseGain > 0.5);
+        setBoolParam (p, "oddInsertBypass", false);
+        setBoolParam (p, "evenInsertBypass", false);
+
+        // T1 (0) and T3 (2) must go through Odd (-1.0x); T2 (1) and T4 (3) through Even (+0.5x)
+        EXPECT_NEAR (measureTapSignedRatio (0) / baseGain, -1.0, 0.08);
+        EXPECT_NEAR (measureTapSignedRatio (1) / baseGain,  0.5, 0.06);
+        EXPECT_NEAR (measureTapSignedRatio (2) / baseGain, -1.0, 0.08);
+        EXPECT_NEAR (measureTapSignedRatio (3) / baseGain,  0.5, 0.06);
+
+        // Odd + Even mix CLAP-modulatable
+        EXPECT_TRUE (dynamic_cast<ClapModAudioParameterFloat*> (p.getAPVTS().getParameter ("oddInsertMix")) != nullptr);
+        EXPECT_TRUE (dynamic_cast<ClapModAudioParameterFloat*> (p.getAPVTS().getParameter ("evenInsertMix")) != nullptr);
+
+        // Odd bypass leaves Even active and restores T1 to +1.0x
+        setBoolParam (p, "oddInsertBypass", true);
+        EXPECT_NEAR (measureTapSignedRatio (0) / baseGain, 1.0, 0.08);
+        EXPECT_NEAR (measureTapSignedRatio (1) / baseGain, 0.5, 0.06);
+        setBoolParam (p, "oddInsertBypass", false);
+
+        // XML state persists all 4 <GlobalSlot> entries
+        EXPECT_TRUE (p.getGlobalSlot (MegaDelayProcessor::kGlobalSlotFeedback).loadPluginInstance (
+            std::make_unique<DelayGainPlugin> ("FbUnity", 1.0f, 0), makeDesc ("FbUnity"), kSr, kBlock, &p.getDeletionPool()));
+        EXPECT_TRUE (p.getGlobalSlot (MegaDelayProcessor::kGlobalSlotMasterWet).loadPluginInstance (
+            std::make_unique<DelayGainPlugin> ("MstrUnity", 1.0f, 0), makeDesc ("MstrUnity"), kSr, kBlock, &p.getDeletionPool()));
+        juce::MemoryBlock stateBin;
+        p.getStateInformation (stateBin);
+        auto xml = juce::AudioProcessor::getXmlFromBinary (stateBin.getData(), static_cast<int> (stateBin.getSize()));
+        EXPECT_TRUE (xml != nullptr);
+        if (xml != nullptr)
+        {
+            auto* hp = xml->getChildByName ("HostedPlugins");
+            int globalCount = 0;
+            if (hp != nullptr)
+                for (auto* ge : hp->getChildWithTagNameIterator ("GlobalSlot"))
+                    if (ge != nullptr) ++globalCount;
+            EXPECT_TRUE (globalCount == 4);
+        }
+
+        // GlobalInsertsCallout renders 4 rows cleanly with zero leaks
+        {
+            MegaDelayEditor ed (p);
+            auto callout = ed.createGlobalInsertsCalloutForTest();
+            EXPECT_TRUE (callout != nullptr);
+            if (callout != nullptr)
+            {
+                callout->resized();
+                auto snap = callout->createComponentSnapshot (callout->getLocalBounds(), true, 1.0f);
+                EXPECT_TRUE (snap.isValid());
+            }
+        }
+
+        for (int g = 0; g < MegaDelayProcessor::kNumGlobalSlots; ++g)
+            p.clearPluginOnGlobalSlot (g);
+        EXPECT_TRUE (! p.hasActiveGlobalInserts());
+    }
+
+    // 2. Asymmetric Odd/Even plugin latency alignment + Master Wet PDC + zero RT heap allocs
+    {
+        constexpr int kOddLat = 64;
+        constexpr int kEvenLat = 16;
+        constexpr int kMasterLat = 8;
+        MegaDelayProcessor p;
+        p.prepareToPlay (kSr, kBlock);
+        p.setActiveTapCount (2);
+        setBoolParam (p, "delayOff", true);
+        setFloatParam (p, "feedback", 0.0f);
+        setFloatParam (p, "mix", 1.0f);
+        setBoolParam (p, "killDry", true);
+        setFloatParam (p, "tap0gain", 1.0f);
+        setFloatParam (p, "tap1gain", 1.0f);
+
+        EXPECT_TRUE (p.getGlobalSlot (MegaDelayProcessor::kGlobalSlotOdd).loadPluginInstance (
+            std::make_unique<DelayGainPlugin> ("OddLat", 0.5f, kOddLat), makeDesc ("OddLat"), kSr, kBlock, &p.getDeletionPool()));
+        EXPECT_TRUE (p.getGlobalSlot (MegaDelayProcessor::kGlobalSlotEven).loadPluginInstance (
+            std::make_unique<DelayGainPlugin> ("EvenLat", 0.5f, kEvenLat), makeDesc ("EvenLat"), kSr, kBlock, &p.getDeletionPool()));
+        EXPECT_TRUE (p.getGlobalSlot (MegaDelayProcessor::kGlobalSlotMasterWet).loadPluginInstance (
+            std::make_unique<DelayGainPlugin> ("MstrLat", 1.0f, kMasterLat), makeDesc ("MstrLat"), kSr, kBlock, &p.getDeletionPool()));
+
+        p.syncReportedLatencyOnMessageThread();
+        EXPECT_TRUE (p.getLatencySamples() == juce::jmax (kOddLat, kEvenLat) + kMasterLat);
+
+        juce::MidiBuffer midi;
+        int peakIdx = -1;
+        float peakVal = 0.0f;
+        for (int b = 0; b < 4; ++b)
+        {
+            juce::AudioBuffer<float> buf (2, kBlock);
+            buf.clear();
+            if (b == 1)
+            {
+                buf.setSample (0, 0, 0.8f);
+                buf.setSample (1, 0, 0.8f);
+            }
+            if (b >= 2)
+            {
+                gRtHeapAllocCount = 0;
+                gTrackRtHeapAllocs = true;
+            }
+            p.processBlock (buf, midi);
+            if (b >= 2)
+            {
+                gTrackRtHeapAllocs = false;
+                EXPECT_TRUE (gRtHeapAllocCount == 0);
+            }
+            for (int s = 0; s < kBlock; ++s)
+            {
+                const float v = std::abs (buf.getSample (0, s));
+                if (v > peakVal)
+                {
+                    peakVal = v;
+                    peakIdx = b * kBlock + s;
+                }
+            }
+        }
+        // Both T1 (64+8) and T2 (16+48+8) must arrive coherently at sample 128 + 72 = 200 with combined amp ~0.8!
+        EXPECT_TRUE (peakIdx == 128 + kOddLat + kMasterLat);
+        EXPECT_TRUE (peakVal > 0.65f);
+
+        // Bypassing Odd removes kOddLat -> PDC drops to kEvenLat + kMasterLat
+        setBoolParam (p, "oddInsertBypass", true);
+        p.syncReportedLatencyOnMessageThread();
+        EXPECT_TRUE (p.getLatencySamples() == kEvenLat + kMasterLat);
+
+        for (int g = 0; g < MegaDelayProcessor::kNumGlobalSlots; ++g)
+            p.clearPluginOnGlobalSlot (g);
+    }
+}
+
 int main (int argc, char** argv)
 {
 #if defined(_WIN32)
@@ -8731,16 +9578,16 @@ int main (int argc, char** argv)
             setFloatParam (p, "preampDrive", 0.5f);
             setChoiceParam (p, "dacModel", 2);
             setFloatParam (p, "clockModDepth", 0.45f);
-            setFloatParam (p, "echoVerbDensity", 0.6f);
-            setFloatParam (p, "shimmerOctUp", 0.35f);
-            setFloatParam (p, "specDiffAmt", 0.5f);
+            setFloatParam (p, "echoDensity", 0.6f);
+            setFloatParam (p, "octUp1Mix", 0.35f);
+            setFloatParam (p, "slurmAmt", 0.45f);
             for (int i = 0; i < 16; ++i)
             {
                 setChoiceParam (p, "tap" + juce::String (i) + "fltMode", 1);
                 setFloatParam (p, "tap" + juce::String (i) + "res", 0.4f);
                 setFloatParam (p, "tap" + juce::String (i) + "disp", 0.5f);
                 setFloatParam (p, "tap" + juce::String (i) + "attack", 0.35f);
-                setChoiceParam (p, "tap" + juce::String (i) + "pitch", (i % 2 == 0) ? 7 : 3);
+                setChoiceParam (p, "tap" + juce::String (i) + "pitch", (i % 2 == 0) ? 6 : 3);
                 setBoolParam (p, "tap" + juce::String (i) + "reverse", (i % 3 == 0));
             }
         };
@@ -8754,30 +9601,32 @@ int main (int argc, char** argv)
             setFloatParam (p, "clockModDepth", 0.5f);
             setFloatParam (p, "tapeDropouts", 0.35f);
             setFloatParam (p, "tapeDust", 0.25f);
-            setFloatParam (p, "echoVerbDensity", 0.6f);
-            setFloatParam (p, "shimmerOctUp", 0.35f);
-            setFloatParam (p, "specDiffAmt", 0.5f);
-            setChoiceParam (p, "pitchAlgo", 1); // Eltro
-            setChoiceParam (p, "cooperCubeMode", 4);
-            setFloatParam (p, "cooperCubeMix", 0.45f);
-            setFloatParam (p, "adtSteedMix", 0.4f);
+            setFloatParam (p, "echoDensity", 0.6f);
+            setFloatParam (p, "octUp1Mix", 0.35f);
+            setFloatParam (p, "slurmAmt", 0.45f);
+            setChoiceParam (p, "playheadPitchMode", 1); // Eltro
+            setChoiceParam (p, "cooperMode", 4);
+            setFloatParam (p, "cooperMix", 0.45f);
+            setBoolParam (p, "adtEnable", true);
             setChoiceParam (p, "satinIps", 3);
-            setFloatParam (p, "satinDolbyAmt", 0.4f);
+            setBoolParam (p, "satinDolbyA", true);
             setFloatParam (p, "microLoopMix", 0.35f);
+            setChoiceParam (p, "slicerMode", 2);
             setFloatParam (p, "slicerDepth", 0.4f);
             setFloatParam (p, "echorecSwellAmt", 0.4f);
             setFloatParam (p, "masterFuzz", 0.35f);
             setChoiceParam (p, "combMode", 2); // Modal
             setFloatParam (p, "combMix", 0.4f);
-            setChoiceParam (p, "rawBbdStages", 3);
-            setFloatParam (p, "springMix", 0.4f);
-            setChoiceParam (p, "circuitBentMode", 2);
-            setFloatParam (p, "circuitBentAmt", 0.35f);
-            setChoiceParam (p, "tapResMode", 3); // Comb
-            setFloatParam (p, "tapResMix", 0.4f);
-            setFloatParam (p, "portal0Amt", 0.35f);
-            setFloatParam (p, "portal1Amt", 0.3f);
-            setFloatParam (p, "portal2Amt", 0.25f);
+            setChoiceParam (p, "bbdStages", 3);
+            setChoiceParam (p, "springMode", 2);
+            setFloatParam (p, "springAmt", 0.4f);
+            setFloatParam (p, "overdubWear", 0.35f);
+            setFloatParam (p, "chromaAmt", 0.35f);
+            setChoiceParam (p, "tapPitchResMode", 3); // Comb
+            setFloatParam (p, "tapPitchResMix", 0.4f);
+            setFloatParam (p, "portal0Lvl", 0.35f);
+            setFloatParam (p, "portal1Lvl", 0.3f);
+            setFloatParam (p, "portal2Lvl", 0.25f);
             setFloatParam (p, "fbGateThreshDb", -48.0f);
             setFloatParam (p, "fbReturnDelayMs", 45.0f);
             for (int i = 0; i < 16; ++i)
@@ -8786,8 +9635,35 @@ int main (int argc, char** argv)
                 setFloatParam (p, "tap" + juce::String (i) + "res", 0.4f);
                 setFloatParam (p, "tap" + juce::String (i) + "disp", 0.5f);
                 setFloatParam (p, "tap" + juce::String (i) + "attack", 0.35f);
-                setChoiceParam (p, "tap" + juce::String (i) + "pitch", (i % 2 == 0) ? 7 : 3);
+                setChoiceParam (p, "tap" + juce::String (i) + "pitch", (i % 2 == 0) ? 6 : 3);
                 setBoolParam (p, "tap" + juce::String (i) + "reverse", (i % 3 == 0));
+            }
+        };
+
+        auto setupHqFidelity = [] (MegaDelayProcessor& p)
+        {
+            p.setActiveTapCount (8);
+            setFloatParam (p, "timeMs", 380.0f);
+            setFloatParam (p, "feedback", 0.55f);
+            setBoolParam (p, "fbAllTaps", true);
+            setBoolParam (p, "hqMode", true);
+            setChoiceParam (p, "preampModel", 3);
+            setFloatParam (p, "preampDrive", 0.70f);
+            setChoiceParam (p, "dacModel", 1); // Dynamic Tape
+            setFloatParam (p, "echoDensity", 0.70f);
+            setFloatParam (p, "octUp1Mix", 0.35f);
+            setChoiceParam (p, "playheadPitchMode", 3); // Smooth 4-grain
+            setFloatParam (p, "bassMonoHz", 160.0f);
+            setFloatParam (p, "duck", 0.45f);
+            setBoolParam (p, "duckMidFocus", true);
+            setChoiceParam (p, "springMode", 2);
+            setFloatParam (p, "springAmt", 0.40f);
+            setFloatParam (p, "masterFuzz", 0.30f);
+            for (int i = 0; i < 8; ++i)
+            {
+                setChoiceParam (p, "tap" + juce::String (i) + "fltMode", 1);
+                setFloatParam (p, "tap" + juce::String (i) + "res", 0.45f);
+                setChoiceParam (p, "tap" + juce::String (i) + "pitch", (i % 2 == 0) ? 6 : 3);
             }
         };
 
@@ -8795,6 +9671,7 @@ int main (int argc, char** argv)
         {
             benchScenario ("Baseline 4-tap clean", bs, setupClean);
             benchScenario ("16-tap full Zone A+B", bs, setupZoneAB);
+            benchScenario ("8-tap v1.13 HQ 2x + FDN + Smooth", bs, setupHqFidelity);
             benchScenario ("16-tap worst-case Zone A+B+C ALL ON", bs, setupWorstCase);
         }
         return 0;
@@ -8845,6 +9722,8 @@ int main (int argc, char** argv)
     runTest ("testPostV110DeepAuditFixes", testPostV110DeepAuditFixes);
     runTest ("testV111ClapHostingDiscoveryAndRigs", testV111ClapHostingDiscoveryAndRigs);
     runTest ("testV112ScannerGlobalSlotsClapModAndWorkflow", testV112ScannerGlobalSlotsClapModAndWorkflow);
+    runTest ("testV113SonicFidelityUpgrades", testV113SonicFidelityUpgrades);
+    runTest ("testOddEvenGlobalVstChannels", testOddEvenGlobalVstChannels);
     gCurrentTest = "shutdown";
 
     if (argc >= 3 && juce::String (argv[1]) == "--snapshots")

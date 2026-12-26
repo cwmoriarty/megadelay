@@ -282,7 +282,7 @@ bool isLatencyAffectingParamId (const juce::String& id) noexcept
         || id == "stereoRatio" || id == "stereoSpreadMs" || id == "spacingMode"
         || id == "drag" || id == "tapSpread" || id == "tapSkew" || id == "tapRandom"
         || id == "grooveSwing" || id == "grooveFeel" || id == "netWarpAmt"
-        || id == "masterWetBypass")
+        || id == "masterWetBypass" || id == "oddInsertBypass" || id == "evenInsertBypass")
     {
         return true;
     }
@@ -531,6 +531,16 @@ struct MegaDelayProcessor::BlockParamsSnapshot
     bool masterWetBypass = false;
     float masterWetMix = 1.0f;
     bool masterWetSleep = true;
+    bool oddInsertBypass = false;
+    float oddInsertMix = 1.0f;
+    bool oddInsertSleep = true;
+    bool evenInsertBypass = false;
+    float evenInsertMix = 1.0f;
+    bool evenInsertSleep = true;
+
+    bool hqMode = false;
+    float bassMonoHz = 0.0f;
+    bool duckMidFocus = false;
 };
 
 // Applies A/B Morph, VST Macro, Sequencer/Robots, MIDI Learn, and deferred PDC sync on the message thread.
@@ -809,6 +819,19 @@ MegaDelayProcessor::MegaDelayProcessor()
     rawGlobal.masterWetSleep    = apvts.getRawParameterValue ("masterWetSleep");
     rawGlobal.masterWetMacroMin = apvts.getRawParameterValue ("masterWetMacroMin");
     rawGlobal.masterWetMacroMax = apvts.getRawParameterValue ("masterWetMacroMax");
+    rawGlobal.oddInsertBypass   = apvts.getRawParameterValue ("oddInsertBypass");
+    rawGlobal.oddInsertMix      = apvts.getRawParameterValue ("oddInsertMix");
+    rawGlobal.oddInsertSleep    = apvts.getRawParameterValue ("oddInsertSleep");
+    rawGlobal.oddInsertMacroMin = apvts.getRawParameterValue ("oddInsertMacroMin");
+    rawGlobal.oddInsertMacroMax = apvts.getRawParameterValue ("oddInsertMacroMax");
+    rawGlobal.evenInsertBypass  = apvts.getRawParameterValue ("evenInsertBypass");
+    rawGlobal.evenInsertMix     = apvts.getRawParameterValue ("evenInsertMix");
+    rawGlobal.evenInsertSleep   = apvts.getRawParameterValue ("evenInsertSleep");
+    rawGlobal.evenInsertMacroMin = apvts.getRawParameterValue ("evenInsertMacroMin");
+    rawGlobal.evenInsertMacroMax = apvts.getRawParameterValue ("evenInsertMacroMax");
+    rawGlobal.hqMode            = apvts.getRawParameterValue ("hqMode");
+    rawGlobal.bassMonoHz        = apvts.getRawParameterValue ("bassMonoHz");
+    rawGlobal.duckMidFocus      = apvts.getRawParameterValue ("duckMidFocus");
     for (int g = 0; g < kNumGlobalSlots; ++g)
     {
         globalSlotMacroParamIndices[static_cast<size_t> (g)].store (-1, std::memory_order_relaxed);
@@ -836,6 +859,9 @@ MegaDelayProcessor::MegaDelayProcessor()
         rawGlobal.modRigMacros[static_cast<size_t> (m)] = findModParam ("rigMacro" + juce::String (m));
     rawGlobal.modFbInsertMix  = findModParam ("fbInsertMix");
     rawGlobal.modMasterWetMix = findModParam ("masterWetMix");
+    rawGlobal.modOddInsertMix = findModParam ("oddInsertMix");
+    rawGlobal.modEvenInsertMix = findModParam ("evenInsertMix");
+    rawGlobal.modBassMonoHz   = findModParam ("bassMonoHz");
 
     for (int i = 0; i < kNumTaps; ++i)
     {
@@ -1269,8 +1295,18 @@ void MegaDelayProcessor::clearAllDelayState (bool clearPdcRings) noexcept
         globalSlotSleeping[g].store (false, std::memory_order_relaxed);
     }
     globalSlotPreBuf.clear();
-    masterWetDryAlignRing.clear();
-    masterWetDryAlignWritePos = 0;
+    oddBusAccum.clear();
+    evenBusAccum.clear();
+    for (size_t g = 0; g < kNumGlobalSlots; ++g)
+    {
+        globalSlotDryAlignRings[g].clear();
+        globalSlotDryAlignWritePos[g] = 0;
+    }
+    for (size_t b = 0; b < 2; ++b)
+    {
+        oddEvenAlignRings[b].clear();
+        oddEvenAlignWritePos[b] = 0;
+    }
 }
 
 int MegaDelayProcessor::computeStablePdcSamples (int& outAdtLookahead) const noexcept
@@ -1396,7 +1432,20 @@ int MegaDelayProcessor::computeStablePdcSamples (int& outAdtLookahead) const noe
     const int masterWetLat = (masterSlot.hasInstance() && ! masterWetByp)
                                  ? juce::jmax (0, masterSlot.getLatencySamples())
                                  : 0;
-    hostPdcSamples += masterWetLat;
+    const bool oddByp = rawGlobal.oddInsertBypass != nullptr
+                     && rawGlobal.oddInsertBypass->load (std::memory_order_relaxed) > 0.5f;
+    const auto& oddSlot = globalSlots[static_cast<size_t> (kGlobalSlotOdd)];
+    const int oddLat = (oddSlot.hasInstance() && ! oddByp)
+                           ? juce::jlimit (0, kMaxSerialAlignSamples - 8, juce::jmax (0, oddSlot.getLatencySamples()))
+                           : 0;
+    const bool evenByp = rawGlobal.evenInsertBypass != nullptr
+                      && rawGlobal.evenInsertBypass->load (std::memory_order_relaxed) > 0.5f;
+    const auto& evenSlot = globalSlots[static_cast<size_t> (kGlobalSlotEven)];
+    const int evenLat = (evenSlot.hasInstance() && ! evenByp)
+                            ? juce::jlimit (0, kMaxSerialAlignSamples - 8, juce::jmax (0, evenSlot.getLatencySamples()))
+                            : 0;
+    const int oddEvenLat = juce::jmax (oddLat, evenLat);
+    hostPdcSamples += oddEvenLat + masterWetLat;
 
     return juce::jlimit (0, juce::jmax (0, kMaxPdcRingSamples - 8 - outAdtLookahead), hostPdcSamples);
 }
@@ -1455,9 +1504,22 @@ void MegaDelayProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     serialPrevBuf.setSize (2, kChunkCap, false, true, false);
     outScratchBuf.setSize (2, kChunkCap, false, true, false);
     globalSlotPreBuf.setSize (2, kChunkCap, false, true, false);
-    masterWetDryAlignRing.setSize (2, kMaxSerialAlignSamples, false, true, false);
-    masterWetDryAlignRing.clear();
-    masterWetDryAlignWritePos = 0;
+    oddBusAccum.setSize (2, kChunkCap, false, true, false);
+    evenBusAccum.setSize (2, kChunkCap, false, true, false);
+    oddBusAccum.clear();
+    evenBusAccum.clear();
+    for (size_t g = 0; g < kNumGlobalSlots; ++g)
+    {
+        globalSlotDryAlignRings[g].setSize (2, kMaxSerialAlignSamples, false, true, false);
+        globalSlotDryAlignRings[g].clear();
+        globalSlotDryAlignWritePos[g] = 0;
+    }
+    for (size_t b = 0; b < 2; ++b)
+    {
+        oddEvenAlignRings[b].setSize (2, kMaxSerialAlignSamples, false, true, false);
+        oddEvenAlignRings[b].clear();
+        oddEvenAlignWritePos[b] = 0;
+    }
 
     dryBuf.clear();
     sidechainBuf.clear();
@@ -2081,7 +2143,7 @@ void MegaDelayProcessor::processInternal (juce::AudioBuffer<float>& buffer, juce
     bp.microCfg.tapScannerMode   = rawGlobal.tapScannerMode != nullptr ? juce::jlimit (0, 3, juce::roundToInt (rawGlobal.tapScannerMode->load (std::memory_order_relaxed))) : 0;
     bp.microCfg.tapScannerRateHz = rawGlobal.tapScannerRateHz != nullptr ? rawGlobal.tapScannerRateHz->load (std::memory_order_relaxed) : 2.0f;
 
-    bp.playheadPitchMode = rawGlobal.playheadPitchMode != nullptr ? juce::jlimit (0, 2, juce::roundToInt (rawGlobal.playheadPitchMode->load (std::memory_order_relaxed))) : 0;
+    bp.playheadPitchMode = rawGlobal.playheadPitchMode != nullptr ? juce::jlimit (0, 4, juce::roundToInt (rawGlobal.playheadPitchMode->load (std::memory_order_relaxed))) : 0;
     bp.cooperMode        = rawGlobal.cooperMode != nullptr ? juce::jlimit (0, 4, juce::roundToInt (rawGlobal.cooperMode->load (std::memory_order_relaxed))) : 0;
     bp.cooperMix         = rawGlobal.cooperMix != nullptr ? rawGlobal.cooperMix->load (std::memory_order_relaxed) : 0.0f;
     bp.adtEnable         = rawGlobal.adtEnable != nullptr && rawGlobal.adtEnable->load (std::memory_order_relaxed) > 0.5f;
@@ -2109,6 +2171,15 @@ void MegaDelayProcessor::processInternal (juce::AudioBuffer<float>& buffer, juce
     bp.masterWetBypass  = rawGlobal.masterWetBypass != nullptr && rawGlobal.masterWetBypass->load (std::memory_order_relaxed) > 0.5f;
     bp.masterWetMix     = juce::jlimit (0.0f, 1.0f, readModParam (rawGlobal.masterWetMix, rawGlobal.modMasterWetMix, 1.0f));
     bp.masterWetSleep   = rawGlobal.masterWetSleep == nullptr || rawGlobal.masterWetSleep->load (std::memory_order_relaxed) > 0.5f;
+    bp.oddInsertBypass  = rawGlobal.oddInsertBypass != nullptr && rawGlobal.oddInsertBypass->load (std::memory_order_relaxed) > 0.5f;
+    bp.oddInsertMix     = juce::jlimit (0.0f, 1.0f, readModParam (rawGlobal.oddInsertMix, rawGlobal.modOddInsertMix, 1.0f));
+    bp.oddInsertSleep   = rawGlobal.oddInsertSleep == nullptr || rawGlobal.oddInsertSleep->load (std::memory_order_relaxed) > 0.5f;
+    bp.evenInsertBypass = rawGlobal.evenInsertBypass != nullptr && rawGlobal.evenInsertBypass->load (std::memory_order_relaxed) > 0.5f;
+    bp.evenInsertMix    = juce::jlimit (0.0f, 1.0f, readModParam (rawGlobal.evenInsertMix, rawGlobal.modEvenInsertMix, 1.0f));
+    bp.evenInsertSleep  = rawGlobal.evenInsertSleep == nullptr || rawGlobal.evenInsertSleep->load (std::memory_order_relaxed) > 0.5f;
+    bp.hqMode           = rawGlobal.hqMode != nullptr && rawGlobal.hqMode->load (std::memory_order_relaxed) > 0.5f;
+    bp.bassMonoHz       = juce::jlimit (0.0f, 300.0f, readModParam (rawGlobal.bassMonoHz, rawGlobal.modBassMonoHz, 0.0f));
+    bp.duckMidFocus     = rawGlobal.duckMidFocus != nullptr && rawGlobal.duckMidFocus->load (std::memory_order_relaxed) > 0.5f;
     bp.loopMemCfg.loopStartTrimMs = rawGlobal.loopStartTrimMs != nullptr ? rawGlobal.loopStartTrimMs->load (std::memory_order_relaxed) : 0.0f;
     bp.loopMemCfg.loopEndTrimMs   = rawGlobal.loopEndTrimMs != nullptr ? rawGlobal.loopEndTrimMs->load (std::memory_order_relaxed) : 0.0f;
     bp.loopMemCfg.bufJumpMode     = rawGlobal.bufJumpMode != nullptr ? juce::jlimit (0, 3, juce::roundToInt (rawGlobal.bufJumpMode->load (std::memory_order_relaxed))) : 0;
@@ -2436,7 +2507,7 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
                       bp.dacModel, bp.clockMult, bp.freezeEnabled, rubHeld, brakeHeld, freezeLoopSamples,
                       bp.stereoMode, bp.freezeMode, bp.loopHalfSpeed, bp.loopReverse, bp.eraMode,
                       bp.tapeAge, bp.driveNoise, bp.companderOn, bp.shThreshold, bp.rubberSlewMs, bp.mashAmt, bp.looperPostFx,
-                      bp.clockModCfg, degradeCfg, loopMemCfg);
+                      bp.clockModCfg, degradeCfg, loopMemCfg, bp.hqMode, effBaseMs);
 
     juce::AudioBuffer<float> tapView (tapBuf.getArrayOfWritePointers(), 2, n);
     juce::AudioBuffer<float> preVstView (preVstTapBuf.getArrayOfWritePointers(), 2, n);
@@ -2444,6 +2515,8 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
     juce::AudioBuffer<float> cleanLastView (cleanLastTapBuf.getArrayOfWritePointers(), 2, n);
     juce::AudioBuffer<float> serialView (serialPrevBuf.getArrayOfWritePointers(), 2, n);
     juce::AudioBuffer<float> wetView (wetAccum.getArrayOfWritePointers(), 2, n);
+    juce::AudioBuffer<float> oddView (oddBusAccum.getArrayOfWritePointers(), 2, n);
+    juce::AudioBuffer<float> evenView (evenBusAccum.getArrayOfWritePointers(), 2, n);
     juce::AudioBuffer<float> lastView (lastTapBuf.getArrayOfWritePointers(), 2, n);
     juce::AudioBuffer<float> fbView (feedbackBuf.getArrayOfWritePointers(), 2, n);
     juce::AudioBuffer<float> dryView (dryBuf.getArrayOfWritePointers(), 2, n);
@@ -2604,8 +2677,25 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
     const int masterWetLat = (masterWetSlot.hasInstance() && ! bp.masterWetBypass)
                                  ? juce::jmax (0, masterWetSlot.getLatencySamples())
                                  : 0;
+    const auto& oddSlot = globalSlots[static_cast<size_t> (kGlobalSlotOdd)];
+    const auto& evenSlot = globalSlots[static_cast<size_t> (kGlobalSlotEven)];
+    const bool oddInsertActive = oddSlot.hasInstance() && ! bp.oddInsertBypass;
+    const bool evenInsertActive = evenSlot.hasInstance() && ! bp.evenInsertBypass;
+    const bool splitOddEven = oddInsertActive || evenInsertActive;
+    const int oddLat = oddInsertActive
+                           ? juce::jlimit (0, kMaxSerialAlignSamples - 8, juce::jmax (0, oddSlot.getLatencySamples()))
+                           : 0;
+    const int evenLat = evenInsertActive
+                            ? juce::jlimit (0, kMaxSerialAlignSamples - 8, juce::jmax (0, evenSlot.getLatencySamples()))
+                            : 0;
+    const int oddEvenLat = juce::jmax (oddLat, evenLat);
+    if (splitOddEven)
+    {
+        oddView.clear();
+        evenView.clear();
+    }
     const int tapHostPdcSamples = juce::jlimit (0, juce::jmax (0, kMaxPdcRingSamples - 8 - adtLa), hostPdcSamples);
-    const int dryPdcSamples = juce::jlimit (0, juce::jmax (0, kMaxPdcRingSamples - 8 - adtLa), tapHostPdcSamples + masterWetLat);
+    const int dryPdcSamples = juce::jlimit (0, juce::jmax (0, kMaxPdcRingSamples - 8 - adtLa), tapHostPdcSamples + oddEvenLat + masterWetLat);
     hostPdcSamples = tapHostPdcSamples;
     const int totalReportedLatency = dryPdcSamples + adtLa;
     lastReportedHostLatency = totalReportedLatency;
@@ -2851,8 +2941,18 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
         if (tapAudible[idx])
         {
             sumAudibleTapGain += taperedGain;
-            wetView.addFrom (0, 0, tapView, 0, 0, n);
-            wetView.addFrom (1, 0, tapView, 1, 0, n);
+            if (splitOddEven)
+            {
+                // Verbos Multi-Delay Processor convention: Odd = T1, T3, T5... (i % 2 == 0); Even = T2, T4, T6... (i % 2 == 1)
+                auto& busDest = ((i & 1) == 0) ? oddView : evenView;
+                busDest.addFrom (0, 0, tapView, 0, 0, n);
+                busDest.addFrom (1, 0, tapView, 1, 0, n);
+            }
+            else
+            {
+                wetView.addFrom (0, 0, tapView, 0, 0, n);
+                wetView.addFrom (1, 0, tapView, 1, 0, n);
+            }
             if (! bp.fbAllTaps)
             {
                 lastView.copyFrom (0, 0, tapView, 0, 0, n);
@@ -2905,6 +3005,54 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
     }
 
     // Push processed source tap audio into each active Portal's musical delay ring (#29)
+    if (splitOddEven)
+    {
+        processGlobalSlotAudio (kGlobalSlotOdd, oddView, n, bp.oddInsertBypass, bp.oddInsertMix, bp.oddInsertSleep,
+                                activePlayHead, sampleTapCpuThisChunk, sr, true);
+        processGlobalSlotAudio (kGlobalSlotEven, evenView, n, bp.evenInsertBypass, bp.evenInsertMix, bp.evenInsertSleep,
+                                activePlayHead, sampleTapCpuThisChunk, sr, true);
+
+        // Phase-align the lower-latency bus to oddEvenLat when Odd and Even plugins have different latencies
+        auto alignPartnerBus = [this, n] (size_t busIdx, juce::AudioBuffer<float>& busView, int delaySamp) noexcept
+        {
+            if (delaySamp <= 0 || oddEvenAlignRings[busIdx].getNumSamples() < kMaxSerialAlignSamples)
+                return;
+            float* rL = oddEvenAlignRings[busIdx].getWritePointer (0);
+            float* rR = oddEvenAlignRings[busIdx].getWritePointer (1);
+            float* bL = busView.getWritePointer (0);
+            float* bR = busView.getWritePointer (1);
+            int wp = oddEvenAlignWritePos[busIdx];
+            for (int s = 0; s < n; ++s)
+            {
+                rL[wp] = bL[s];
+                rR[wp] = bR[s];
+                int rd = wp - delaySamp;
+                if (rd < 0)
+                    rd += kMaxSerialAlignSamples;
+                bL[s] = rL[rd];
+                bR[s] = rR[rd];
+                if (++wp >= kMaxSerialAlignSamples)
+                    wp = 0;
+            }
+            oddEvenAlignWritePos[busIdx] = wp;
+        };
+        alignPartnerBus (0u, oddView,  oddEvenLat - oddLat);
+        alignPartnerBus (1u, evenView, oddEvenLat - evenLat);
+
+        wetView.addFrom (0, 0, oddView,  0, 0, n);
+        wetView.addFrom (1, 0, oddView,  1, 0, n);
+        wetView.addFrom (0, 0, evenView, 0, 0, n);
+        wetView.addFrom (1, 0, evenView, 1, 0, n);
+    }
+    else
+    {
+        // Keep sleep/CPU telemetry clean when Odd/Even inserts are bypassed or unloaded
+        processGlobalSlotAudio (kGlobalSlotOdd, oddView, n, bp.oddInsertBypass, bp.oddInsertMix, bp.oddInsertSleep,
+                                activePlayHead, false, sr, false);
+        processGlobalSlotAudio (kGlobalSlotEven, evenView, n, bp.evenInsertBypass, bp.evenInsertMix, bp.evenInsertSleep,
+                                activePlayHead, false, sr, false);
+    }
+
     if (bp.anyPortalActive && portalRingSize > n + 8)
     {
         for (int p = 0; p < kNumPortals; ++p)
@@ -3046,7 +3194,8 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
     fbGateReturn.processBlock (fbView, n, bp.fbGateThreshDb, bp.fbGateHoldMs, bp.fbGateRelMs, bp.fbReturnDelayMs, bp.fbReturnFeel, extKeyPtr);
     processGlobalSlotAudio (kGlobalSlotFeedback, fbView, n, bp.fbInsertBypass, bp.fbInsertMix, bp.fbInsertSleep,
                             activePlayHead, sampleTapCpuThisChunk, sr, false);
-    safety.processFeedbackReturn (fbView, n, feedbackAmt, bp.fbComp, bp.stereoMode, bp.fbPolarity, bp.crossFb, bp.recPanAmt);
+    safety.processFeedbackReturn (fbView, n, feedbackAmt, bp.fbComp, bp.stereoMode, bp.fbPolarity, bp.crossFb, bp.recPanAmt,
+                                  bp.hqMode, bp.bassMonoHz);
     clock.pushFeedback (fbView.getReadPointer (0), fbView.getReadPointer (1), n, bp.freezeEnabled && ! bp.looperPostFx);
 
     // Update scrolling magnetic tape-signal visualizer ring (REC head flux = input send + recirculating feedback)
@@ -3106,7 +3255,7 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
     const float effMasterFuzz = isBypassed ? (bp.masterFuzz * curSendGain) : bp.masterFuzz;
     safety.processMasterOutput (outView, dryView, wetView, n, bp.mixAmt, bp.killDry, bp.duckAmt,
                                 bp.stereoMode, bp.stereoWidth, bp.wetPhaseMode, bp.autopanRateHz, bp.autopanDepth, bp.companderOn,
-                                effMasterFuzz, extKeyPtr);
+                                effMasterFuzz, extKeyPtr, bp.hqMode, bp.bassMonoHz, bp.duckMidFocus);
 }
 
 void MegaDelayProcessor::processGlobalSlotAudio (int slotIndex,
@@ -3166,26 +3315,28 @@ void MegaDelayProcessor::processGlobalSlotAudio (int slotIndex,
                             ? juce::jlimit (0, kMaxSerialAlignSamples - 8, juce::jmax (0, slot.getLatencySamples()))
                             : 0;
 
-    if (alignDryForLatency && slotLat > 0 && masterWetDryAlignRing.getNumSamples() >= kMaxSerialAlignSamples)
+    auto& alignRing = globalSlotDryAlignRings[idx];
+    int& alignWp = globalSlotDryAlignWritePos[idx];
+    if (alignDryForLatency && slotLat > 0 && alignRing.getNumSamples() >= kMaxSerialAlignSamples)
     {
-        float* rL = masterWetDryAlignRing.getWritePointer (0);
-        float* rR = masterWetDryAlignRing.getWritePointer (1);
+        float* rL = alignRing.getWritePointer (0);
+        float* rR = alignRing.getWritePointer (1);
         float* preL = needBlend ? globalSlotPreBuf.getWritePointer (0) : nullptr;
         float* preR = needBlend ? globalSlotPreBuf.getWritePointer (1) : nullptr;
         for (int s = 0; s < numSamples; ++s)
         {
-            rL[masterWetDryAlignWritePos] = inL[s];
-            rR[masterWetDryAlignWritePos] = inR[s];
+            rL[alignWp] = inL[s];
+            rR[alignWp] = inR[s];
             if (needBlend)
             {
-                int rd = masterWetDryAlignWritePos - slotLat;
+                int rd = alignWp - slotLat;
                 if (rd < 0)
                     rd += kMaxSerialAlignSamples;
                 preL[s] = rL[rd];
                 preR[s] = rR[rd];
             }
-            if (++masterWetDryAlignWritePos >= kMaxSerialAlignSamples)
-                masterWetDryAlignWritePos = 0;
+            if (++alignWp >= kMaxSerialAlignSamples)
+                alignWp = 0;
         }
     }
     else if (needBlend)
@@ -3228,7 +3379,7 @@ void MegaDelayProcessor::processGlobalSlotAudio (int slotIndex,
             std::chrono::steady_clock::now() - tStart).count();
         const double budgetUs = (static_cast<double> (numSamples) / sr) * 1.0e6;
         const float pct = (budgetUs > 1.0)
-                              ? juce::jlimit (0.0f, 99.9f, static_cast<float> ((elapsedUs / budgetUs) * 100.0))
+                              ? juce::jlimit (0.0f, 999.0f, static_cast<float> ((elapsedUs / budgetUs) * 100.0))
                               : 0.0f;
         globalSlotCpuSmoothed[idx] = 0.85f * globalSlotCpuSmoothed[idx] + 0.15f * pct;
         globalSlotCpuPct[idx].store (globalSlotCpuSmoothed[idx], std::memory_order_relaxed);
@@ -3362,16 +3513,20 @@ void MegaDelayProcessor::setGlobalSlotMacroParamIndex (int slotIndex, int paramI
 
 float MegaDelayProcessor::getGlobalSlotMacroMin (int slotIndex) const noexcept
 {
-    const auto* ptr = (slotIndex == kGlobalSlotFeedback) ? rawGlobal.fbInsertMacroMin
+    const auto* ptr = (slotIndex == kGlobalSlotFeedback)  ? rawGlobal.fbInsertMacroMin
                     : (slotIndex == kGlobalSlotMasterWet) ? rawGlobal.masterWetMacroMin
+                    : (slotIndex == kGlobalSlotOdd)       ? rawGlobal.oddInsertMacroMin
+                    : (slotIndex == kGlobalSlotEven)      ? rawGlobal.evenInsertMacroMin
                                                           : nullptr;
     return ptr != nullptr ? juce::jlimit (0.0f, 1.0f, ptr->load (std::memory_order_relaxed)) : 0.0f;
 }
 
 float MegaDelayProcessor::getGlobalSlotMacroMax (int slotIndex) const noexcept
 {
-    const auto* ptr = (slotIndex == kGlobalSlotFeedback) ? rawGlobal.fbInsertMacroMax
+    const auto* ptr = (slotIndex == kGlobalSlotFeedback)  ? rawGlobal.fbInsertMacroMax
                     : (slotIndex == kGlobalSlotMasterWet) ? rawGlobal.masterWetMacroMax
+                    : (slotIndex == kGlobalSlotOdd)       ? rawGlobal.oddInsertMacroMax
+                    : (slotIndex == kGlobalSlotEven)      ? rawGlobal.evenInsertMacroMax
                                                           : nullptr;
     return ptr != nullptr ? juce::jlimit (0.0f, 1.0f, ptr->load (std::memory_order_relaxed)) : 1.0f;
 }
@@ -3678,9 +3833,13 @@ bool MegaDelayProcessor::hasActiveToneSettings() const noexcept
     const float xfb  = rawGlobal.crossFeedback != nullptr ? rawGlobal.crossFeedback->load (std::memory_order_relaxed) : 0.0f;
     const int lDiv   = rawGlobal.leftClockDiv != nullptr ? juce::roundToInt (rawGlobal.leftClockDiv->load (std::memory_order_relaxed)) : 3;
     const int rDiv   = rawGlobal.rightClockDiv != nullptr ? juce::roundToInt (rawGlobal.rightClockDiv->load (std::memory_order_relaxed)) : 3;
+    const float bMon = rawGlobal.bassMonoHz != nullptr ? rawGlobal.bassMonoHz->load (std::memory_order_relaxed) : 0.0f;
+    const bool hq    = rawGlobal.hqMode != nullptr && rawGlobal.hqMode->load (std::memory_order_relaxed) > 0.5f;
+    const bool dMid  = rawGlobal.duckMidFocus != nullptr && rawGlobal.duckMidFocus->load (std::memory_order_relaxed) > 0.5f;
     return std::abs (eqG) > 0.05f || std::abs (tilt) > 0.05f || swp > 0.005f || ap > 0.005f
         || std::abs (rat - 1.0f) > 0.005f || std::abs (spr) > 0.05f || phm != 0
-        || std::abs (pol - 1.0f) > 0.01f || xfb > 0.005f || lDiv != 3 || rDiv != 3;
+        || std::abs (pol - 1.0f) > 0.01f || xfb > 0.005f || lDiv != 3 || rDiv != 3
+        || bMon >= 15.0f || hq || dMid;
 }
 
 bool MegaDelayProcessor::hasActiveWearSettings() const noexcept
@@ -4268,7 +4427,7 @@ namespace
 bool isMorphExcludedParamId (const juce::String& id)
 {
     return id == "abMorph" || id == "metaScan" || id == "numTaps" || id == "killDry" || id == "trails" || id == "freeze"
-        || id == "seqMode" || id == "seqRateHz" || id == "seqSmooth" || id == "presetLockCore"
+        || id == "seqMode" || id == "seqRateHz" || id == "seqSmooth" || id == "presetLockCore" || id == "hqMode"
         || id.startsWith ("robot") || id.startsWith ("rigMacro");
 }
 

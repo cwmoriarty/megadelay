@@ -457,10 +457,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
         juce::ParameterID { "magicAmt", 1 }, "Magic Halo Amount",
         juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
 
-    // Zone C (#4): Experimental Physics Lab (Eltro/Xing Pitch, Cooper Time Cube, Abbey Road ADT/STEED, Satin Tape)
+    // Zone C (#4): Experimental Physics Lab (Eltro/Xing/Smooth/PSOLA Pitch, Cooper Time Cube, Abbey Road ADT/STEED, Satin Tape)
     layout.add (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { "playheadPitchMode", 1 }, "Pitch Engine Mode",
-        juce::StringArray { "Grain", "Eltro", "Xing" }, 0));
+        juce::StringArray { "Grain", "Eltro", "Xing", "Smooth", "PSOLA" }, 0));
 
     layout.add (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { "cooperMode", 1 }, "Cooper Time Cube",
@@ -826,6 +826,44 @@ juce::AudioProcessorValueTreeState::ParameterLayout MegaDelayProcessor::createPa
     layout.add (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "masterWetMacroMax", 1 }, "Master Wet Insert Macro Max",
         juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 1.0f));
+
+    // Verbos-style Odd (T1, T3, T5...) and Even (T2, T4, T6...) tap bus inserts
+    layout.add (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "oddInsertBypass", 1 }, "Odd Tap Insert Bypass", false));
+    layout.add (std::make_unique<ClapModAudioParameterFloat> (
+        juce::ParameterID { "oddInsertMix", 1 }, "Odd Tap Insert Mix",
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 1.0f));
+    layout.add (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "oddInsertSleep", 1 }, "Odd Tap Insert Auto Sleep", true));
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "oddInsertMacroMin", 1 }, "Odd Tap Insert Macro Min",
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "oddInsertMacroMax", 1 }, "Odd Tap Insert Macro Max",
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 1.0f));
+
+    layout.add (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "evenInsertBypass", 1 }, "Even Tap Insert Bypass", false));
+    layout.add (std::make_unique<ClapModAudioParameterFloat> (
+        juce::ParameterID { "evenInsertMix", 1 }, "Even Tap Insert Mix",
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 1.0f));
+    layout.add (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "evenInsertSleep", 1 }, "Even Tap Insert Auto Sleep", true));
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "evenInsertMacroMin", 1 }, "Even Tap Insert Macro Min",
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "evenInsertMacroMax", 1 }, "Even Tap Insert Macro Max",
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 1.0f));
+
+    // Sonic Fidelity & Mix-Ready Wet Dynamics (v1.13.0)
+    layout.add (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "hqMode", 1 }, "HQ 2x Oversampling", false));
+    layout.add (std::make_unique<ClapModAudioParameterFloat> (
+        juce::ParameterID { "bassMonoHz", 1 }, "Bass Mono Hz",
+        juce::NormalisableRange<float> (0.0f, 300.0f, 1.0f, 0.6f), 0.0f));
+    layout.add (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "duckMidFocus", 1 }, "Duck Mid Focus", false));
 
     juce::StringArray subdivChoices;
     for (const auto& entry : kSubdivTable)

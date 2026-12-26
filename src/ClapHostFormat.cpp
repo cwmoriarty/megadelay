@@ -720,7 +720,7 @@ public:
         rawHostBox->host.name = "MegaDelay";
         rawHostBox->host.vendor = "cwmoriarty";
         rawHostBox->host.url = "https://megadelay.com";
-        rawHostBox->host.version = "1.12.0";
+        rawHostBox->host.version = "1.13.0";
         rawHostBox->host.get_extension = &ClapHostedPluginInstance::hostGetExtension;
         rawHostBox->host.request_restart = &ClapHostedPluginInstance::hostRequestRestart;
         rawHostBox->host.request_process = &ClapHostedPluginInstance::hostRequestProcess;

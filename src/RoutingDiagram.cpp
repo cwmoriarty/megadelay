@@ -1765,6 +1765,18 @@ void RoutingDiagram::paintSchematic (juce::Graphics& g,
     g.drawLine (busInX, minInY, busInX, maxInY, 2.0f);
     g.drawLine (busOutX, minOutY, busOutX, maxOutY, 2.0f);
 
+    // Optional Verbos Odd / Even global bus badges on Schematic sum bus when loaded
+    {
+        const auto& oddSlot = proc.getGlobalSlot (MegaDelayProcessor::kGlobalSlotOdd);
+        const auto& evenSlot = proc.getGlobalSlot (MegaDelayProcessor::kGlobalSlotEven);
+        if (oddSlot.hasInstance())
+            drawTimePillOnConnector (g, { busOutX, juce::jmax (dryY + 14.0f, minOutY - 12.0f) },
+                                     "ODD: " + oddSlot.getPluginName().substring (0, 10), true);
+        if (evenSlot.hasInstance())
+            drawTimePillOnConnector (g, { busOutX, juce::jmin (fbY - 14.0f, maxOutY + 12.0f) },
+                                     "EVEN: " + evenSlot.getPluginName().substring (0, 10), true);
+    }
+
     // 5. Connectors + MS labels + playhead cards (with white CPU/RAM + pulse)
     for (int i = 0; i < activeCount; ++i)
     {
@@ -2293,7 +2305,28 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
         }
     }
 
-    // Machined summing node (+) -> OUTPUT
+    // Machined summing node (+) -> OUTPUT (+ optional Verbos Odd / Even global bus badges when loaded)
+    {
+        const auto& oddSlot = proc.getGlobalSlot (MegaDelayProcessor::kGlobalSlotOdd);
+        const auto& evenSlot = proc.getGlobalSlot (MegaDelayProcessor::kGlobalSlotEven);
+        const bool hasOdd = oddSlot.hasInstance();
+        const bool hasEven = evenSlot.hasInstance();
+        if (hasOdd || hasEven)
+        {
+            const float badgeX = juce::jmax (maxTagRight + 4.0f, outCollectPt.x - 42.0f);
+            if (hasOdd)
+            {
+                const juce::String lbl = "ODD: " + oddSlot.getPluginName().substring (0, 10);
+                drawTimePillOnConnector (g, { badgeX, juce::jmax (tapeBotY + 46.0f, outCollectPt.y - 24.0f) }, lbl, true);
+            }
+            if (hasEven)
+            {
+                const juce::String lbl = "EVEN: " + evenSlot.getPluginName().substring (0, 10);
+                drawTimePillOnConnector (g, { badgeX, juce::jmin (H - 12.0f, outCollectPt.y + 24.0f) }, lbl, true);
+            }
+        }
+    }
+
     g.setColour (juce::Colour (kRdNodeBg));
     g.fillEllipse (outCollectPt.x - sumRadius, outCollectPt.y - sumRadius, sumRadius * 2.0f, sumRadius * 2.0f);
     g.setColour (juce::Colour (kRdAccentGreen));
@@ -2303,7 +2336,32 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
     g.drawLine (outCollectPt.x + sumRadius, outCollectPt.y, outArrowTailX - 2.0f, outCollectPt.y, 1.9f);
     drawLs2OutputTerminal (g, outArrowTailX, outCollectPt.y);
 
-    // 7. Smooth curved head-to-card stems routed into each card's docked top MS tab
+    // 7. Smooth curved head-to-card stems routed cleanly around upper-row cards into each card's docked top MS tab
+    std::vector<float> row0AlleyXs;
+    float row0TopY = H;
+    float row0BotY = 0.0f;
+    {
+        std::vector<juce::Rectangle<float>> row0Boxes;
+        for (int i = 0; i < activeCount; ++i)
+        {
+            if (layout[static_cast<size_t> (i)].cardRow == 0)
+            {
+                const auto& bx = layout[static_cast<size_t> (i)].box;
+                row0Boxes.push_back (bx);
+                row0TopY = juce::jmin (row0TopY, bx.getY() - tabH - 2.0f);
+                row0BotY = juce::jmax (row0BotY, bx.getBottom() + 2.0f);
+            }
+        }
+        std::sort (row0Boxes.begin(), row0Boxes.end(), [] (const auto& lhs, const auto& rhs) { return lhs.getX() < rhs.getX(); });
+        if (! row0Boxes.empty())
+        {
+            row0AlleyXs.push_back (juce::jmax (10.0f, row0Boxes.front().getX() - 8.0f));
+            for (size_t k = 0; k + 1 < row0Boxes.size(); ++k)
+                row0AlleyXs.push_back (0.5f * (row0Boxes[k].getRight() + row0Boxes[k + 1].getX()));
+            row0AlleyXs.push_back (row0Boxes.back().getRight() + 8.0f);
+        }
+    }
+
     for (int rank = 0; rank < activeCount; ++rank)
     {
         const int tapIdx = loop.order[static_cast<size_t> (rank)];
@@ -2311,14 +2369,40 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
         const auto headRear = info.headTapePt + info.headNormal * 20.0f;
         const float tabTopY = info.box.getY() - tabH - 1.0f;
         const float targetX = info.box.getCentreX();
-        const float midY = headRear.y + (tabTopY - headRear.y) * ((info.cardRow == 0) ? 0.52f : 0.34f);
 
         juce::Path stem;
         stem.startNewSubPath (headRear);
-        stem.cubicTo (headRear.x, midY, targetX, midY, targetX, tabTopY);
+        if (info.cardRow == 0 || row0AlleyXs.empty())
+        {
+            const float midY = headRear.y + (tabTopY - headRear.y) * 0.52f;
+            stem.cubicTo (headRear.x, midY, targetX, midY, targetX, tabTopY);
+        }
+        else
+        {
+            // Pick the open vertical alley between top-row cards nearest to the midpoint of headRear.x and targetX
+            const float prefX = 0.55f * headRear.x + 0.45f * targetX;
+            float alleyX = row0AlleyXs.front();
+            float bestDist = std::abs (alleyX - prefX);
+            for (float ax : row0AlleyXs)
+            {
+                const float d = std::abs (ax - prefX);
+                if (d < bestDist)
+                {
+                    bestDist = d;
+                    alleyX = ax;
+                }
+            }
+            const float entryY = juce::jmax (headRear.y + 4.0f, row0TopY - 4.0f);
+            const float exitY  = juce::jmin (tabTopY - 4.0f, row0BotY + 3.0f);
+            const float preMidY = 0.5f * (headRear.y + entryY);
+            const float postMidY = 0.5f * (exitY + tabTopY);
+            stem.cubicTo (headRear.x, preMidY, alleyX, preMidY, alleyX, entryY);
+            stem.lineTo (alleyX, exitY);
+            stem.cubicTo (alleyX, postMidY, targetX, postMidY, targetX, tabTopY);
+        }
 
         const bool headHot = (hoveredHead == tapIdx || draggingHeadTap == tapIdx || hoveredTap == tapIdx || activeTap == tapIdx);
-        const float baseAlpha = (info.cardRow == 0) ? 0.52f : 0.30f;
+        const float baseAlpha = (info.cardRow == 0) ? 0.56f : 0.36f;
         g.setColour ((info.audible ? juce::Colour (kRdAccentGreen) : juce::Colour (kRdWireDim)).withAlpha (headHot ? 0.92f : baseAlpha));
         g.strokePath (stem, juce::PathStrokeType (headHot ? 1.65f : 1.15f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     }

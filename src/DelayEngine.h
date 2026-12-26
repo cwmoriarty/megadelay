@@ -8,6 +8,13 @@
 #include <atomic>
 #include <cstdint>
 
+#if defined(__aarch64__) || defined(_M_ARM64)
+ #include <arm_neon.h>
+ #define MEGADELAY_NEON 1
+#else
+ #define MEGADELAY_NEON 0
+#endif
+
 static constexpr int kMinTaps = 2;
 static constexpr int kDefaultTaps = 8;
 static constexpr int kMaxTaps = 16;
@@ -88,6 +95,289 @@ inline float fastTanh (float x) noexcept
     return x * (27.0f + x2) / (27.0f + 9.0f * x2);
 }
 
+// Division-free C1-smooth cubic soft clipper (exact unity slope at 0, saturates smoothly at +-1 for |x| >= 1.5).
+// Ideal inside tight IIR filter feedback loops where float division sits on the critical dependency path.
+inline float fastSoftClipNoDiv (float x) noexcept
+{
+    const float c = juce::jlimit (-1.5f, 1.5f, x);
+    return c * (1.0f - (4.0f / 27.0f) * c * c);
+}
+
+inline int nextPowerOfTwo (int v) noexcept
+{
+    int p = 1;
+    while (p < v && p < (1 << 28))
+        p <<= 1;
+    return p;
+}
+
+// Fast block-level NaN/Inf/runaway guard: costs ~10ns on clean audio (single vectorizable pass),
+// falls back to elementwise sanitize only if non-finite or extreme (>16) samples are present.
+inline void sanitizeBlockIfNeeded (float* l, float* r, int n) noexcept
+{
+    float acc = 0.0f;
+    float mx = 0.0f;
+    for (int i = 0; i < n; ++i)
+    {
+        const float vl = l[i];
+        const float vr = r[i];
+        acc += vl + vr;
+        const float al = std::abs (vl);
+        const float ar = std::abs (vr);
+        if (al > mx) mx = al;
+        if (ar > mx) mx = ar;
+    }
+    if (! std::isfinite (acc) || mx > 16.0f)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            l[i] = std::isfinite (l[i]) ? juce::jlimit (-16.0f, 16.0f, l[i]) : 0.0f;
+            r[i] = std::isfinite (r[i]) ? juce::jlimit (-16.0f, 16.0f, r[i]) : 0.0f;
+        }
+    }
+}
+
+// Precomputed 2e-9 accurate LUTs for ADAA1 antiderivatives (eliminates per-sample libm exp/log1p/tanh/cos
+// AND static-local guard checks so ADAA1 inlines cleanly across all call sites).
+namespace detail
+{
+struct AdaaTanhLut
+{
+    static constexpr int kSize = 2049;
+    static constexpr double kDx = 0.005;
+    static constexpr double kInvDx = 1.0 / kDx;
+    static constexpr double kMaxX = (kSize - 1) * kDx; // 10.24
+    static constexpr double kLn2 = 0.693147180559945309417;
+
+    struct Entry { double f1, th; };
+    std::array<Entry, kSize> entries {};
+
+    AdaaTanhLut() noexcept
+    {
+        for (int i = 0; i < kSize; ++i)
+        {
+            const double x = static_cast<double> (i) * kDx;
+            entries[static_cast<size_t> (i)] = { x + std::log1p (std::exp (-2.0 * x)) - kLn2, std::tanh (x) };
+        }
+    }
+};
+
+inline const AdaaTanhLut kAdaaTanhLut {};
+
+struct AdaaSoftClipLut
+{
+    static constexpr int kSize = 2401;
+    static constexpr double kK = 0.72;
+    static constexpr double kInvK = 1.0 / kK;
+    static constexpr double kInvK2 = 1.0 / (kK * kK);
+    static constexpr double kDx = 0.01;
+    static constexpr double kInvDx = 1.0 / kDx;
+    static constexpr double kMaxX = (kSize - 1) * kDx; // 24.0
+
+    struct Entry { double f1, f0, fp; };
+    std::array<Entry, kSize> entries {};
+
+    AdaaSoftClipLut() noexcept
+    {
+        for (int i = 0; i < kSize; ++i)
+        {
+            const double x = static_cast<double> (i) * kDx;
+            const double d = 1.0 + kK * x;
+            entries[static_cast<size_t> (i)] = {
+                x * kInvK - std::log1p (kK * x) * kInvK2,
+                x / d,
+                0.5 / (d * d)
+            };
+        }
+    }
+};
+
+inline const AdaaSoftClipLut kAdaaSoftClipLut {};
+
+struct FastSinCosLut
+{
+    static constexpr int kSize = 512;
+    static constexpr int kMask = kSize - 1;
+    struct Entry { double s, c; };
+    std::array<Entry, kSize + 1> entries {};
+
+    FastSinCosLut() noexcept
+    {
+        constexpr double kTwoPi = 6.283185307179586476925286766559;
+        for (int i = 0; i <= kSize; ++i)
+        {
+            const double a = (static_cast<double> (i) / static_cast<double> (kSize)) * kTwoPi;
+            entries[static_cast<size_t> (i)] = { std::sin (a), std::cos (a) };
+        }
+    }
+};
+
+inline const FastSinCosLut kFastSinCosLut {};
+} // namespace detail
+
+// Exact (< 2e-9 error) overflow-free first antiderivative of tanh(x): F1(x) = ln(cosh(x)), zero libm calls
+inline double tanhAntiderivative1 (double x) noexcept
+{
+    const double ax = std::abs (x);
+    if (ax >= detail::AdaaTanhLut::kMaxX)
+        return ax - detail::AdaaTanhLut::kLn2;
+    const int idx = static_cast<int> (ax * detail::AdaaTanhLut::kInvDx + 0.5);
+    const double h = ax - static_cast<double> (idx) * detail::AdaaTanhLut::kDx;
+    const auto& e = detail::kAdaaTanhLut.entries[static_cast<size_t> (idx)];
+    return e.f1 + h * (e.th + 0.5 * (1.0 - e.th * e.th) * h);
+}
+
+inline double fastTanhDouble (double x) noexcept
+{
+    const double ax = std::abs (x);
+    if (ax >= detail::AdaaTanhLut::kMaxX)
+        return (x >= 0.0) ? 1.0 : -1.0;
+    const double pos = ax * detail::AdaaTanhLut::kInvDx;
+    const int idx = static_cast<int> (pos);
+    const double frac = pos - static_cast<double> (idx);
+    const double t0 = detail::kAdaaTanhLut.entries[static_cast<size_t> (idx)].th;
+    const double t1 = detail::kAdaaTanhLut.entries[static_cast<size_t> (idx + 1)].th;
+    const double r = t0 + frac * (t1 - t0);
+    return (x >= 0.0) ? r : -r;
+}
+
+// First-order Antiderivative Antialiasing (ADAA1) saturators (zero latency, ~12-18 dB alias suppression at 1x)
+struct Adaa1Tanh
+{
+    void reset() noexcept { x1 = 0.0; f1Prev = 0.0; }
+
+    inline float process (float xIn) noexcept
+    {
+        const double x = std::isfinite (xIn) ? juce::jlimit (-24.0, 24.0, static_cast<double> (xIn)) : 0.0;
+        const double f1 = tanhAntiderivative1 (x);
+        const double dx = x - x1;
+        const double y = (std::abs (dx) < 1.0e-4)
+                             ? fastTanhDouble (0.5 * (x + x1))
+                             : ((f1 - f1Prev) / dx);
+        x1 = x;
+        f1Prev = f1;
+        return static_cast<float> (y);
+    }
+
+    double x1 = 0.0;
+    double f1Prev = 0.0;
+};
+
+struct Adaa1SoftClip
+{
+    // Exact ADAA1 for algebraic soft clip f(x) = x / (1 + k*|x|), k = 0.72 (2.9e-8 LUT, zero libm calls)
+    static constexpr double kK = 0.72;
+
+    void reset() noexcept { x1 = 0.0; f1Prev = 0.0; }
+
+    inline float process (float xIn) noexcept
+    {
+        const double x = std::isfinite (xIn) ? juce::jlimit (-24.0, 24.0, static_cast<double> (xIn)) : 0.0;
+        const double ax = std::abs (x);
+        const int idx = juce::jmin (detail::AdaaSoftClipLut::kSize - 1,
+                                    static_cast<int> (ax * detail::AdaaSoftClipLut::kInvDx + 0.5));
+        const double h = ax - static_cast<double> (idx) * detail::AdaaSoftClipLut::kDx;
+        const auto& e = detail::kAdaaSoftClipLut.entries[static_cast<size_t> (idx)];
+        const double f1 = e.f1 + h * (e.f0 + e.fp * h);
+        const double dx = x - x1;
+        double y = 0.0;
+        if (std::abs (dx) < 1.0e-4)
+        {
+            const double xm = 0.5 * (x + x1);
+            y = xm / (1.0 + kK * std::abs (xm));
+        }
+        else
+        {
+            y = (f1 - f1Prev) / dx;
+        }
+        x1 = x;
+        f1Prev = f1;
+        return static_cast<float> (y);
+    }
+
+    double x1 = 0.0;
+    double f1Prev = 0.0;
+};
+
+struct Adaa1AsymTube
+{
+    // Exact ADAA1 for asymmetric triode: f(x) = tanh(1.25*x) for x >= 0, 0.86*tanh(0.92*x) for x < 0
+    void reset() noexcept { x1 = 0.0; f1Prev = 0.0; }
+
+    static inline double evalF1 (double x) noexcept
+    {
+        if (x >= 0.0)
+            return tanhAntiderivative1 (1.25 * x) * (1.0 / 1.25);
+        return tanhAntiderivative1 (0.92 * x) * (0.86 / 0.92);
+    }
+
+    inline float process (float xIn) noexcept
+    {
+        const double x = std::isfinite (xIn) ? juce::jlimit (-24.0, 24.0, static_cast<double> (xIn)) : 0.0;
+        const double f1 = evalF1 (x);
+        const double dx = x - x1;
+        double y = 0.0;
+        if (std::abs (dx) < 1.0e-4)
+        {
+            const double xm = 0.5 * (x + x1);
+            y = (xm >= 0.0) ? fastTanhDouble (1.25 * xm) : (0.86 * fastTanhDouble (0.92 * xm));
+        }
+        else
+        {
+            y = (f1 - f1Prev) / dx;
+        }
+        x1 = x;
+        f1Prev = f1;
+        return static_cast<float> (y);
+    }
+
+    double x1 = 0.0;
+    double f1Prev = 0.0;
+};
+
+struct Adaa1SinFold
+{
+    // Exact ADAA1 for sine wavefolder f(x) = sin(x), F1(x) = -cos(x) (table-accelerated, zero libm calls)
+    void reset() noexcept { x1 = 0.0; f1Prev = -1.0; }
+
+    static inline double fastCos (double x) noexcept
+    {
+        constexpr double kInvTwoPi = 0.15915494309189533576888376337251;
+        constexpr double kTwoPi = 6.283185307179586476925286766559;
+        double u = x * kInvTwoPi;
+        u -= std::floor (u);
+        const double pos = u * static_cast<double> (detail::FastSinCosLut::kSize);
+        const int idx = static_cast<int> (pos + 0.5) & detail::FastSinCosLut::kMask;
+        const double a0 = (static_cast<double> (idx) / static_cast<double> (detail::FastSinCosLut::kSize)) * kTwoPi;
+        double h = u * kTwoPi - a0;
+        if (h > 3.141592653589793) h -= kTwoPi;
+        else if (h < -3.141592653589793) h += kTwoPi;
+        const auto& e = detail::kFastSinCosLut.entries[static_cast<size_t> (idx)];
+        return e.c - h * (e.s + 0.5 * e.c * h);
+    }
+
+    static inline double fastSin (double x) noexcept
+    {
+        return fastCos (x - 1.5707963267948966);
+    }
+
+    inline float process (float xIn) noexcept
+    {
+        const double x = std::isfinite (xIn) ? juce::jlimit (-64.0, 64.0, static_cast<double> (xIn)) : 0.0;
+        const double f1 = -fastCos (x);
+        const double dx = x - x1;
+        const double y = (std::abs (dx) < 1.0e-4)
+                             ? fastSin (0.5 * (x + x1))
+                             : ((f1 - f1Prev) / dx);
+        x1 = x;
+        f1Prev = f1;
+        return static_cast<float> (y);
+    }
+
+    double x1 = 0.0;
+    double f1Prev = -1.0;
+};
+
 // Compile-time 257-entry LUT for Hann-squared window sin^2(pi * p), p in [0, 1].
 namespace detail
 {
@@ -118,17 +408,48 @@ consteval std::array<float, 257> makeHannSqLut() noexcept
 inline constexpr std::array<float, 257> kHannSqLut = makeHannSqLut();
 } // namespace detail
 
-inline float fastHannSq (double phase01) noexcept
+inline float fastHannSq01 (double p01) noexcept
 {
-    if (! std::isfinite (phase01))
-        return 0.0f;
-    double p = phase01 - std::floor (phase01);
-    const double scaled = p * 256.0;
+    const double scaled = p01 * 256.0;
     const int idx = static_cast<int> (scaled);
     const float frac = static_cast<float> (scaled - static_cast<double> (idx));
     const size_t i0 = static_cast<size_t> (idx & 255);
     return detail::kHannSqLut[i0] + frac * (detail::kHannSqLut[i0 + 1] - detail::kHannSqLut[i0]);
 }
+
+inline float fastHannSq (double phase01) noexcept
+{
+    if (! std::isfinite (phase01))
+        return 0.0f;
+    return fastHannSq01 (phase01 - std::floor (phase01));
+}
+
+// Ultra-lightweight inline 1-pole 20 Hz stereo DC blocker (zero heap, zero pointer indirection)
+struct InlineDcBlocker
+{
+    void prepare (double sr, double cutoffHz = 20.0) noexcept
+    {
+        const double safeSr = sr > 0.0 ? sr : 44100.0;
+        r = static_cast<float> (juce::jlimit (0.90, 0.9999, std::exp (-juce::MathConstants<double>::twoPi * cutoffHz / safeSr)));
+        reset();
+    }
+    void reset() noexcept { x1 = 0.0f; y1 = 0.0f; }
+    inline float processSample (float x) noexcept
+    {
+        const float y = x - x1 + r * y1;
+        x1 = x;
+        y1 = y;
+        return y;
+    }
+    void snapToZero() noexcept
+    {
+        if (! std::isfinite (x1) || std::abs (x1) < 1.0e-20f) x1 = 0.0f;
+        if (! std::isfinite (y1) || std::abs (y1) < 1.0e-20f) y1 = 0.0f;
+    }
+    float r = 0.9973f;
+    float x1 = 0.0f;
+    float y1 = 0.0f;
+};
 
 // Zero-overhead inline stereo Zavalishin TPT State-Variable Filter (matches juce::dsp::StateVariableTPTFilter<float>).
 struct InlineStereoTptSvf
@@ -169,13 +490,35 @@ struct InlineStereoTptSvf
         clean (s1R); clean (s2R);
     }
 
-    inline void processLowpass (float* l, float* r, int n) noexcept
+    inline void processLowpass (float* l, float* r, int n, bool alreadySanitized = false) noexcept
     {
+        if (! alreadySanitized)
+            sanitizeBlockIfNeeded (l, r, n);
+       #if MEGADELAY_NEON
+        const float32x2_t vg = vdup_n_f32 (g);
+        const float32x2_t vgR2 = vdup_n_f32 (gPlusR2);
+        const float32x2_t vh = vdup_n_f32 (h);
+        float32x2_t vs1 = { s1L, s1R };
+        float32x2_t vs2 = { s2L, s2R };
+        for (int i = 0; i < n; ++i)
+        {
+            const float32x2_t vx = { l[i], r[i] };
+            const float32x2_t vHp = vmul_f32 (vh, vsub_f32 (vfms_f32 (vx, vs1, vgR2), vs2));
+            const float32x2_t vBp = vfma_f32 (vs1, vHp, vg);
+            vs1 = vfma_f32 (vBp, vHp, vg);
+            const float32x2_t vLp = vfma_f32 (vs2, vBp, vg);
+            vs2 = vfma_f32 (vLp, vBp, vg);
+            l[i] = vget_lane_f32 (vLp, 0);
+            r[i] = vget_lane_f32 (vLp, 1);
+        }
+        s1L = vget_lane_f32 (vs1, 0); s1R = vget_lane_f32 (vs1, 1);
+        s2L = vget_lane_f32 (vs2, 0); s2R = vget_lane_f32 (vs2, 1);
+       #else
         const float lg = g, lgR2 = gPlusR2, lh = h;
         float ls1L = s1L, ls2L = s2L, ls1R = s1R, ls2R = s2R;
         for (int i = 0; i < n; ++i)
         {
-            const float xL = std::isfinite (l[i]) ? juce::jlimit (-16.0f, 16.0f, l[i]) : 0.0f;
+            const float xL = l[i];
             const float yHpL = lh * (xL - ls1L * lgR2 - ls2L);
             const float yBpL = yHpL * lg + ls1L;
             ls1L = yHpL * lg + yBpL;
@@ -183,7 +526,7 @@ struct InlineStereoTptSvf
             ls2L = yBpL * lg + yLpL;
             l[i] = yLpL;
 
-            const float xR = std::isfinite (r[i]) ? juce::jlimit (-16.0f, 16.0f, r[i]) : 0.0f;
+            const float xR = r[i];
             const float yHpR = lh * (xR - ls1R * lgR2 - ls2R);
             const float yBpR = yHpR * lg + ls1R;
             ls1R = yHpR * lg + yBpR;
@@ -193,16 +536,39 @@ struct InlineStereoTptSvf
         }
         s1L = ls1L; s2L = ls2L;
         s1R = ls1R; s2R = ls2R;
+       #endif
         flushState();
     }
 
-    inline void processHighpass (float* l, float* r, int n) noexcept
+    inline void processHighpass (float* l, float* r, int n, bool alreadySanitized = false) noexcept
     {
+        if (! alreadySanitized)
+            sanitizeBlockIfNeeded (l, r, n);
+       #if MEGADELAY_NEON
+        const float32x2_t vg = vdup_n_f32 (g);
+        const float32x2_t vgR2 = vdup_n_f32 (gPlusR2);
+        const float32x2_t vh = vdup_n_f32 (h);
+        float32x2_t vs1 = { s1L, s1R };
+        float32x2_t vs2 = { s2L, s2R };
+        for (int i = 0; i < n; ++i)
+        {
+            const float32x2_t vx = { l[i], r[i] };
+            const float32x2_t vHp = vmul_f32 (vh, vsub_f32 (vfms_f32 (vx, vs1, vgR2), vs2));
+            const float32x2_t vBp = vfma_f32 (vs1, vHp, vg);
+            vs1 = vfma_f32 (vBp, vHp, vg);
+            const float32x2_t vLp = vfma_f32 (vs2, vBp, vg);
+            vs2 = vfma_f32 (vLp, vBp, vg);
+            l[i] = vget_lane_f32 (vHp, 0);
+            r[i] = vget_lane_f32 (vHp, 1);
+        }
+        s1L = vget_lane_f32 (vs1, 0); s1R = vget_lane_f32 (vs1, 1);
+        s2L = vget_lane_f32 (vs2, 0); s2R = vget_lane_f32 (vs2, 1);
+       #else
         const float lg = g, lgR2 = gPlusR2, lh = h;
         float ls1L = s1L, ls2L = s2L, ls1R = s1R, ls2R = s2R;
         for (int i = 0; i < n; ++i)
         {
-            const float xL = std::isfinite (l[i]) ? juce::jlimit (-16.0f, 16.0f, l[i]) : 0.0f;
+            const float xL = l[i];
             const float yHpL = lh * (xL - ls1L * lgR2 - ls2L);
             const float yBpL = yHpL * lg + ls1L;
             ls1L = yHpL * lg + yBpL;
@@ -210,7 +576,7 @@ struct InlineStereoTptSvf
             ls2L = yBpL * lg + yLpL;
             l[i] = yHpL;
 
-            const float xR = std::isfinite (r[i]) ? juce::jlimit (-16.0f, 16.0f, r[i]) : 0.0f;
+            const float xR = r[i];
             const float yHpR = lh * (xR - ls1R * lgR2 - ls2R);
             const float yBpR = yHpR * lg + ls1R;
             ls1R = yHpR * lg + yBpR;
@@ -220,16 +586,39 @@ struct InlineStereoTptSvf
         }
         s1L = ls1L; s2L = ls2L;
         s1R = ls1R; s2R = ls2R;
+       #endif
         flushState();
     }
 
-    inline void processBandpass (float* l, float* r, int n) noexcept
+    inline void processBandpass (float* l, float* r, int n, bool alreadySanitized = false) noexcept
     {
+        if (! alreadySanitized)
+            sanitizeBlockIfNeeded (l, r, n);
+       #if MEGADELAY_NEON
+        const float32x2_t vg = vdup_n_f32 (g);
+        const float32x2_t vgR2 = vdup_n_f32 (gPlusR2);
+        const float32x2_t vh = vdup_n_f32 (h);
+        float32x2_t vs1 = { s1L, s1R };
+        float32x2_t vs2 = { s2L, s2R };
+        for (int i = 0; i < n; ++i)
+        {
+            const float32x2_t vx = { l[i], r[i] };
+            const float32x2_t vHp = vmul_f32 (vh, vsub_f32 (vfms_f32 (vx, vs1, vgR2), vs2));
+            const float32x2_t vBp = vfma_f32 (vs1, vHp, vg);
+            vs1 = vfma_f32 (vBp, vHp, vg);
+            const float32x2_t vLp = vfma_f32 (vs2, vBp, vg);
+            vs2 = vfma_f32 (vLp, vBp, vg);
+            l[i] = vget_lane_f32 (vBp, 0);
+            r[i] = vget_lane_f32 (vBp, 1);
+        }
+        s1L = vget_lane_f32 (vs1, 0); s1R = vget_lane_f32 (vs1, 1);
+        s2L = vget_lane_f32 (vs2, 0); s2R = vget_lane_f32 (vs2, 1);
+       #else
         const float lg = g, lgR2 = gPlusR2, lh = h;
         float ls1L = s1L, ls2L = s2L, ls1R = s1R, ls2R = s2R;
         for (int i = 0; i < n; ++i)
         {
-            const float xL = std::isfinite (l[i]) ? juce::jlimit (-16.0f, 16.0f, l[i]) : 0.0f;
+            const float xL = l[i];
             const float yHpL = lh * (xL - ls1L * lgR2 - ls2L);
             const float yBpL = yHpL * lg + ls1L;
             ls1L = yHpL * lg + yBpL;
@@ -237,7 +626,7 @@ struct InlineStereoTptSvf
             ls2L = yBpL * lg + yLpL;
             l[i] = yBpL;
 
-            const float xR = std::isfinite (r[i]) ? juce::jlimit (-16.0f, 16.0f, r[i]) : 0.0f;
+            const float xR = r[i];
             const float yHpR = lh * (xR - ls1R * lgR2 - ls2R);
             const float yBpR = yHpR * lg + ls1R;
             ls1R = yHpR * lg + yBpR;
@@ -247,37 +636,275 @@ struct InlineStereoTptSvf
         }
         s1L = ls1L; s2L = ls2L;
         s1R = ls1R; s2R = ls2R;
+       #endif
         flushState();
     }
 
-    inline void processLowpassMix (float* l, float* r, int n, float wetMix) noexcept
+    inline void processLowpassMix (float* l, float* r, int n, float wetMix, bool alreadySanitized = false) noexcept
     {
+        if (! alreadySanitized)
+            sanitizeBlockIfNeeded (l, r, n);
+       #if MEGADELAY_NEON
+        const float32x2_t vg = vdup_n_f32 (g);
+        const float32x2_t vgR2 = vdup_n_f32 (gPlusR2);
+        const float32x2_t vh = vdup_n_f32 (h);
+        const float32x2_t vDry = vdup_n_f32 (1.0f - wetMix);
+        const float32x2_t vWet = vdup_n_f32 (wetMix);
+        float32x2_t vs1 = { s1L, s1R };
+        float32x2_t vs2 = { s2L, s2R };
+        for (int i = 0; i < n; ++i)
+        {
+            const float32x2_t vx = { l[i], r[i] };
+            const float32x2_t vHp = vmul_f32 (vh, vsub_f32 (vfms_f32 (vx, vs1, vgR2), vs2));
+            const float32x2_t vBp = vfma_f32 (vs1, vHp, vg);
+            vs1 = vfma_f32 (vBp, vHp, vg);
+            const float32x2_t vLp = vfma_f32 (vs2, vBp, vg);
+            vs2 = vfma_f32 (vLp, vBp, vg);
+            const float32x2_t vOut = vfma_f32 (vmul_f32 (vx, vDry), vLp, vWet);
+            l[i] = vget_lane_f32 (vOut, 0);
+            r[i] = vget_lane_f32 (vOut, 1);
+        }
+        s1L = vget_lane_f32 (vs1, 0); s1R = vget_lane_f32 (vs1, 1);
+        s2L = vget_lane_f32 (vs2, 0); s2R = vget_lane_f32 (vs2, 1);
+       #else
         const float lg = g, lgR2 = gPlusR2, lh = h;
         const float dryMix = 1.0f - wetMix;
         float ls1L = s1L, ls2L = s2L, ls1R = s1R, ls2R = s2R;
         for (int i = 0; i < n; ++i)
         {
-            const float xL = std::isfinite (l[i]) ? juce::jlimit (-16.0f, 16.0f, l[i]) : 0.0f;
+            const float xL = l[i];
             const float yHpL = lh * (xL - ls1L * lgR2 - ls2L);
             const float yBpL = yHpL * lg + ls1L;
             ls1L = yHpL * lg + yBpL;
             const float yLpL = yBpL * lg + ls2L;
             ls2L = yBpL * lg + yLpL;
-            const float outL = xL * dryMix + yLpL * wetMix;
-            l[i] = std::isfinite (outL) ? juce::jlimit (-16.0f, 16.0f, outL) : 0.0f;
+            l[i] = xL * dryMix + yLpL * wetMix;
 
-            const float xR = std::isfinite (r[i]) ? juce::jlimit (-16.0f, 16.0f, r[i]) : 0.0f;
+            const float xR = r[i];
             const float yHpR = lh * (xR - ls1R * lgR2 - ls2R);
             const float yBpR = yHpR * lg + ls1R;
             ls1R = yHpR * lg + yBpR;
             const float yLpR = yBpR * lg + ls2R;
             ls2R = yBpR * lg + yLpR;
-            const float outR = xR * dryMix + yLpR * wetMix;
-            r[i] = std::isfinite (outR) ? juce::jlimit (-16.0f, 16.0f, outR) : 0.0f;
+            r[i] = xR * dryMix + yLpR * wetMix;
         }
         s1L = ls1L; s2L = ls2L;
         s1R = ls1R; s2R = ls2R;
+       #endif
         flushState();
+    }
+
+    inline void processSaturatedMode (float* l, float* r, int n, int outMode, float satDrive, bool alreadySanitized = false) noexcept
+    {
+        // Division-free nonlinear OTA resonance saturation for musical 24 dB dub ladder sweeps (outMode: 0=LP, 1=HP, 2=BP)
+        // Algebraically equivalent scaled soft clip: c = clamp(x, -1.5/drv, 1.5/drv); c * (1 - (4/27)*drv^2 * c^2)
+        if (! alreadySanitized)
+            sanitizeBlockIfNeeded (l, r, n);
+        const float drv = juce::jlimit (0.5f, 2.2f, satDrive);
+        const float lim = 1.5f / drv;
+        const float kCube = (4.0f / 27.0f) * drv * drv;
+
+       #if MEGADELAY_NEON
+        const float32x2_t vg = vdup_n_f32 (g);
+        const float32x2_t vgR2 = vdup_n_f32 (gPlusR2);
+        const float32x2_t vh = vdup_n_f32 (h);
+        const float32x2_t vLimPos = vdup_n_f32 (lim);
+        const float32x2_t vLimNeg = vdup_n_f32 (-lim);
+        const float32x2_t vK = vdup_n_f32 (kCube);
+        const float32x2_t vOne = vdup_n_f32 (1.0f);
+        auto clipVec = [vLimPos, vLimNeg, vK, vOne] (float32x2_t x) noexcept -> float32x2_t
+        {
+            const float32x2_t c = vmin_f32 (vLimPos, vmax_f32 (vLimNeg, x));
+            return vmul_f32 (c, vfms_f32 (vOne, vK, vmul_f32 (c, c)));
+        };
+        float32x2_t vs1 = { s1L, s1R };
+        float32x2_t vs2 = { s2L, s2R };
+        for (int i = 0; i < n; ++i)
+        {
+            const float32x2_t vx = { l[i], r[i] };
+            const float32x2_t vSatS1 = clipVec (vs1);
+            const float32x2_t vHp = vmul_f32 (vh, vsub_f32 (vfms_f32 (vx, vSatS1, vgR2), vs2));
+            const float32x2_t vBp = clipVec (vfma_f32 (vs1, vHp, vg));
+            vs1 = vfma_f32 (vBp, vHp, vg);
+            const float32x2_t vLp = vfma_f32 (vs2, vBp, vg);
+            vs2 = vfma_f32 (vLp, vBp, vg);
+            const float32x2_t vOut = (outMode == 0) ? vLp : ((outMode == 1) ? vHp : vBp);
+            l[i] = vget_lane_f32 (vOut, 0);
+            r[i] = vget_lane_f32 (vOut, 1);
+        }
+        s1L = vget_lane_f32 (vs1, 0); s1R = vget_lane_f32 (vs1, 1);
+        s2L = vget_lane_f32 (vs2, 0); s2R = vget_lane_f32 (vs2, 1);
+       #else
+        const float lg = g, lgR2 = gPlusR2, lh = h;
+        auto clipSc = [lim, kCube] (float x) noexcept -> float
+        {
+            const float c = juce::jlimit (-lim, lim, x);
+            return c * (1.0f - kCube * c * c);
+        };
+        float ls1L = s1L, ls2L = s2L, ls1R = s1R, ls2R = s2R;
+        for (int i = 0; i < n; ++i)
+        {
+            const float satS1L = clipSc (ls1L);
+            const float yHpL = lh * (l[i] - satS1L * lgR2 - ls2L);
+            const float yBpL = clipSc (yHpL * lg + ls1L);
+            ls1L = yHpL * lg + yBpL;
+            const float yLpL = yBpL * lg + ls2L;
+            ls2L = yBpL * lg + yLpL;
+            l[i] = (outMode == 0) ? yLpL : ((outMode == 1) ? yHpL : yBpL);
+
+            const float satS1R = clipSc (ls1R);
+            const float yHpR = lh * (r[i] - satS1R * lgR2 - ls2R);
+            const float yBpR = clipSc (yHpR * lg + ls1R);
+            ls1R = yHpR * lg + yBpR;
+            const float yLpR = yBpR * lg + ls2R;
+            ls2R = yBpR * lg + yLpR;
+            r[i] = (outMode == 0) ? yLpR : ((outMode == 1) ? yHpR : yBpR);
+        }
+        s1L = ls1L; s2L = ls2L;
+        s1R = ls1R; s2R = ls2R;
+       #endif
+        flushState();
+    }
+
+    // Fused 24 dB/oct 2-stage cascade (single pass over memory, NEON stereo, pipelines stage 1 & 2 together)
+    inline void processCascadedSaturatedMode (InlineStereoTptSvf& stage2, float* l, float* r, int n, int outMode, float satDrive, bool alreadySanitized = false) noexcept
+    {
+        if (! alreadySanitized)
+            sanitizeBlockIfNeeded (l, r, n);
+        const float drv = juce::jlimit (0.5f, 2.2f, satDrive);
+        const float lim = 1.5f / drv;
+        const float kCube = (4.0f / 27.0f) * drv * drv;
+
+       #if MEGADELAY_NEON
+        const float32x2_t vg1 = vdup_n_f32 (g),       vgR2_1 = vdup_n_f32 (gPlusR2),       vh1 = vdup_n_f32 (h);
+        const float32x2_t vg2 = vdup_n_f32 (stage2.g), vgR2_2 = vdup_n_f32 (stage2.gPlusR2), vh2 = vdup_n_f32 (stage2.h);
+        const float32x2_t vLimPos = vdup_n_f32 (lim);
+        const float32x2_t vLimNeg = vdup_n_f32 (-lim);
+        const float32x2_t vK = vdup_n_f32 (kCube);
+        const float32x2_t vOne = vdup_n_f32 (1.0f);
+        auto clipVec = [vLimPos, vLimNeg, vK, vOne] (float32x2_t x) noexcept -> float32x2_t
+        {
+            const float32x2_t c = vmin_f32 (vLimPos, vmax_f32 (vLimNeg, x));
+            return vmul_f32 (c, vfms_f32 (vOne, vK, vmul_f32 (c, c)));
+        };
+        float32x2_t a1 = { s1L, s1R }, a2 = { s2L, s2R };
+        float32x2_t b1 = { stage2.s1L, stage2.s1R }, b2 = { stage2.s2L, stage2.s2R };
+
+        if (outMode == 0)
+        {
+            for (int i = 0; i < n; ++i)
+            {
+                const float32x2_t vx = { l[i], r[i] };
+                const float32x2_t hp1 = vmul_f32 (vh1, vsub_f32 (vfms_f32 (vx, clipVec (a1), vgR2_1), a2));
+                const float32x2_t bp1 = clipVec (vfma_f32 (a1, hp1, vg1));
+                a1 = vfma_f32 (bp1, hp1, vg1);
+                const float32x2_t lp1 = vfma_f32 (a2, bp1, vg1);
+                a2 = vfma_f32 (lp1, bp1, vg1);
+
+                const float32x2_t hp2 = vmul_f32 (vh2, vsub_f32 (vfms_f32 (lp1, clipVec (b1), vgR2_2), b2));
+                const float32x2_t bp2 = clipVec (vfma_f32 (b1, hp2, vg2));
+                b1 = vfma_f32 (bp2, hp2, vg2);
+                const float32x2_t lp2 = vfma_f32 (b2, bp2, vg2);
+                b2 = vfma_f32 (lp2, bp2, vg2);
+
+                l[i] = vget_lane_f32 (lp2, 0);
+                r[i] = vget_lane_f32 (lp2, 1);
+            }
+        }
+        else if (outMode == 1)
+        {
+            for (int i = 0; i < n; ++i)
+            {
+                const float32x2_t vx = { l[i], r[i] };
+                const float32x2_t hp1 = vmul_f32 (vh1, vsub_f32 (vfms_f32 (vx, clipVec (a1), vgR2_1), a2));
+                const float32x2_t bp1 = clipVec (vfma_f32 (a1, hp1, vg1));
+                a1 = vfma_f32 (bp1, hp1, vg1);
+                const float32x2_t lp1 = vfma_f32 (a2, bp1, vg1);
+                a2 = vfma_f32 (lp1, bp1, vg1);
+
+                const float32x2_t hp2 = vmul_f32 (vh2, vsub_f32 (vfms_f32 (hp1, clipVec (b1), vgR2_2), b2));
+                const float32x2_t bp2 = clipVec (vfma_f32 (b1, hp2, vg2));
+                b1 = vfma_f32 (bp2, hp2, vg2);
+                const float32x2_t lp2 = vfma_f32 (b2, bp2, vg2);
+                b2 = vfma_f32 (lp2, bp2, vg2);
+
+                l[i] = vget_lane_f32 (hp2, 0);
+                r[i] = vget_lane_f32 (hp2, 1);
+            }
+        }
+        else
+        {
+            for (int i = 0; i < n; ++i)
+            {
+                const float32x2_t vx = { l[i], r[i] };
+                const float32x2_t hp1 = vmul_f32 (vh1, vsub_f32 (vfms_f32 (vx, clipVec (a1), vgR2_1), a2));
+                const float32x2_t bp1 = clipVec (vfma_f32 (a1, hp1, vg1));
+                a1 = vfma_f32 (bp1, hp1, vg1);
+                const float32x2_t lp1 = vfma_f32 (a2, bp1, vg1);
+                a2 = vfma_f32 (lp1, bp1, vg1);
+
+                const float32x2_t hp2 = vmul_f32 (vh2, vsub_f32 (vfms_f32 (bp1, clipVec (b1), vgR2_2), b2));
+                const float32x2_t bp2 = clipVec (vfma_f32 (b1, hp2, vg2));
+                b1 = vfma_f32 (bp2, hp2, vg2);
+                const float32x2_t lp2 = vfma_f32 (b2, bp2, vg2);
+                b2 = vfma_f32 (lp2, bp2, vg2);
+
+                l[i] = vget_lane_f32 (bp2, 0);
+                r[i] = vget_lane_f32 (bp2, 1);
+            }
+        }
+        s1L = vget_lane_f32 (a1, 0); s1R = vget_lane_f32 (a1, 1);
+        s2L = vget_lane_f32 (a2, 0); s2R = vget_lane_f32 (a2, 1);
+        stage2.s1L = vget_lane_f32 (b1, 0); stage2.s1R = vget_lane_f32 (b1, 1);
+        stage2.s2L = vget_lane_f32 (b2, 0); stage2.s2R = vget_lane_f32 (b2, 1);
+        flushState();
+        stage2.flushState();
+       #else
+        processSaturatedMode (l, r, n, outMode, satDrive, true);
+        stage2.processSaturatedMode (l, r, n, outMode, satDrive, true);
+       #endif
+    }
+
+    inline void processCascadedLinearMode (InlineStereoTptSvf& stage2, float* l, float* r, int n, int outMode, bool alreadySanitized = false) noexcept
+    {
+        if (! alreadySanitized)
+            sanitizeBlockIfNeeded (l, r, n);
+       #if MEGADELAY_NEON
+        const float32x2_t vg1 = vdup_n_f32 (g),       vgR2_1 = vdup_n_f32 (gPlusR2),       vh1 = vdup_n_f32 (h);
+        const float32x2_t vg2 = vdup_n_f32 (stage2.g), vgR2_2 = vdup_n_f32 (stage2.gPlusR2), vh2 = vdup_n_f32 (stage2.h);
+        float32x2_t a1 = { s1L, s1R }, a2 = { s2L, s2R };
+        float32x2_t b1 = { stage2.s1L, stage2.s1R }, b2 = { stage2.s2L, stage2.s2R };
+        for (int i = 0; i < n; ++i)
+        {
+            const float32x2_t vx = { l[i], r[i] };
+            const float32x2_t hp1 = vmul_f32 (vh1, vsub_f32 (vfms_f32 (vx, a1, vgR2_1), a2));
+            const float32x2_t bp1 = vfma_f32 (a1, hp1, vg1);
+            a1 = vfma_f32 (bp1, hp1, vg1);
+            const float32x2_t lp1 = vfma_f32 (a2, bp1, vg1);
+            a2 = vfma_f32 (lp1, bp1, vg1);
+
+            const float32x2_t mid = (outMode == 0) ? lp1 : ((outMode == 1) ? hp1 : bp1);
+            const float32x2_t hp2 = vmul_f32 (vh2, vsub_f32 (vfms_f32 (mid, b1, vgR2_2), b2));
+            const float32x2_t bp2 = vfma_f32 (b1, hp2, vg2);
+            b1 = vfma_f32 (bp2, hp2, vg2);
+            const float32x2_t lp2 = vfma_f32 (b2, bp2, vg2);
+            b2 = vfma_f32 (lp2, bp2, vg2);
+
+            const float32x2_t out = (outMode == 0) ? lp2 : ((outMode == 1) ? hp2 : bp2);
+            l[i] = vget_lane_f32 (out, 0);
+            r[i] = vget_lane_f32 (out, 1);
+        }
+        s1L = vget_lane_f32 (a1, 0); s1R = vget_lane_f32 (a1, 1);
+        s2L = vget_lane_f32 (a2, 0); s2R = vget_lane_f32 (a2, 1);
+        stage2.s1L = vget_lane_f32 (b1, 0); stage2.s1R = vget_lane_f32 (b1, 1);
+        stage2.s2L = vget_lane_f32 (b2, 0); stage2.s2R = vget_lane_f32 (b2, 1);
+        flushState();
+        stage2.flushState();
+       #else
+        if (outMode == 2)      { processBandpass (l, r, n, true); stage2.processBandpass (l, r, n, true); }
+        else if (outMode == 1) { processHighpass (l, r, n, true); stage2.processHighpass (l, r, n, true); }
+        else                   { processLowpass  (l, r, n, true); stage2.processLowpass  (l, r, n, true); }
+       #endif
     }
 
     double sampleRate = 44100.0;
@@ -307,6 +934,9 @@ struct StereoBiquad
     void setPeaking (double sampleRate, float freqHz, float q, float gainDb) noexcept;
     void setLowShelf (double sampleRate, float freqHz, float q, float gainDb) noexcept;
     void setHighShelf (double sampleRate, float freqHz, float q, float gainDb) noexcept;
+    void setLowpass (double sampleRate, float freqHz, float q) noexcept;
+    void setHighpass (double sampleRate, float freqHz, float q) noexcept;
+    void setBandpass (double sampleRate, float freqHz, float q) noexcept;
 
     inline float processSample (int ch, float x) noexcept
     {
@@ -323,6 +953,49 @@ struct StereoBiquad
         z1[c] = b1 * x - a1 * y + z2[c];
         z2[c] = b2 * x - a2 * y;
         return y;
+    }
+
+    inline void processBlockMix (float* l, float* r, int n, float dryMix, float wetGain) noexcept
+    {
+        sanitizeBlockIfNeeded (l, r, n);
+       #if MEGADELAY_NEON
+        const float32x2_t vb0 = vdup_n_f32 (b0), vb1 = vdup_n_f32 (b1), vb2 = vdup_n_f32 (b2);
+        const float32x2_t va1 = vdup_n_f32 (a1), va2 = vdup_n_f32 (a2);
+        const float32x2_t vDry = vdup_n_f32 (dryMix), vWet = vdup_n_f32 (wetGain);
+        float32x2_t vz1 = { z1[0], z1[1] };
+        float32x2_t vz2 = { z2[0], z2[1] };
+        for (int i = 0; i < n; ++i)
+        {
+            const float32x2_t vx = { l[i], r[i] };
+            const float32x2_t vy = vfma_f32 (vz1, vb0, vx);
+            vz1 = vfms_f32 (vfma_f32 (vz2, vb1, vx), va1, vy);
+            vz2 = vfms_f32 (vmul_f32 (vb2, vx), va2, vy);
+            const float32x2_t vOut = vfma_f32 (vmul_f32 (vx, vDry), vy, vWet);
+            l[i] = vget_lane_f32 (vOut, 0);
+            r[i] = vget_lane_f32 (vOut, 1);
+        }
+        z1[0] = vget_lane_f32 (vz1, 0); z1[1] = vget_lane_f32 (vz1, 1);
+        z2[0] = vget_lane_f32 (vz2, 0); z2[1] = vget_lane_f32 (vz2, 1);
+       #else
+        const float lb0 = b0, lb1 = b1, lb2 = b2, la1 = a1, la2 = a2;
+        float z1L = z1[0], z2L = z2[0], z1R = z1[1], z2R = z2[1];
+        for (int i = 0; i < n; ++i)
+        {
+            const float xL = l[i];
+            const float yL = lb0 * xL + z1L;
+            z1L = lb1 * xL - la1 * yL + z2L;
+            z2L = lb2 * xL - la2 * yL;
+            l[i] = xL * dryMix + yL * wetGain;
+
+            const float xR = r[i];
+            const float yR = lb0 * xR + z1R;
+            z1R = lb1 * xR - la1 * yR + z2R;
+            z2R = lb2 * xR - la2 * yR;
+            r[i] = xR * dryMix + yR * wetGain;
+        }
+        z1[0] = z1L; z2[0] = z2L; z1[1] = z1R; z2[1] = z2R;
+       #endif
+        flushDenormals();
     }
 
     inline void flushDenormals() noexcept
@@ -535,7 +1208,9 @@ public:
                      bool looperPostFx = false,
                      const ClockModConfig& clockMod = {},
                      const DegradeConfig& degrade = {},
-                     const LoopMemoryConfig& loopMem = {});
+                     const LoopMemoryConfig& loopMem = {},
+                     bool hqOversample = false,
+                     float effBaseTimeMs = 400.0f);
 
     void processPostFxLooper (juce::AudioBuffer<float>& wetBuffer,
                               const float* triggerDryL,
@@ -562,6 +1237,12 @@ public:
                              const float* delaySamplesR,
                              float* outL,
                              float* outR) const noexcept;
+    void readTapBlockStereoConst (int numSamples,
+                                  float delaySamplesL,
+                                  float delaySamplesR,
+                                  float* outL,
+                                  float* outR) const noexcept;
+    bool hasBlockModLag() const noexcept { return blockHasModLag || blockHasLiveJump; }
 
     float getMaxDelaySamples() const noexcept { return maxDelaySamples.load (std::memory_order_relaxed); }
     double getSampleRate() const noexcept { return sampleRate; }
@@ -573,14 +1254,39 @@ public:
 
 private:
     static float readLagrange (const float* buf, int totalSize, int writeIdx, float delaySamples, int validSamples) noexcept;
-    static float shapePreampSample (float x, int model, float driveGain, float invSqrtDrive) noexcept;
+    float shapePreampSample (float x, int channel, int model, float driveGain, float invSqrtDrive) noexcept;
     float processDacSample (float x, int channel, int dacModel) noexcept;
     float nextWhiteNoise() noexcept;
     void applySeamCrossfade (float* flL, float* flR, int len, const float* preL, const float* preR, int preCount) noexcept;
 
+    // v1.13.0 ADAA1 waveshapers + 2x HQ IIR oversampling + Dynamic Tape & Time-Coupled 4-Pole BBD
+    std::array<Adaa1Tanh, 2> preampAdaaTanh;
+    std::array<Adaa1SoftClip, 2> preampAdaaDmm;
+    std::array<Adaa1AsymTube, 2> preampAdaaTube;
+    std::array<Adaa1Tanh, 2> dacAdaaTanh;
+    int lastPreampModel = -1;
+    int lastDacModel = -1;
+    bool lastHqPreampActive = false;
+    juce::dsp::Oversampling<float> preampOversampler { 2, 1, juce::dsp::Oversampling<float>::filterHalfBandPolyphaseIIR, false };
+    juce::AudioBuffer<float> preampOsBuf;
+    std::array<float, 2> tapeFluxEnv { 0.0f, 0.0f };
+    std::array<float, 2> tapeBumpState { 0.0f, 0.0f };
+    std::array<float, 2> clockLpState2 { 0.0f, 0.0f };
+    std::array<float, 2> cachedTapeDynC { 0.65f, 0.65f };
+    std::array<uint32_t, 2> tapeDynTick { 0u, 0u };
+    float cachedTapeFluxAtt = 0.99f;
+    float cachedTapeFluxRel = 0.9995f;
+    float cachedTapeBumpCoeff = 0.012f;
+    StereoBiquad bbdRecon1;
+    StereoBiquad bbdRecon2;
+    float cachedBbdCutHz = -1.0f;
+
     juce::AudioBuffer<float> dryBuffer;
     juce::AudioBuffer<float> fbBuffer;
+    std::vector<float> sumRing; // Interleaved stereo [L, R] = dry + fb for 1-stream cache-friendly tap reads
     int totalSize = 0;
+    int totalMask = 0;
+    bool blockHasModLag = false;
     int writePos = 0;
     int blockStartPos = 0;
     int validHistorySamples = 0;
@@ -910,8 +1616,9 @@ private:
     juce::AudioBuffer<float> haasBuffer;
     int haasWritePos = 0;
 
-    // Pre-allocated stereo granular pitch / reverse / RevPitch / transient-reverse buffer
-    int grainBufLen = 4096;
+    // Pre-allocated stereo granular pitch / reverse / RevPitch / transient-reverse buffer (power-of-2 mask)
+    int grainBufLen = 8192;
+    int grainBufMask = 8191;
     int grainWindowSamples = 2048;
     juce::AudioBuffer<float> grainBuffer;
     int grainWritePos = 0;
@@ -925,6 +1632,15 @@ private:
     int xingFadePosL = 0;
     int xingFadePosR = 0;
     int xingFadeLen = 288;
+    // v1.13.0 Phase-aligned 2-grain WSOLA Smooth & Pitch-Synchronous (PSOLA) state
+    InlineStereoTptSvf pitchAaFilter;
+    float cachedPitchAaCutHz = -1.0f;
+    int lastPlayheadPitchMode = -1;
+    double smoothDelayAL = 1600.0, smoothDelayBL = 1600.0;
+    double smoothDelayAR = 1600.0, smoothDelayBR = 1600.0;
+    double psolaPeriodL = 240.0;
+    double psolaPeriodR = 240.0;
+    int psolaAnalyzeCounter = 0;
     float transRevSlowEnv = 0.0f;
     float transRevGate = 0.0f;
 
@@ -948,6 +1664,8 @@ private:
     float cachedTrGateDecay = 0.9999f;
     float cachedTapFastAtt = 0.85f;
     float cachedTapFastRel = 0.999f;
+    float cachedAttackAmt = -1.0f;
+    float cachedAttackRiseCoeff = 1.0f;
     int cachedEnvBlockLen = 0;
     float cachedEnvAtt = 0.75f;
     float cachedEnvRel = 0.97f;
@@ -1030,7 +1748,9 @@ public:
                                 int stereoMode = 0,
                                 float fbPolarity = 1.0f,
                                 float crossFeedback = 0.0f,
-                                float recursivePan = 0.0f);
+                                float recursivePan = 0.0f,
+                                bool hqOversample = false,
+                                float bassMonoHz = 0.0f);
 
     void processEchoVerbDiffusion (juce::AudioBuffer<float>& wetBuffer,
                                    int numSamples,
@@ -1053,7 +1773,10 @@ public:
                               float autopanDepth = 0.0f,
                               bool companderOn = false,
                               float masterFuzz = 0.0f,
-                              const juce::AudioBuffer<float>* duckKeyBuffer = nullptr);
+                              const juce::AudioBuffer<float>* duckKeyBuffer = nullptr,
+                              bool hqOversample = false,
+                              float bassMonoHz = 0.0f,
+                              bool duckMidFocus = false);
 
     void triggerPanic() noexcept { panicFlag.store (true, std::memory_order_release); }
     bool consumePanic() noexcept { return panicFlag.exchange (false, std::memory_order_acq_rel); }
@@ -1072,9 +1795,10 @@ private:
     int slurmBufLen = 2048;
     static constexpr int kNumDiffStages = 4;
 
-    std::array<juce::dsp::IIR::Filter<float>, 2> dcBlockFb;
-    std::array<juce::dsp::IIR::Filter<float>, 2> dcBlockOut;
-    juce::dsp::Limiter<float> limiter;
+    std::array<InlineDcBlocker, 2> dcBlockFb;
+    std::array<InlineDcBlocker, 2> dcBlockOut;
+    float limEnv = 0.0f;
+    float limRelCoeff = 0.9995f;
 
     // Surgical high-Q parametric EQ, Tilt EQ & resonant Sweep filter (wet + optional separate feedback instance)
     StereoBiquad wetPeakEq, wetTiltLo, wetTiltHi;
@@ -1107,14 +1831,24 @@ private:
     float cachedDynFlangeAtt = 0.9965f;
     float cachedDynFlangeRel = 0.99985f;
 
-    // Multi-octave voice blender (-1, +1, +2 oct shimmer / anti-shimmer)
-    int octWindowSamples = 2048;
-    int octBufLen = 4096;
+    // Multi-octave voice blender (-1, +1, +2 oct shimmer / anti-shimmer — bandlimited 2-grain WSOLA cubic, power-of-2 mask)
+    int octWindowSamples = 1600;
+    int octBufLen = 16384;
+    int octBufMask = 16383;
+    bool octWasActive = false;
     juce::AudioBuffer<float> octGrainBuf;
+    juce::AudioBuffer<float> octUp1Buf;
+    juce::AudioBuffer<float> octUp2Buf;
+    InlineStereoTptSvf octAaUp1;
+    InlineStereoTptSvf octAaUp2;
     int octWritePos = 0;
     double octPhaseSub = 0.0;
-    double octPhaseUp1 = 0.0;
-    double octPhaseUp2 = 0.0;
+    double octPhaseUp1 = 0.31;
+    double octPhaseUp2 = 0.67;
+    double octSubDA = 860.0, octSubDB = 860.0;
+    double octUp1DA = 2460.0, octUp1DB = 2460.0;
+    double octUp2DA = 5660.0, octUp2DB = 5660.0;
+    bool octWsolaInit = false;
 
     // Eventide Slurm / Keeley Halo multi-tap chorus smear buffer
     juce::AudioBuffer<float> slurmBuffer;
@@ -1128,14 +1862,40 @@ private:
     double dimPhaseB = 0.25;
     std::array<float, 2> dimCrossLp { 0.0f, 0.0f };
 
-    // Pre-allocated at 2.1x base prime lengths to support tunable diffSize (0.25..2.0) without allocation
-    juce::AudioBuffer<float> echoDiffBuffer;
+    // v1.13.0 8-Line Modulated Hadamard FDN EchoVerb + 2-Stage Stereo Input Diffuser (pre-allocated at 2.15x)
+    static constexpr int kNumFdnLines = 8;
+    juce::AudioBuffer<float> echoDiffBuffer; // 2-stage stereo input all-pass diffuser
     std::array<std::array<int, kNumDiffStages>, 2> echoDiffOffset {};
     std::array<std::array<int, kNumDiffStages>, 2> echoDiffBaseLen {};
     std::array<std::array<int, kNumDiffStages>, 2> echoDiffAllocLen {};
+    std::array<std::array<int, kNumDiffStages>, 2> echoDiffAllocMask {};
     std::array<std::array<int, kNumDiffStages>, 2> echoDiffWriteIdx {};
+    juce::AudioBuffer<float> fdnBuffer; // 8 channels x maxLineAlloc (power-of-2 masked)
+    std::array<int, kNumFdnLines> fdnBaseLen {};
+    std::array<int, kNumFdnLines> fdnAllocLen {};
+    std::array<int, kNumFdnLines> fdnAllocMask {};
+    std::array<int, kNumFdnLines> fdnWriteIdx {};
+    std::array<float, kNumFdnLines> fdnLpState {};
+    std::array<float, kNumFdnLines> fdnHpState {};
+    float cachedFdnDampLp = 0.45f;
+    float cachedFdnDampHp = 0.012f;
     double echoDiffModPhase = 0.0;
     juce::SmoothedValue<float> smoothDiffSize;
+
+    // v1.13.0 ADAA1 + 2x HQ oversampling + Bass Mono-Maker + Mid-Focus Ducking
+    std::array<Adaa1Tanh, 2> fbAdaa;
+    std::array<Adaa1Tanh, 2> fuzzAdaaMain;
+    std::array<Adaa1Tanh, 2> fuzzAdaaHarm;
+    juce::dsp::Oversampling<float> fbOversampler { 2, 1, juce::dsp::Oversampling<float>::filterHalfBandPolyphaseIIR, false };
+    juce::dsp::Oversampling<float> fuzzOversampler { 2, 1, juce::dsp::Oversampling<float>::filterHalfBandPolyphaseIIR, false };
+    bool lastHqFbActive = false;
+    bool lastHqFuzzActive = false;
+    StereoBiquad fbSideHp;
+    StereoBiquad wetSideHp;
+    float cachedFbBassMonoHz = -1.0f;
+    float cachedWetBassMonoHz = -1.0f;
+    StereoBiquad duckMidBp;
+    bool lastDuckMidFocus = false;
 
     double currentSampleRate = 44100.0;
 

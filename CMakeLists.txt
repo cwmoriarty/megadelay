@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.22)
 if(CMAKE_HOST_APPLE AND (NOT DEFINED CMAKE_SYSTEM_NAME OR CMAKE_SYSTEM_NAME STREQUAL "Darwin"))
     set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "Minimum macOS deployment target")
 endif()
-project(MegaDelay VERSION 1.12.0 LANGUAGES C CXX)
+project(MegaDelay VERSION 1.13.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -136,6 +136,10 @@ target_link_libraries(MegaDelay PRIVATE
     juce::juce_recommended_config_flags
     juce::juce_recommended_warning_flags
 )
+if(NOT MSVC)
+    # Safe IEEE-754 optimizations: keeps NaN/Inf checks (std::isfinite) intact while enabling hardware sqrt/fma/vectorization
+    target_compile_options(MegaDelay PRIVATE $<$<CONFIG:Release>:-fno-math-errno -fno-trapping-math>)
+endif()
 
 juce_add_console_app(MegaDelayScanner PRODUCT_NAME "MegaDelayScanner")
 target_sources(MegaDelayScanner PRIVATE src/PluginScannerWorker.cpp)

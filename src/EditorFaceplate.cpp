@@ -466,8 +466,12 @@ void MegaDelayEditor::RigFaceplateView::paint (juce::Graphics& g)
     {
         g.setColour (juce::Colour (kChassisSeam));
         g.fillRoundedRectangle (vfdRect.expanded (1.0f), 3.0f);
-        g.setColour (juce::Colour (kBgVfdScreen));
+        juce::ColourGradient vfdGrad (juce::Colour (0xff070b09), vfdRect.getX(), vfdRect.getY(),
+                                      juce::Colour (0xff0f1814), vfdRect.getX(), vfdRect.getBottom(), false);
+        g.setGradientFill (vfdGrad);
         g.fillRoundedRectangle (vfdRect, 2.5f);
+        g.setColour (juce::Colour (0x66000000));
+        g.drawHorizontalLine (juce::roundToInt (vfdRect.getY() + 1.0f), vfdRect.getX() + 2.0f, vfdRect.getRight() - 2.0f);
         g.setColour (juce::Colour (kVfdBezel));
         g.drawRoundedRectangle (vfdRect.reduced (0.5f), 2.5f, 1.0f);
 
@@ -529,20 +533,24 @@ void MegaDelayEditor::RigFaceplateView::paint (juce::Graphics& g)
 
         const float midX = enc.getCentreX();
         const float midY = static_cast<float> (tapTempoBtn.getBounds().getCentreY());
+        const juce::String subNote = (hostedCount > 0)
+                                         ? (juce::String (hostedCount) + (hostedCount == 1 ? " hosted plugin" : " hosted plugins"))
+                                         : (proc.isPresetLockCoreEnabled() ? "Core locked" : juce::String{});
+        const float titleY = subNote.isNotEmpty() ? (midY - 12.0f) : (midY - 6.5f);
         g.setFont (juce::FontOptions ("Google Sans", 10.0f, juce::Font::bold));
         g.setColour (juce::Colour (kTextSecond).withAlpha (0.85f));
         g.drawText ("MD-1  STOMPBOX RIG",
-                    juce::Rectangle<float> (midX - 110.0f, midY - 12.0f, 220.0f, 13.0f),
+                    juce::Rectangle<float> (midX - 110.0f, titleY, 220.0f, 13.0f),
                     juce::Justification::centred, false);
 
-        g.setFont (juce::FontOptions ("Google Sans", 8.4f, juce::Font::plain));
-        g.setColour (juce::Colour (hostedCount > 0 ? kAccentGreen : kTextMuted));
-        const juce::String subNote = (hostedCount > 0)
-                                         ? (juce::String (hostedCount) + (hostedCount == 1 ? " hosted plugin preserved" : " hosted plugins preserved"))
-                                         : (proc.isPresetLockCoreEnabled() ? "Time / Mix / Taps locked" : "Swap rigs to re-voice circuit");
-        g.drawText (subNote,
-                    juce::Rectangle<float> (midX - 130.0f, midY + 2.0f, 260.0f, 12.0f),
-                    juce::Justification::centred, false);
+        if (subNote.isNotEmpty())
+        {
+            g.setFont (juce::FontOptions ("Google Sans", 8.4f, juce::Font::plain));
+            g.setColour (juce::Colour (hostedCount > 0 ? kAccentGreen : kTextMuted));
+            g.drawText (subNote,
+                        juce::Rectangle<float> (midX - 130.0f, midY + 2.0f, 260.0f, 12.0f),
+                        juce::Justification::centred, false);
+        }
     }
 }
 

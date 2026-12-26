@@ -14,7 +14,7 @@
 
 struct PhysicsLabConfig
 {
-    int playheadPitchMode = 0;  // 0=Grain, 1=Eltro (4-head rotary), 2=Xing (autocorrelation)
+    int playheadPitchMode = 0;  // 0=Grain, 1=Eltro (4-head rotary), 2=Xing (autocorrelation), 3=Smooth (4-grain), 4=PSOLA
     int cooperMode = 0;         // 0=Off, 1=14ms, 2=16ms, 3=30ms, 4=Dual(14/16ms)
     float cooperMix = 0.0f;     // 0..1
     bool adtEnable = false;
@@ -367,11 +367,14 @@ public:
 
 private:
     static constexpr int kNumSpringAp = 8;
+    static constexpr int kNumChirpAp = 16;
     double sr = 48000.0;
     juce::AudioBuffer<float> springApBuf;
     std::array<int, kNumSpringAp> apOffset {};
     std::array<int, kNumSpringAp> apLen {};
     std::array<int, kNumSpringAp> apWrite {};
+    std::array<std::array<float, kNumChirpAp>, 2> chirpState {};
+    std::array<Adaa1Tanh, 2> springAdaa {};
     juce::AudioBuffer<float> tankRing;
     int tankLen = 4096;
     int tankWrite = 0;
@@ -384,6 +387,7 @@ private:
     double ensPhaseA = 0.0;
     double ensPhaseB = 0.33;
     double subOctPhase = 0.0;
+    std::array<Adaa1Tanh, 2> ensTubeAdaa {};
     std::array<bool, 2> subHigh { false, false };
     std::array<float, 2> subFlip { 1.0f, 1.0f };
     std::array<float, 2> subLp { 0.0f, 0.0f };
@@ -452,6 +456,8 @@ private:
 
     // Progressive overdub wear & Dual-PT2399 cross-mod feedback state
     std::array<float, 2> wearLp { 0.0f, 0.0f };
+    std::array<Adaa1Tanh, 2> wearAdaa {};
+    std::array<Adaa1SinFold, 2> chromaAdaa {};
     double ptPhaseA = 0.0;
     double ptPhaseB = 0.41;
     std::array<float, 2> ptHeld { 0.0f, 0.0f };

@@ -3,7 +3,7 @@
 ;   iscc /DAppVersion=1.8.2 /DStageDir=stage_win /DOutputDir=. scripts/windows-installer.iss
 
 #ifndef AppVersion
-  #define AppVersion "1.12.0"
+  #define AppVersion "1.13.0"
 #endif
 #ifndef StageDir
   #define StageDir "stage_win"

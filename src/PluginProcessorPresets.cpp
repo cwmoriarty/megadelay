@@ -24,7 +24,7 @@ bool isLockedCoreParamId (const juce::String& id) noexcept
 bool isMorphExcludedParamIdLocal (const juce::String& id) noexcept
 {
     return id == "abMorph" || id == "metaScan" || id == "numTaps" || id == "killDry" || id == "trails" || id == "freeze"
-        || id == "seqMode" || id == "seqRateHz" || id == "seqSmooth" || id == "presetLockCore"
+        || id == "seqMode" || id == "seqRateHz" || id == "seqSmooth" || id == "presetLockCore" || id == "hqMode"
         || id.startsWith ("robot") || id.startsWith ("rigMacro");
 }
 

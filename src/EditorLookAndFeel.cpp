@@ -688,17 +688,20 @@ void MegaDelayEditor::MegaDelayLookAndFeel::drawRotarySlider (juce::Graphics& g,
     const float angle = rotaryStartAngle + sliderPos * (rotaryEndAngle - rotaryStartAngle);
     const bool bipolar = (slider.getMinimum() < 0.0 && slider.getMaximum() > 0.0);
 
-    // Outer silkscreen scale ticks (5 positions)
-    for (int i = 0; i < 5; ++i)
+    // Outer engraved silkscreen graduation ticks (11 ticks on large faceplate knobs, 5 on compact knobs)
+    const int tickCount = (radius >= 20.0f) ? 11 : 5;
+    for (int i = 0; i < tickCount; ++i)
     {
-        const float frac = static_cast<float> (i) * 0.25f;
+        const float frac = static_cast<float> (i) / static_cast<float> (tickCount - 1);
         const float ta = rotaryStartAngle + frac * (rotaryEndAngle - rotaryStartAngle) - juce::MathConstants<float>::halfPi;
-        const float r0 = radius + 1.5f;
-        const float r1 = radius + ((i == 2) ? 3.8f : 2.8f);
-        g.setColour ((i == 2) ? juce::Colour (kAccentGreen).withAlpha (0.75f)
-                              : juce::Colour (kSilkPinstripe).withAlpha (0.6f));
+        const bool isCenter = (i == (tickCount - 1) / 2);
+        const bool isMajor = (i == 0 || i == tickCount - 1 || isCenter);
+        const float r0 = radius + 1.4f;
+        const float r1 = radius + (isCenter ? 4.4f : (isMajor ? 3.5f : 2.5f));
+        g.setColour (isCenter ? juce::Colour (kAccentGreen).withAlpha (0.85f)
+                              : juce::Colour (kSilkPinstripe).withAlpha (isMajor ? 0.72f : 0.42f));
         g.drawLine (cx + std::cos (ta) * r0, cy + std::sin (ta) * r0,
-                    cx + std::cos (ta) * r1, cy + std::sin (ta) * r1, 1.1f);
+                    cx + std::cos (ta) * r1, cy + std::sin (ta) * r1, isMajor ? 1.2f : 0.85f);
     }
 
     // Active phosphor arc
@@ -741,20 +744,65 @@ void MegaDelayEditor::MegaDelayLookAndFeel::drawRotarySlider (juce::Graphics& g,
         }
     }
 
-    // Recessed mounting collar + fluted matte hardware knob cap
+    // Tactile Dieter Rams / Braun machined-aluminum rotary knob with cast shadow, beveled skirt & brushed top cap
+    const bool lightTheme = isUiLightTheme();
     const float capR = juce::jmax (6.0f, radius - 2.2f);
+    const float shadowOff = (capR >= 16.0f) ? 2.2f : 1.2f;
+
+    // 1. Soft directional drop shadow cast onto faceplate
+    g.setColour (juce::Colour (lightTheme ? 0x36000000 : 0x70000000));
+    g.fillEllipse (cx - capR - 0.8f, cy - capR + shadowOff - 0.4f, (capR + 0.8f) * 2.0f, (capR + 0.8f) * 2.0f);
+
+    // 2. Recessed mounting well & chamfered metallic skirt
     g.setColour (juce::Colour (kChassisSeam));
     g.fillEllipse (cx - capR - 1.2f, cy - capR - 1.2f, (capR + 1.2f) * 2.0f, (capR + 1.2f) * 2.0f);
-    g.setColour (juce::Colour (kCapFill));
-    g.fillEllipse (cx - capR, cy - capR, capR * 2.0f, capR * 2.0f);
-    g.setColour (juce::Colour (kCapRim));
-    g.drawEllipse (cx - capR + 0.6f, cy - capR + 0.6f, (capR - 0.6f) * 2.0f, (capR - 0.6f) * 2.0f, 1.0f);
 
-    // Crisp pointer line
+    const juce::Colour skirtTop = lightTheme ? juce::Colour (0xfff6f7f2) : juce::Colour (0xff3f464f);
+    const juce::Colour skirtBot = lightTheme ? juce::Colour (0xffb8beb7) : juce::Colour (0xff1c2025);
+    juce::ColourGradient skirtGrad (skirtTop, cx - capR * 0.4f, cy - capR,
+                                    skirtBot, cx + capR * 0.4f, cy + capR, false);
+    g.setGradientFill (skirtGrad);
+    g.fillEllipse (cx - capR, cy - capR, capR * 2.0f, capR * 2.0f);
+
+    // Subtle machined grip flutes around outer skirt on medium/large knobs
+    if (capR >= 14.0f)
+    {
+        constexpr int kFlutes = 18;
+        const float rIn = capR * 0.82f;
+        const float rOut = capR - 0.8f;
+        g.setColour (juce::Colour (lightTheme ? 0x24171c19 : 0x30000000));
+        for (int f = 0; f < kFlutes; ++f)
+        {
+            const float fa = angle + static_cast<float> (f) * (juce::MathConstants<float>::twoPi / static_cast<float> (kFlutes));
+            g.drawLine (cx + std::cos (fa) * rIn, cy + std::sin (fa) * rIn,
+                        cx + std::cos (fa) * rOut, cy + std::sin (fa) * rOut, 0.9f);
+        }
+    }
+
+    // 3. Recessed brushed-aluminum top cap with machined inner chamfer
+    const float dishR = capR * 0.78f;
+    const juce::Colour dishTop = lightTheme ? juce::Colour (0xffe8ebe4) : juce::Colour (0xff2b3037);
+    const juce::Colour dishBot = lightTheme ? juce::Colour (0xffd2d6cf) : juce::Colour (0xff202429);
+    juce::ColourGradient dishGrad (dishTop, cx - dishR * 0.5f, cy - dishR * 0.7f,
+                                   dishBot, cx + dishR * 0.5f, cy + dishR * 0.7f, false);
+    g.setGradientFill (dishGrad);
+    g.fillEllipse (cx - dishR, cy - dishR, dishR * 2.0f, dishR * 2.0f);
+
+    g.setColour (juce::Colour (lightTheme ? 0x80ffffff : 0x22ffffff));
+    g.drawEllipse (cx - dishR + 0.4f, cy - dishR + 0.4f, (dishR - 0.4f) * 2.0f, (dishR - 0.4f) * 2.0f, 0.85f);
+    g.setColour (juce::Colour (kCapRim));
+    g.drawEllipse (cx - capR + 0.5f, cy - capR + 0.5f, (capR - 0.5f) * 2.0f, (capR - 0.5f) * 2.0f, 0.95f);
+
+    // 4. Crisp machined pointer groove with subtle glow accent
     const float pa = angle - juce::MathConstants<float>::halfPi;
+    const float pIn = capR * 0.22f;
+    const float pOut = capR - 1.4f;
+    g.setColour (juce::Colour (0x55000000));
+    g.drawLine (cx + std::cos (pa) * pIn, cy + std::sin (pa) * pIn + 0.8f,
+                cx + std::cos (pa) * pOut, cy + std::sin (pa) * pOut + 0.8f, 2.4f);
     g.setColour (juce::Colour (kAccentGreen));
-    g.drawLine (cx + std::cos (pa) * (capR * 0.25f), cy + std::sin (pa) * (capR * 0.25f),
-                cx + std::cos (pa) * (capR - 1.5f),  cy + std::sin (pa) * (capR - 1.5f), 2.0f);
+    g.drawLine (cx + std::cos (pa) * pIn, cy + std::sin (pa) * pIn,
+                cx + std::cos (pa) * pOut, cy + std::sin (pa) * pOut, 2.1f);
 
     if (ind.automationState > 0u || ind.hasMapping)
     {

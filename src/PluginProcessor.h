@@ -116,7 +116,9 @@ public:
 
     static constexpr int kGlobalSlotFeedback = 0;
     static constexpr int kGlobalSlotMasterWet = 1;
-    static constexpr int kNumGlobalSlots = 2;
+    static constexpr int kGlobalSlotOdd = 2;  // Odd 1-based taps (T1, T3, T5, ... = 0-based i % 2 == 0)
+    static constexpr int kGlobalSlotEven = 3; // Even 1-based taps (T2, T4, T6, ... = 0-based i % 2 == 1)
+    static constexpr int kNumGlobalSlots = 4;
 
     Layer3TapStrip& getTap (int index) noexcept { return taps[static_cast<size_t> (index)]; }
     const Layer3TapStrip& getTap (int index) const noexcept { return taps[static_cast<size_t> (index)]; }
@@ -639,6 +641,21 @@ private:
         std::atomic<float>* masterWetSleep = nullptr;
         std::atomic<float>* masterWetMacroMin = nullptr;
         std::atomic<float>* masterWetMacroMax = nullptr;
+        std::atomic<float>* oddInsertBypass = nullptr;
+        std::atomic<float>* oddInsertMix = nullptr;
+        std::atomic<float>* oddInsertSleep = nullptr;
+        std::atomic<float>* oddInsertMacroMin = nullptr;
+        std::atomic<float>* oddInsertMacroMax = nullptr;
+        std::atomic<float>* evenInsertBypass = nullptr;
+        std::atomic<float>* evenInsertMix = nullptr;
+        std::atomic<float>* evenInsertSleep = nullptr;
+        std::atomic<float>* evenInsertMacroMin = nullptr;
+        std::atomic<float>* evenInsertMacroMax = nullptr;
+
+        // Sonic Fidelity & Mix-Ready Wet Dynamics (v1.13.0)
+        std::atomic<float>* hqMode = nullptr;
+        std::atomic<float>* bassMonoHz = nullptr;
+        std::atomic<float>* duckMidFocus = nullptr;
 
         // Direct CLAP-modulatable typed pointers (immutable after ctor, lock-free RT reads)
         ClapModAudioParameterFloat* modTimeMs = nullptr;
@@ -656,6 +673,9 @@ private:
         std::array<ClapModAudioParameterFloat*, 4> modRigMacros {};
         ClapModAudioParameterFloat* modFbInsertMix = nullptr;
         ClapModAudioParameterFloat* modMasterWetMix = nullptr;
+        ClapModAudioParameterFloat* modOddInsertMix = nullptr;
+        ClapModAudioParameterFloat* modEvenInsertMix = nullptr;
+        ClapModAudioParameterFloat* modBassMonoHz = nullptr;
     };
 
     struct RawTapParams
@@ -846,8 +866,12 @@ private:
     juce::AudioBuffer<float> serialPrevBuf;
     juce::AudioBuffer<float> outScratchBuf;
     juce::AudioBuffer<float> globalSlotPreBuf;
-    juce::AudioBuffer<float> masterWetDryAlignRing;
-    int masterWetDryAlignWritePos = 0;
+    juce::AudioBuffer<float> oddBusAccum;
+    juce::AudioBuffer<float> evenBusAccum;
+    std::array<juce::AudioBuffer<float>, kNumGlobalSlots> globalSlotDryAlignRings;
+    std::array<int, kNumGlobalSlots> globalSlotDryAlignWritePos {};
+    std::array<juce::AudioBuffer<float>, 2> oddEvenAlignRings;
+    std::array<int, 2> oddEvenAlignWritePos {};
     juce::MidiBuffer scratchMidi;
 
     double psModLfoPhase = 0.0;

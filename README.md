@@ -7,7 +7,7 @@
 
 <img src="https://img.shields.io/github/v/release/cwmoriarty/megadelay">
 
-Multi-tap delay (2–16 taps, 1–9000 ms) with per-tap, feedback-loop, and master-wet VST3, AudioUnit, and CLAP plugin hosting. Like a Rubberneck on steroids. 
+Multi-tap delay (2–16 taps, 1–9000 ms) with per-tap, odd/even tap bus, feedback-loop, and master-wet VST3, AudioUnit, and CLAP plugin hosting. Like a Rubberneck on steroids. 
 
 I will continue folding in features from vintage rack units, boutique pedals, etc until this thing becomes its own unique monster. 
 

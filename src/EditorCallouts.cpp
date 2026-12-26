@@ -571,8 +571,8 @@ public:
             rows.push_back (std::move (row));
         }
 
-        const std::array<const char*, MegaDelayProcessor::kNumGlobalSlots> gNames { "FB", "MSTR" };
-        const std::array<const char*, MegaDelayProcessor::kNumGlobalSlots> gPrefixes { "fbInsert", "masterWet" };
+        const std::array<const char*, MegaDelayProcessor::kNumGlobalSlots> gNames { "FB", "MSTR", "ODD", "EVEN" };
+        const std::array<const char*, MegaDelayProcessor::kNumGlobalSlots> gPrefixes { "fbInsert", "masterWet", "oddInsert", "evenInsert" };
         for (int g = 0; g < MegaDelayProcessor::kNumGlobalSlots; ++g)
         {
             auto row = std::make_unique<TapMapRow>();
@@ -619,7 +619,7 @@ public:
             rows.push_back (std::move (row));
         }
 
-        const int idealH = juce::jlimit (140, 360, 42 + static_cast<int> (rows.size()) * 30);
+        const int idealH = juce::jlimit (140, 420, 42 + static_cast<int> (rows.size()) * 30);
         setSize (476, idealH);
     }
 
@@ -1646,6 +1646,7 @@ public:
             rst ("stereoRatio", 1.0f); rst ("stereoSpreadMs", 0.0f); rst ("wetPhaseMode", 0.0f);
             rst ("fbPolarity", 1.0f); rst ("crossFeedback", 0.0f);
             rst ("leftClockDiv", 3.0f); rst ("rightClockDiv", 3.0f);
+            rst ("bassMonoHz", 0.0f); rst ("duckMidFocus", 0.0f); rst ("hqMode", 0.0f);
             if (changedCallback != nullptr) changedCallback();
         };
         addAndMakeVisible (resetBtn);
@@ -1727,6 +1728,28 @@ public:
         bindSl (fbPolLbl, fbPolSl, "fbPolarity", "Bipolar feedback polarity", fbPolAtt);
         configureSignedPercentSliderFormatting (fbPolSl); fbPolSl.updateText();
 
+        bindSl (bassMonoLbl, bassMonoSl, "bassMonoHz", "Mono wet bass", bassMonoAtt);
+        bassMonoSl.getProperties().set ("clapParamId", "bassMonoHz");
+        bassMonoSl.textFromValueFunction = [] (double v) { return (v < 15.0) ? juce::String ("Off") : (juce::String (juce::roundToInt (v)) + "Hz"); };
+        bassMonoSl.valueFromTextFunction = [] (const juce::String& t)
+        {
+            if (t.trim().equalsIgnoreCase ("off")) return 0.0;
+            return juce::jlimit (0.0, 300.0, t.trimCharactersAtEnd ("Hzhz ").getDoubleValue());
+        };
+        bassMonoSl.updateText();
+
+        configureToggleTextButton (midDuckBtn);
+        midDuckBtn.setTooltip ("Focus ducking on midrange");
+        addAndMakeVisible (midDuckBtn);
+        midDuckAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, "duckMidFocus", midDuckBtn);
+        midDuckBtn.onClick = [this] { if (changedCallback != nullptr) changedCallback(); };
+
+        configureToggleTextButton (hqModeBtn);
+        hqModeBtn.setTooltip ("2x saturation oversampling");
+        addAndMakeVisible (hqModeBtn);
+        hqModeAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, "hqMode", hqModeBtn);
+        hqModeBtn.onClick = [this] { if (changedCallback != nullptr) changedCallback(); };
+
         juce::StringArray lrItems;
         for (const auto& entry : kLrClockDivTable) lrItems.add (entry.label);
         configureSmallLabel (lDivLbl, juce::Justification::centredLeft, 10.0f, juce::Colour (kTextSecond));
@@ -1771,7 +1794,7 @@ public:
             addAndMakeVisible (b);
         }
 
-        setSize (378, 392);
+        setSize (378, 412);
     }
 
     ~ToneStereoCallout() override { detachFromProcessor(); }
@@ -1780,15 +1803,19 @@ public:
     {
         resetBtn.onClick = nullptr;
         phiBtn.onClick = nullptr;
+        midDuckBtn.onClick = nullptr;
+        hqModeBtn.onClick = nullptr;
         for (auto& b : polBtns) b.onClick = nullptr;
         lDivBox.onChange = nullptr; rDivBox.onChange = nullptr; phaseBox.onChange = nullptr;
         eqFreqSl.onValueChange = nullptr; eqQSl.onValueChange = nullptr; eqGainSl.onValueChange = nullptr;
         tiltSl.onValueChange = nullptr; swRateSl.onValueChange = nullptr; swDepthSl.onValueChange = nullptr;
         apRateSl.onValueChange = nullptr; apDepthSl.onValueChange = nullptr; ratioSl.onValueChange = nullptr;
         spreadSl.onValueChange = nullptr; xfbSl.onValueChange = nullptr; fbPolSl.onValueChange = nullptr;
+        bassMonoSl.onValueChange = nullptr;
         eqFreqAtt.reset(); eqQAtt.reset(); eqGainAtt.reset(); tiltAtt.reset();
         swRateAtt.reset(); swDepthAtt.reset(); apRateAtt.reset(); apDepthAtt.reset();
-        ratioAtt.reset(); spreadAtt.reset(); xfbAtt.reset(); fbPolAtt.reset();
+        ratioAtt.reset(); spreadAtt.reset(); xfbAtt.reset(); fbPolAtt.reset(); bassMonoAtt.reset();
+        midDuckAtt.reset(); hqModeAtt.reset();
         lDivAtt.reset(); rDivAtt.reset(); phaseAtt.reset();
         changedCallback = nullptr; proc = nullptr; setLookAndFeel (nullptr);
     }
@@ -1830,6 +1857,7 @@ public:
         rowSl (spreadLbl, spreadSl);
         rowSl (xfbLbl, xfbSl);
         rowSl (fbPolLbl, fbPolSl);
+        rowSl (bassMonoLbl, bassMonoSl);
 
         auto divLine = r.removeFromTop (22);
         r.removeFromTop (3);
@@ -1843,6 +1871,7 @@ public:
         phaseBox.setBounds (divLine);
 
         auto polLine = r.removeFromTop (22);
+        r.removeFromTop (4);
         polPatLbl.setBounds (polLine.removeFromLeft (60));
         const int bw = (polLine.getWidth() - 9) / 4;
         for (int k = 0; k < 4; ++k)
@@ -1850,6 +1879,12 @@ public:
             polBtns[static_cast<size_t> (k)].setBounds (polLine.removeFromLeft (bw));
             if (k < 3) polLine.removeFromLeft (3);
         }
+
+        auto optLine = r.removeFromTop (22);
+        const int ow = (optLine.getWidth() - 6) / 2;
+        midDuckBtn.setBounds (optLine.removeFromLeft (ow));
+        optLine.removeFromLeft (6);
+        hqModeBtn.setBounds (optLine);
     }
 
 private:
@@ -1857,15 +1892,18 @@ private:
     std::function<void()> changedCallback;
     juce::Label headerLabel;
     juce::TextButton resetBtn { "Reset" }, phiBtn { "61.8%" };
+    juce::TextButton midDuckBtn { "Mid Duck" }, hqModeBtn { "HQ 2x" };
     juce::Label eqFreqLbl { {}, "EQ FREQ" }, eqQLbl { {}, "EQ Q" }, eqGainLbl { {}, "EQ GAIN" },
                 tiltLbl { {}, "TILT EQ" }, swRateLbl { {}, "SWP HZ" }, swDepthLbl { {}, "SWP %" },
                 apRateLbl { {}, "PAN HZ" }, apDepthLbl { {}, "PAN %" }, ratioLbl { {}, "R/L RAT" },
                 spreadLbl { {}, "SPREAD" }, xfbLbl { {}, "X-FB" }, fbPolLbl { {}, "FB POL" },
+                bassMonoLbl { {}, "LO MONO" },
                 lDivLbl { {}, "L CLK" }, rDivLbl { {}, "R CLK" }, phaseLbl { {}, "PHASE" }, polPatLbl { {}, "TAP POL" };
-    juce::Slider eqFreqSl, eqQSl, eqGainSl, tiltSl, swRateSl, swDepthSl, apRateSl, apDepthSl, ratioSl, spreadSl, xfbSl, fbPolSl;
+    juce::Slider eqFreqSl, eqQSl, eqGainSl, tiltSl, swRateSl, swDepthSl, apRateSl, apDepthSl, ratioSl, spreadSl, xfbSl, fbPolSl, bassMonoSl;
     juce::ComboBox lDivBox, rDivBox, phaseBox;
     std::array<juce::TextButton, 4> polBtns;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> eqFreqAtt, eqQAtt, eqGainAtt, tiltAtt, swRateAtt, swDepthAtt, apRateAtt, apDepthAtt, ratioAtt, spreadAtt, xfbAtt, fbPolAtt;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> eqFreqAtt, eqQAtt, eqGainAtt, tiltAtt, swRateAtt, swDepthAtt, apRateAtt, apDepthAtt, ratioAtt, spreadAtt, xfbAtt, fbPolAtt, bassMonoAtt;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> midDuckAtt, hqModeAtt;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> lDivAtt, rDivAtt, phaseAtt;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ToneStereoCallout)
@@ -2592,7 +2630,7 @@ public:
         };
 
         // Tab 0: Phys (#4 Experimental Physics Lab)
-        addBox (0, 0, 0, "PITCH MD", "playheadPitchMode", { "Grain", "Eltro", "Xing" }, "Playhead pitch algorithm");
+        addBox (0, 0, 0, "PITCH MD", "playheadPitchMode", { "Grain", "Eltro", "Xing", "Smooth", "PSOLA" }, "Playhead pitch algorithm");
         addBox (0, 0, 1, "COOPER",   "cooperMode",        { "Off", "14ms", "16ms", "30ms", "Dual" }, "Cooper waveguide length");
         addSl  (0, 0, 2, "TUBE MIX", "cooperMix",         "Cooper waveguide wet mix");
         addTog (0, 0, 3, "ADT PDC",  "ADT On",            "adtEnable", "Abbey Road negative ADT");
@@ -3479,8 +3517,8 @@ public:
           changedCallback (std::move (onChanged))
     {
         auto& apvts = processor.getAPVTS();
-        const std::array<const char*, MegaDelayProcessor::kNumGlobalSlots> titles { "FEEDBACK", "MASTER" };
-        const std::array<const char*, MegaDelayProcessor::kNumGlobalSlots> prefixes { "fbInsert", "masterWet" };
+        const std::array<const char*, MegaDelayProcessor::kNumGlobalSlots> titles { "FEEDBACK", "MASTER", "ODD TAPS", "EVEN TAPS" };
+        const std::array<const char*, MegaDelayProcessor::kNumGlobalSlots> prefixes { "fbInsert", "masterWet", "oddInsert", "evenInsert" };
 
         for (int g = 0; g < MegaDelayProcessor::kNumGlobalSlots; ++g)
         {
@@ -3557,7 +3595,7 @@ public:
             row.mixSlider.updateText();
         }
 
-        setSize (388, 178);
+        setSize (388, 352);
         refreshState();
         startTimerHz (10);
     }
@@ -3590,19 +3628,37 @@ public:
     {
         g.fillAll (juce::Colour (kBgSurface));
         g.setColour (juce::Colour (kBorderHair));
-        g.drawHorizontalLine (getHeight() / 2, 10.0f, static_cast<float> (getWidth() - 10));
+        const int innerH = getHeight() - 16;
+        constexpr int kNumRows = MegaDelayProcessor::kNumGlobalSlots;
+        constexpr int kGap = 8;
+        const int rowH = (innerH - kGap * (kNumRows - 1)) / kNumRows;
+        for (int r = 1; r < kNumRows; ++r)
+        {
+            const int y = 8 + r * rowH + (r - 1) * kGap + kGap / 2;
+            g.drawHorizontalLine (y, 10.0f, static_cast<float> (getWidth() - 10));
+        }
     }
 
     void resized() override
     {
         auto r = getLocalBounds().reduced (10, 8);
-        const int halfH = (r.getHeight() - 8) / 2;
+        constexpr int kNumRows = MegaDelayProcessor::kNumGlobalSlots;
+        constexpr int kGap = 8;
+        const int rowH = (r.getHeight() - kGap * (kNumRows - 1)) / kNumRows;
+        // Display in signal-flow order: Feedback -> Odd Taps -> Even Taps -> Master
+        constexpr std::array<int, kNumRows> kDisplayOrder {
+            MegaDelayProcessor::kGlobalSlotFeedback,
+            MegaDelayProcessor::kGlobalSlotOdd,
+            MegaDelayProcessor::kGlobalSlotEven,
+            MegaDelayProcessor::kGlobalSlotMasterWet
+        };
 
-        for (int g = 0; g < MegaDelayProcessor::kNumGlobalSlots; ++g)
+        for (int d = 0; d < kNumRows; ++d)
         {
-            auto sec = (g == 0) ? r.removeFromTop (halfH) : r;
-            if (g == 0)
-                r.removeFromTop (8);
+            const int g = kDisplayOrder[static_cast<size_t> (d)];
+            auto sec = (d + 1 < kNumRows) ? r.removeFromTop (rowH) : r;
+            if (d + 1 < kNumRows)
+                r.removeFromTop (kGap);
 
             auto& row = slotRows[static_cast<size_t> (g)];
             auto line1 = sec.removeFromTop (22);

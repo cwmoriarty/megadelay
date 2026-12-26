@@ -1330,8 +1330,10 @@ void MegaDelayEditor::openGlobalHostWindow (int globalSlotIndex)
     auto& slot = proc.getGlobalSlot (globalSlotIndex);
     if (auto* pluginEditor = slot.createEditor())
     {
-        const auto prefix = (globalSlotIndex == MegaDelayProcessor::kGlobalSlotFeedback) ? juce::String ("Feedback - ")
-                                                                                         : juce::String ("Master - ");
+        const auto prefix = (globalSlotIndex == MegaDelayProcessor::kGlobalSlotFeedback)  ? juce::String ("Feedback - ")
+                          : (globalSlotIndex == MegaDelayProcessor::kGlobalSlotOdd)       ? juce::String ("Odd Taps - ")
+                          : (globalSlotIndex == MegaDelayProcessor::kGlobalSlotEven)      ? juce::String ("Even Taps - ")
+                                                                                          : juce::String ("Master - ");
         const auto title = prefix + slot.getPluginName();
         juce::Component::SafePointer<MegaDelayEditor> safeEd (this);
 
