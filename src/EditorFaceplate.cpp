@@ -75,6 +75,21 @@ MegaDelayEditor::RigFaceplateView::RigFaceplateView (MegaDelayEditor& ownerEdito
     editRigBtn.onClick = [this] { editor.showRigMacroEditorCallout(); };
     addAndMakeVisible (editRigBtn);
 
+    configureActionButton (favStarBtn);
+    favStarBtn.setTooltip ("Star active rig");
+    favStarBtn.onClick = [this]
+    {
+        const int idx = proc.getActiveRigIndex();
+        if (idx >= 0 && idx < proc.getNumPedalRigs())
+        {
+            const auto key = "rig:" + proc.getPedalRigName (idx);
+            proc.togglePresetFavorite (key);
+            syncFromProcessor();
+            repaint();
+        }
+    };
+    addAndMakeVisible (favStarBtn);
+
     configureSmallLabel (subtitleLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
     subtitleLabel.setMinimumHorizontalScale (1.0f);
     addAndMakeVisible (subtitleLabel);
@@ -117,7 +132,7 @@ MegaDelayEditor::RigFaceplateView::RigFaceplateView (MegaDelayEditor& ownerEdito
     auto setupKnobLabel = [this] (juce::Label& l, juce::Colour col)
     {
         configureSmallLabel (l, juce::Justification::centred, 10.0f, col);
-        l.setFont (juce::FontOptions ("Google Sans", 10.0f, juce::Font::bold));
+        l.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 10.0f, juce::Font::bold));
         l.setMinimumHorizontalScale (1.0f);
         addAndMakeVisible (l);
     };
@@ -229,7 +244,7 @@ void MegaDelayEditor::RigFaceplateView::enforceLabelMetrics()
             {
                 lbl->setMinimumHorizontalScale (1.0f);
                 lbl->setJustificationType (juce::Justification::centred);
-                lbl->setFont (juce::FontOptions ("Google Sans", 10.0f, juce::Font::bold));
+                lbl->setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 10.0f, juce::Font::bold));
             }
         }
     };
@@ -362,6 +377,13 @@ void MegaDelayEditor::RigFaceplateView::syncFromProcessor()
     setLed (routePingBtn, routeMode == 1);
     setLed (routeSerBtn,  routeMode == 2);
     setLed (lockCoreBtn,  proc.isPresetLockCoreEnabled());
+
+    const int curRig = proc.getActiveRigIndex();
+    const bool isFav = (curRig >= 0 && curRig < proc.getNumPedalRigs())
+                           && proc.isPresetFavorite ("rig:" + proc.getPedalRigName (curRig));
+    favStarBtn.setButtonText (isFav ? juce::String::fromUTF8 ("\xe2\x98\x85") : juce::String::fromUTF8 ("\xe2\x98\x86"));
+    favStarBtn.setColour (juce::TextButton::textColourOffId,
+                          juce::Colour (isFav ? kSoloAmber : kTextMuted));
 }
 
 void MegaDelayEditor::RigFaceplateView::tickAnimation()
@@ -375,6 +397,32 @@ void MegaDelayEditor::RigFaceplateView::tickAnimation()
         if (tapFlashEnv < 0.01f)
             tapFlashEnv = 0.0f;
         needRepaint = true;
+    }
+
+    // Gentle hardware tempo pulse on TAP LED (clamped to 140..2000 ms visual period, 30 Hz tick)
+    const float beatPeriodSec = juce::jlimit (0.14f, 2.0f, proc.getEffectiveBaseTimeMs() * 0.001f);
+    beatPulsePhase += (1.0f / 30.0f) / beatPeriodSec;
+    if (beatPulsePhase >= 1.0f)
+        beatPulsePhase -= std::floor (beatPulsePhase);
+    const float nextBeat = (beatPulsePhase < 0.16f) ? 1.0f : 0.0f;
+    if (std::abs (nextBeat - beatPulseLevel) > 0.01f)
+    {
+        beatPulseLevel = nextBeat;
+        needRepaint = true;
+    }
+
+    // Keep live VFD tape-flux ribbon animating while signal is present
+    {
+        float probe[8] {};
+        proc.copyTapeSignalHistory (probe, 8);
+        for (float v : probe)
+        {
+            if (v > 0.01f)
+            {
+                needRepaint = true;
+                break;
+            }
+        }
     }
 
     const int taps = proc.getActiveTapCount();
@@ -475,11 +523,37 @@ void MegaDelayEditor::RigFaceplateView::paint (juce::Graphics& g)
         g.setColour (juce::Colour (kVfdBezel));
         g.drawRoundedRectangle (vfdRect.reduced (0.5f), 2.5f, 1.0f);
 
+        // Live scrolling phosphor tape-flux waveform subtly behind VFD status telemetry
+        {
+            float vfdBins[MegaDelayProcessor::kTapeVisBins] {};
+            proc.copyTapeSignalHistory (vfdBins, MegaDelayProcessor::kTapeVisBins);
+            float maxV = 0.0f;
+            for (float v : vfdBins)
+                maxV = juce::jmax (maxV, v);
+            if (maxV > 0.008f)
+            {
+                const auto scopeRect = vfdRect.reduced (4.0f, 3.0f);
+                const float midY = scopeRect.getCentreY();
+                const float halfH = scopeRect.getHeight() * 0.45f;
+                juce::Path upper, lower;
+                for (int b = 0; b < MegaDelayProcessor::kTapeVisBins; ++b)
+                {
+                    const float fx = scopeRect.getX() + (static_cast<float> (b) / static_cast<float> (MegaDelayProcessor::kTapeVisBins - 1)) * scopeRect.getWidth();
+                    const float a = std::sqrt (juce::jlimit (0.0f, 1.0f, vfdBins[b])) * halfH;
+                    if (b == 0) { upper.startNewSubPath (fx, midY - a); lower.startNewSubPath (fx, midY + a); }
+                    else        { upper.lineTo (fx, midY - a);          lower.lineTo (fx, midY + a); }
+                }
+                g.setColour (juce::Colour (kVfdAccent).withAlpha (0.24f));
+                g.strokePath (upper, juce::PathStrokeType (1.0f));
+                g.strokePath (lower, juce::PathStrokeType (1.0f));
+            }
+        }
+
         auto& apvts = proc.getAPVTS();
         const float baseMs = proc.getEffectiveBaseTimeMs();
         const float bpm = 60000.0f / juce::jmax (1.0f, baseMs);
         const int taps = proc.getActiveTapCount();
-        static constexpr std::array<const char*, 5> kPreNames { "CLEAN", "EP-3", "DMM", "TUBE", "TAPE" };
+        static constexpr std::array<const char*, 5> kPreNames { "CLEAN", "FET", "ANALOG", "TUBE", "TAPE" };
         static constexpr std::array<const char*, 10> kDacNames { "CLEAN", "TAPE", "BBD", "12-BIT", "10-BIT", "ADM", "18-BIT", "8-BIT", "PT2399", "OIL CAN" };
         static constexpr std::array<const char*, 6> kWaveNames { "OFF", "MORPH", "WALK", "CHAOS", "X-LFO", "OIL CAN" };
         static constexpr std::array<const char*, 3> kRouteNames { "PARALLEL", "PING-PONG", "SERIES" };
@@ -494,7 +568,9 @@ void MegaDelayEditor::RigFaceplateView::paint (juce::Graphics& g)
                                  ? juce::roundToInt (apvts.getRawParameterValue ("clockModStereoPhase")->load ()) : 0;
         const int rMode = proc.getRigQuickRoutingMode();
 
-        const juce::String status = juce::String (baseMs, baseMs >= 1000.0f ? 0 : 1) + " MS   |   "
+        const juce::String eraTag = proc.getActiveRigDefinition().category.toUpperCase();
+        const juce::String status = (eraTag.isNotEmpty() ? (eraTag + "   |   ") : juce::String{})
+                                  + juce::String (baseMs, baseMs >= 1000.0f ? 0 : 1) + " MS   |   "
                                   + juce::String (bpm, 1) + " BPM   |   "
                                   + juce::String (taps) + " TAPS   |   "
                                   + "PRE " + kPreNames[static_cast<size_t> (preIdx)] + "   |   "
@@ -502,7 +578,7 @@ void MegaDelayEditor::RigFaceplateView::paint (juce::Graphics& g)
                                   + "MOD " + kWaveNames[static_cast<size_t> (wavIdx)] + " " + juce::String (phaseDeg) + " DEG   |   "
                                   + kRouteNames[static_cast<size_t> (rMode)];
 
-        g.setFont (juce::FontOptions ("Google Sans", 9.8f, juce::Font::bold));
+        g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 9.8f, juce::Font::bold));
         g.setColour (juce::Colour (kVfdAccent));
         g.drawFittedText (status, vfdRect.reduced (10.0f, 0.0f).toNearestInt(), juce::Justification::centred, 1, 1.0f);
     }
@@ -517,7 +593,7 @@ void MegaDelayEditor::RigFaceplateView::paint (juce::Graphics& g)
         // Hardware LED collars centered above TAP and WARP footswitches
         const juce::Point<float> tapLedPt (static_cast<float> (tapTempoBtn.getBounds().getCentreX()),
                                            static_cast<float> (tapTempoBtn.getY()) - 10.0f);
-        drawHardwareLed (g, tapLedPt, 4.8f, tapFlashEnv > 0.15f,
+        drawHardwareLed (g, tapLedPt, 4.8f, (tapFlashEnv > 0.15f) || (beatPulseLevel > 0.5f),
                          juce::Colour (kAccentGreen), lightTheme ? juce::Colour (kLedUnlit) : juce::Colour (0xff19261f));
 
         const juce::Point<float> warpLedPt (static_cast<float> (warpFootBtn.getBounds().getCentreX()),
@@ -530,6 +606,9 @@ void MegaDelayEditor::RigFaceplateView::paint (juce::Graphics& g)
         for (int t = 0; t < proc.getActiveTapCount(); ++t)
             if (proc.getSlot (t).hasInstance())
                 ++hostedCount;
+        for (int gIdx = 0; gIdx < MegaDelayProcessor::kNumGlobalSlots; ++gIdx)
+            if (proc.getGlobalSlot (gIdx).hasInstance())
+                ++hostedCount;
 
         const float midX = enc.getCentreX();
         const float midY = static_cast<float> (tapTempoBtn.getBounds().getCentreY());
@@ -537,7 +616,7 @@ void MegaDelayEditor::RigFaceplateView::paint (juce::Graphics& g)
                                          ? (juce::String (hostedCount) + (hostedCount == 1 ? " hosted plugin" : " hosted plugins"))
                                          : (proc.isPresetLockCoreEnabled() ? "Core locked" : juce::String{});
         const float titleY = subNote.isNotEmpty() ? (midY - 12.0f) : (midY - 6.5f);
-        g.setFont (juce::FontOptions ("Google Sans", 10.0f, juce::Font::bold));
+        g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 10.0f, juce::Font::bold));
         g.setColour (juce::Colour (kTextSecond).withAlpha (0.85f));
         g.drawText ("MD-1  STOMPBOX RIG",
                     juce::Rectangle<float> (midX - 110.0f, titleY, 220.0f, 13.0f),
@@ -545,7 +624,7 @@ void MegaDelayEditor::RigFaceplateView::paint (juce::Graphics& g)
 
         if (subNote.isNotEmpty())
         {
-            g.setFont (juce::FontOptions ("Google Sans", 8.4f, juce::Font::plain));
+            g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 8.4f, juce::Font::plain));
             g.setColour (juce::Colour (hostedCount > 0 ? kAccentGreen : kTextMuted));
             g.drawText (subNote,
                         juce::Rectangle<float> (midX - 130.0f, midY + 2.0f, 260.0f, 12.0f),
@@ -573,6 +652,8 @@ void MegaDelayEditor::RigFaceplateView::resized()
     browseRigsBtn.setBounds (header.removeFromLeft (60));
     header.removeFromLeft (4);
     editRigBtn.setBounds (header.removeFromLeft (44));
+    header.removeFromLeft (4);
+    favStarBtn.setBounds (header.removeFromLeft (28));
 
     diveInBtn.setBounds (header.removeFromRight (84));
     header.removeFromRight (8);
@@ -710,7 +791,7 @@ public:
     {
         headerLabel.setText ("RIG MACRO EDITOR", juce::dontSendNotification);
         configureSmallLabel (headerLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
-        headerLabel.setFont (juce::FontOptions ("Google Sans", 10.5f, juce::Font::bold));
+        headerLabel.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 10.5f, juce::Font::bold));
         addAndMakeVisible (headerLabel);
 
         configureActionButton (applyBtn);
@@ -734,7 +815,7 @@ public:
                                           const juce::String& initial, const juce::String& tip, int maxChars)
         {
             ed.setName (compName);
-            ed.setFont (juce::FontOptions ("Google Sans", 11.0f, juce::Font::plain));
+            ed.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 11.0f, juce::Font::plain));
             ed.setJustification (juce::Justification::centredLeft);
             ed.setInputRestrictions (maxChars);
             ed.setColour (juce::TextEditor::backgroundColourId, juce::Colour (kBgVfdScreen));
@@ -816,7 +897,7 @@ public:
 
             row.idxLabel.setText ("M" + juce::String (m + 1), juce::dontSendNotification);
             configureSmallLabel (row.idxLabel, juce::Justification::centred, 10.5f, juce::Colour (kAccentGreen));
-            row.idxLabel.setFont (juce::FontOptions ("Google Sans", 10.5f, juce::Font::bold));
+            row.idxLabel.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 10.5f, juce::Font::bold));
             addAndMakeVisible (row.idxLabel);
 
             setupVfdTextEditor (row.nameEditor, "rigMacroName" + juce::String (m), mac.name, "Macro knob label", 18);
@@ -861,10 +942,7 @@ public:
             addAndMakeVisible (row.maxSlider);
         }
 
-        configureSmallLabel (hintLabel, juce::Justification::centredLeft, 9.5f, juce::Colour (kTextMuted));
-        addAndMakeVisible (hintLabel);
-
-        setSize (520, 304);
+        setSize (520, 282);
     }
 
     ~RigMacroEditorCallout() override
@@ -996,8 +1074,6 @@ public:
             row.maxSlider.setBounds (line);
             r.removeFromTop (6);
         }
-
-        hintLabel.setBounds (r.removeFromBottom (18));
     }
 
 private:
@@ -1034,7 +1110,6 @@ private:
     juce::Label colMaxLbl { {}, "MAX" };
 
     std::array<MacroRow, MegaDelayProcessor::kNumRigMacros> rows;
-    juce::Label hintLabel { {}, "Supports inverted ranges (Min > Max). Saved inside presets and DAW state." };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RigMacroEditorCallout)
 };
@@ -1081,7 +1156,7 @@ void MegaDelayEditor::showRigMacroEditorCallout()
             });
         });
 
-    auto anchor = rigViewOpen ? getLocalArea (&rigFaceplate, rigFaceplate.getLocalBounds().withHeight (44))
+    auto anchor = isRigViewVisible() ? getLocalArea (&rigFaceplate, rigFaceplate.getLocalBounds().withHeight (44))
                               : presetBtn.getBounds();
     launchStyledCallout (*this, lookAndFeel, std::move (content), anchor);
 }

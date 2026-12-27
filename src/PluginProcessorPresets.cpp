@@ -191,7 +191,7 @@ const char* const kFactoryPresetNames[kNumFactoryPresets] =
 {
     "Clean 8-Tap",
     "Tape Slap & Echo",
-    "Echorec 4-Head",
+    "4-Head Drum",
     "Golden Wash",
     "Bouncing Ball",
     "12-Bit Rack",
@@ -719,7 +719,66 @@ void MegaDelayProcessor::setCurrentProgram (int index)
 
         applyFactoryPresetParamsOnly (idx, lockCore);
         resetModulatorRuntimeTracking();
+        ensureActiveLazyBuffersOffThread();
 
+        if (rawGlobal.vstMacro != nullptr)
+            lastAppliedVstMacro.store (rawGlobal.vstMacro->load (std::memory_order_relaxed), std::memory_order_relaxed);
+
+        bumpStateRevision();
+        bumpRigVersion();
+        updateHostDisplay (ChangeDetails().withProgramChanged (true));
+    }
+    recordUndoCheckpointNow();
+}
+
+void MegaDelayProcessor::resetToInitPatch()
+{
+    recordUndoCheckpointNow();
+    {
+        const ScopedPollSuppress undoGuard (suppressUndoCapture);
+        const ScopedPollSuppress rigGuard (suppressRigMacroPoll);
+        const ScopedPollSuppress morphGuard (suppressMorphPoll);
+        const ScopedPollSuppress metaGuard (suppressMetaPoll);
+
+        currentProgramIndex.store (0, std::memory_order_release);
+        clearActiveRig();
+
+        {
+            const juce::ScopedLock sl (userPresetLock);
+            activeUserPresetFile = juce::File();
+            activeUserPresetName.clear();
+        }
+        {
+            const juce::ScopedLock sl (tapNamesLock);
+            for (auto& n : customTapNames)
+                n.clear();
+        }
+        for (auto& idxAtom : tapMacroParamIndices)
+            idxAtom.store (-1, std::memory_order_release);
+        for (auto& idxAtom : globalSlotMacroParamIndices)
+            idxAtom.store (-1, std::memory_order_release);
+        {
+            const juce::ScopedLock sl (morphLock);
+            morphSnapshots[0] = {};
+            morphSnapshots[1] = {};
+            for (auto& ms : metaSnapshots) ms = {};
+            for (auto& ss : seqSnapshots) ss = {};
+            for (auto& cid : robotCustomParamId) cid.clear();
+            for (auto& flag : robotHasCustomTarget) flag.store (false, std::memory_order_release);
+            lastAppliedAbMorph.store (0.0f, std::memory_order_relaxed);
+            lastAppliedMetaScan.store (0.0f, std::memory_order_relaxed);
+        }
+
+        for (auto* param : getParameters())
+            if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (param))
+                ranged->setValueNotifyingHost (ranged->getDefaultValue());
+
+        for (int i = 0; i < kNumTaps; ++i)
+            taps[static_cast<size_t> (i)].getSlot().unload (&deletionPool);
+        for (int g = 0; g < kNumGlobalSlots; ++g)
+            globalSlots[static_cast<size_t> (g)].unload (&deletionPool);
+
+        resetModulatorRuntimeTracking();
         if (rawGlobal.vstMacro != nullptr)
             lastAppliedVstMacro.store (rawGlobal.vstMacro->load (std::memory_order_relaxed), std::memory_order_relaxed);
 
@@ -1176,6 +1235,7 @@ void MegaDelayProcessor::loadPedalRig (int rigIndex)
 
         applyRigMacros();
         resetModulatorRuntimeTracking();
+        ensureActiveLazyBuffersOffThread();
         if (rawGlobal.vstMacro != nullptr)
             lastAppliedVstMacro.store (rawGlobal.vstMacro->load (std::memory_order_relaxed), std::memory_order_relaxed);
 
@@ -1436,37 +1496,65 @@ void MegaDelayProcessor::applyTapRestores (std::array<PendingTapRestore, kNumTap
 {
     const double sr = getPreparedSampleRate();
 
-    for (int i = 0; i < kNumTaps; ++i)
+    // Safe-Load Crash Guard:
+    // 1) Holding Shift while loading a DAW project skips instantiating hosted plugins (preserving their chunks as MISSING).
+    // 2) If a previous project load crashed inside a third-party plugin's constructor/setStateInformation,
+    //    LoadCrashPedal.txt still exists on disk with its fileOrIdentifier; skip that plugin automatically on reopen.
+    const auto pedalFile = getLoadCrashPedalFile();
+    if (pedalFile.existsAsFile())
     {
-        auto& item = restores[static_cast<size_t> (i)];
-        auto& slot = taps[static_cast<size_t> (i)].getSlot();
+        const auto crashedId = pedalFile.loadFileAsString().trim();
+        if (crashedId.isNotEmpty() && ! sessionCrashSkippedPlugins.contains (crashedId))
+            sessionCrashSkippedPlugins.add (crashedId);
+        pedalFile.deleteFile();
+    }
 
+    const bool shiftSafeLoad = safeLoadForceForTest.load (std::memory_order_acquire)
+                               || juce::ModifierKeys::getCurrentModifiersRealtime().isShiftDown();
+    bool triggeredThisRestore = false;
+
+    auto restoreOneSlot = [&] (HostedSlot& slot, PendingTapRestore& item)
+    {
         if (item.hasPlugin && ! isMegaDelayPluginDescription (item.desc))
         {
             const juce::MemoryBlock* statePtr = item.stateChunk.getSize() > 0 ? &item.stateChunk : nullptr;
-            slot.loadPlugin (item.desc, getFormatManager(), sr, kMaxInternalChunk, &deletionPool, statePtr, nullptr);
+            const juce::String key = item.desc.fileOrIdentifier.isNotEmpty()
+                                         ? item.desc.fileOrIdentifier
+                                         : (item.desc.pluginFormatName + ":" + item.desc.name);
+
+            if (shiftSafeLoad || sessionCrashSkippedPlugins.contains (key))
+            {
+                triggeredThisRestore = true;
+                slot.setMissingPlugin (item.desc, statePtr, &deletionPool);
+                return;
+            }
+
+            if (pedalFile != juce::File())
+            {
+                pedalFile.getParentDirectory().createDirectory();
+                pedalFile.replaceWithText (key);
+            }
+            const bool loadedOk = slot.loadPlugin (item.desc, getFormatManager(), sr, kMaxInternalChunk, &deletionPool, statePtr, nullptr);
+            if (pedalFile != juce::File())
+                pedalFile.deleteFile();
+
+            if (! loadedOk)
+                slot.setMissingPlugin (item.desc, statePtr, &deletionPool);
         }
         else
         {
             slot.unload (&deletionPool);
         }
-    }
+    };
+
+    for (int i = 0; i < kNumTaps; ++i)
+        restoreOneSlot (taps[static_cast<size_t> (i)].getSlot(), restores[static_cast<size_t> (i)]);
 
     for (int g = 0; g < kNumGlobalSlots; ++g)
-    {
-        auto& item = globalRestores[static_cast<size_t> (g)];
-        auto& slot = globalSlots[static_cast<size_t> (g)];
+        restoreOneSlot (globalSlots[static_cast<size_t> (g)], globalRestores[static_cast<size_t> (g)]);
 
-        if (item.hasPlugin && ! isMegaDelayPluginDescription (item.desc))
-        {
-            const juce::MemoryBlock* statePtr = item.stateChunk.getSize() > 0 ? &item.stateChunk : nullptr;
-            slot.loadPlugin (item.desc, getFormatManager(), sr, kMaxInternalChunk, &deletionPool, statePtr, nullptr);
-        }
-        else
-        {
-            slot.unload (&deletionPool);
-        }
-    }
+    if (triggeredThisRestore)
+        safeLoadTriggered.store (true, std::memory_order_release);
 }
 
 bool MegaDelayProcessor::loadStateFromXml (const juce::XmlElement& root, bool preserveLockedCore)
@@ -1654,11 +1742,50 @@ bool MegaDelayProcessor::loadStateFromXml (const juce::XmlElement& root, bool pr
             {
                 activeRigProfile = std::move (parsed);
                 const int explicitCustom = rpElem->getIntAttribute ("isCustom", -1);
-                if (explicitCustom >= 0)
-                    hasCustomRigProfile = (explicitCustom != 0);
+                if (explicitCustom == 0)
+                {
+                    // Resolve by name first so projects saved before the 64-rig curation re-link seamlessly
+                    int matchedIdx = -1;
+                    const int totalRigs = getNumPedalRigs();
+                    if (restoredRigIdx >= 0 && restoredRigIdx < totalRigs
+                        && PedalRigs::getBuiltInRig (restoredRigIdx).name == activeRigProfile.name)
+                    {
+                        matchedIdx = restoredRigIdx;
+                    }
+                    else
+                    {
+                        for (int r = 0; r < totalRigs; ++r)
+                        {
+                            if (PedalRigs::getBuiltInRig (r).name == activeRigProfile.name)
+                            {
+                                matchedIdx = r;
+                                break;
+                            }
+                        }
+                    }
+                    if (matchedIdx >= 0)
+                    {
+                        restoredRigIdx = matchedIdx;
+                        activeRigIndex.store (matchedIdx, std::memory_order_release);
+                        hasCustomRigProfile = false;
+                    }
+                    else
+                    {
+                        // Retired pre-v2.0 rig: preserve its exact saved profile as a custom rig
+                        restoredRigIdx = -1;
+                        activeRigIndex.store (-1, std::memory_order_release);
+                        hasCustomRigProfile = true;
+                    }
+                }
+                else if (explicitCustom > 0)
+                {
+                    hasCustomRigProfile = true;
+                }
                 else
+                {
                     hasCustomRigProfile = (restoredRigIdx < 0)
                                        || (activeRigProfile.name != PedalRigs::getBuiltInRig (restoredRigIdx).name);
+                }
             }
         }
         else if (restoredRigIdx >= 0 && restoredRigIdx < getNumPedalRigs())
@@ -1882,6 +2009,7 @@ bool MegaDelayProcessor::loadStateFromXml (const juce::XmlElement& root, bool pr
     }
 
     dispatchTapRestores (std::move (restores), std::move (globalRestores));
+    ensureActiveLazyBuffersOffThread();
 
     bumpStateRevision();
     bumpRigVersion();

@@ -50,6 +50,7 @@ public:
     int getNumPrograms() override;
     int getCurrentProgram() override;
     void setCurrentProgram (int index) override;
+    void resetToInitPatch();
     const juce::String getProgramName (int index) override;
     void changeProgramName (int index, const juce::String& newName) override;
     static int getFactoryPresetCount() noexcept;
@@ -100,6 +101,10 @@ public:
     juce::KnownPluginList& getKnownPlugins() noexcept;
     juce::PropertiesFile* getScannerProperties() noexcept;
     juce::File getDeadMansPedalFile() const;
+    juce::File getLoadCrashPedalFile() const;
+    void setLoadCrashPedalOverrideForTest (const juce::File& file);
+    void setSafeLoadModeForTest (bool enabled) noexcept { safeLoadForceForTest.store (enabled, std::memory_order_release); }
+    bool wasSafeLoadTriggered() const noexcept { return safeLoadTriggered.load (std::memory_order_acquire); }
     juce::File getAppDataDir() const;
     void saveKnownPluginsCache() const;
     void startDefaultPluginScanIfEmpty();
@@ -146,6 +151,12 @@ public:
     bool isAutoScanning() const noexcept;
 
     float consumeOutputPeakLinear() noexcept { return safety.consumeOutputPeakLinear(); }
+    std::pair<float, float> consumeInputPeaksLinear() noexcept
+    {
+        return { inputPeakLinearL.exchange (0.0f, std::memory_order_acq_rel),
+                 inputPeakLinearR.exchange (0.0f, std::memory_order_acq_rel) };
+    }
+    std::pair<float, float> consumeOutputPeaksLinear() noexcept { return safety.consumeOutputPeaksLinear(); }
     float consumeGainReductionDb() noexcept { return safety.consumeGainReductionDb(); }
     float consumeDuckGainReductionDb() noexcept { return safety.consumeDuckGainReductionDb(); }
 
@@ -199,6 +210,10 @@ public:
     int getTapScannerCurrentTap() const noexcept { return microSlicer.getScannerCurrentTap(); }
 
     void syncReportedLatencyOnMessageThread();
+    void ensureActiveLazyBuffersOffThread();
+    void serviceLazyBufferRequestsOffThread();
+    void reclaimLazyBuffersOffThread() noexcept;
+    size_t getLazyBufferBytes() const noexcept;
     uint64_t getStateRevision() const noexcept { return stateRevision.load (std::memory_order_acquire); }
     uint64_t getRigVersion() const noexcept { return rigVersion.load (std::memory_order_acquire); }
     uint64_t getMidiMapVersion() const noexcept { return midiMapVersion.load (std::memory_order_acquire); }
@@ -652,10 +667,11 @@ private:
         std::atomic<float>* evenInsertMacroMin = nullptr;
         std::atomic<float>* evenInsertMacroMax = nullptr;
 
-        // Sonic Fidelity & Mix-Ready Wet Dynamics (v1.13.0)
+        // Sonic Fidelity & Mix-Ready Wet Dynamics (v1.13.0+)
         std::atomic<float>* hqMode = nullptr;
         std::atomic<float>* bassMonoHz = nullptr;
         std::atomic<float>* duckMidFocus = nullptr;
+        std::atomic<float>* outGainDb = nullptr;
 
         // Direct CLAP-modulatable typed pointers (immutable after ctor, lock-free RT reads)
         ClapModAudioParameterFloat* modTimeMs = nullptr;
@@ -676,6 +692,7 @@ private:
         ClapModAudioParameterFloat* modOddInsertMix = nullptr;
         ClapModAudioParameterFloat* modEvenInsertMix = nullptr;
         ClapModAudioParameterFloat* modBassMonoHz = nullptr;
+        ClapModAudioParameterFloat* modOutGainDb = nullptr;
     };
 
     struct RawTapParams
@@ -819,7 +836,7 @@ private:
     TapPitchResBank tapPitchBank;
     FeedbackGateAndReturnDelay fbGateReturn;
     std::array<juce::AudioBuffer<float>, kNumTaps> portalTapHistory;
-    std::array<juce::AudioBuffer<float>, kNumPortals> portalDelayRings;
+    std::array<LazyAudioBuffer, kNumPortals> portalDelayRings;
     int portalRingSize = 96000;
     std::array<int, kNumPortals> portalRingWrite {};
     std::array<std::array<float, 2>, kNumPortals> portalDcX1 {};
@@ -829,16 +846,18 @@ private:
     std::atomic<bool> useLiveMidiNote { false };
     int lastApvtsMidiNote = 60;
     std::atomic<float> liveInputEnvPeak { 0.0f };
+    std::atomic<float> inputPeakLinearL { 0.0f };
+    std::atomic<float> inputPeakLinearR { 0.0f };
 
     static constexpr int kMaxPdcRingSamples = 65536;
     static constexpr int kMaxSerialAlignSamples = 8192;
-    juce::AudioBuffer<float> dryPdcRing;
+    LazyAudioBuffer dryPdcRing;
     int dryPdcWritePos = 0;
-    juce::AudioBuffer<float> adtPdcRing;
+    LazyAudioBuffer adtPdcRing;
     int adtPdcWritePos = 0;
-    juce::AudioBuffer<float> bypassPdcRing;
+    LazyAudioBuffer bypassPdcRing;
     int bypassPdcWritePos = 0;
-    std::array<juce::AudioBuffer<float>, kNumTaps> tapAlignRings;
+    std::array<LazyAudioBuffer, kNumTaps> tapAlignRings;
     std::array<int, kNumTaps> tapAlignWritePos {};
     int lastReportedHostLatency = 0;
     juce::CriticalSection latencyReportLock;
@@ -868,9 +887,9 @@ private:
     juce::AudioBuffer<float> globalSlotPreBuf;
     juce::AudioBuffer<float> oddBusAccum;
     juce::AudioBuffer<float> evenBusAccum;
-    std::array<juce::AudioBuffer<float>, kNumGlobalSlots> globalSlotDryAlignRings;
+    std::array<LazyAudioBuffer, kNumGlobalSlots> globalSlotDryAlignRings;
     std::array<int, kNumGlobalSlots> globalSlotDryAlignWritePos {};
-    std::array<juce::AudioBuffer<float>, 2> oddEvenAlignRings;
+    std::array<LazyAudioBuffer, 2> oddEvenAlignRings;
     std::array<int, 2> oddEvenAlignWritePos {};
     juce::MidiBuffer scratchMidi;
 
@@ -1079,6 +1098,10 @@ private:
 
     mutable juce::CriticalSection userPresetLock;
     juce::File userPresetsDirOverride;
+    juce::File loadCrashPedalOverride;
+    juce::StringArray sessionCrashSkippedPlugins;
+    std::atomic<bool> safeLoadForceForTest { false };
+    std::atomic<bool> safeLoadTriggered { false };
     juce::File activeUserPresetFile;
     juce::String activeUserPresetName;
 

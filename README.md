@@ -7,7 +7,7 @@
 
 <img src="https://img.shields.io/github/v/release/cwmoriarty/megadelay">
 
-Multi-tap delay (2–16 taps, 1–9000 ms) with per-tap, odd/even tap bus, feedback-loop, and master-wet VST3, AudioUnit, and CLAP plugin hosting. Like a Rubberneck on steroids. 
+Multi-tap delay (2–16 taps, 1–9000 ms) with per-tap, odd/even tap bus, feedback-loop, and master-wet VST3, AudioUnit, and CLAP plugin hosting, plus 64 curated era pedal rigs (16 Ancient, 16 Vintage 80s, 16 Modern, 16 Avant-Garde) across three views (`Faceplate`, `Taps & Tape`, and `Tone & Mod`). Like a Rubberneck on steroids.
 
 I will continue folding in features from vintage rack units, boutique pedals, etc until this thing becomes its own unique monster. 
 
@@ -100,6 +100,10 @@ Walrus Audio ARP-87 / Lore / Mako D1 V2 / Meraki
 Watkins / WEM Copicat
 Way Huge Aqua-Puss
 ```
+### License & Notices
+
+Licensed under [GPL-3.0-or-later](./LICENSE). See [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) for JUCE, CLAP, and format trademark attributions.
+
 ### Disclaimer
 
 All product names, trademarks, registered trademarks, and brand names referenced in this repository and documentation (including but not limited to Lexicon, Eventide, Dynacord, Roland, Boss, Electro-Harmonix, Strymon, Valhalla DSP, and others) are the property of their respective owners. All company, product, and service names used in this project are strictly for identification, educational, and comparative architectural purposes. 

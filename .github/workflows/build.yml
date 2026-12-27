@@ -128,6 +128,8 @@ jobs:
             cp -R "$ART/AU" stage_mac/
             cp -R "$ART/Standalone" stage_mac/
             if [ -d "$ART/CLAP" ]; then cp -R "$ART/CLAP" stage_mac/; fi
+            if [ -f repo/LICENSE ]; then cp repo/LICENSE stage_mac/; fi
+            if [ -f repo/THIRD_PARTY_NOTICES.md ]; then cp repo/THIRD_PARTY_NOTICES.md stage_mac/; fi
             ditto -c -k stage_mac "MegaDelay-${{ inputs.version }}-macos_universal.zip"
           fi
 
@@ -230,6 +232,8 @@ jobs:
           Copy-Item -Recurse "$art/VST3" "stage_win/VST3"
           Copy-Item -Recurse "$art/Standalone" "stage_win/Standalone"
           if (Test-Path "$art/CLAP") { Copy-Item -Recurse "$art/CLAP" "stage_win/CLAP" }
+          if (Test-Path "repo/LICENSE") { Copy-Item "repo/LICENSE" "stage_win/" }
+          if (Test-Path "repo/THIRD_PARTY_NOTICES.md") { Copy-Item "repo/THIRD_PARTY_NOTICES.md" "stage_win/" }
           7z a -tzip "MegaDelay-${{ inputs.version }}-windows_x64.zip" "./stage_win/*"
           $stageAbs = (Resolve-Path "stage_win").Path
           $outAbs = (Resolve-Path ".").Path
@@ -340,6 +344,8 @@ jobs:
           cp -R "$ART/VST3" stage_linux/
           cp -R "$ART/Standalone" stage_linux/
           if [ -d "$ART/CLAP" ]; then cp -R "$ART/CLAP" stage_linux/; fi
+          if [ -f repo/LICENSE ]; then cp repo/LICENSE stage_linux/; fi
+          if [ -f repo/THIRD_PARTY_NOTICES.md ]; then cp repo/THIRD_PARTY_NOTICES.md stage_linux/; fi
           tar -czf "MegaDelay-${{ inputs.version }}-linux_x64.tar.gz" -C stage_linux .
           ls -lh "MegaDelay-${{ inputs.version }}-linux_x64.tar.gz"
 

@@ -7,20 +7,35 @@
 
 namespace
 {
-constexpr juce::uint32 kRdScreen      = 0xff080c0a;
-constexpr juce::uint32 kRdRim         = 0xff2b332f;
-constexpr juce::uint32 kRdNodeBg      = 0xff151b18;
-constexpr juce::uint32 kRdNodeBgHover = 0xff1e2723;
-constexpr juce::uint32 kRdSilkRule    = 0x34e6e8eb;
-constexpr juce::uint32 kRdWireDim     = 0xff3b5248;
-constexpr juce::uint32 kRdTextPrimary = 0xffe6e8eb;
-constexpr juce::uint32 kRdTextWhite   = 0xffffffff;
-constexpr juce::uint32 kRdTextSecond  = 0xff9aa0a6;
-constexpr juce::uint32 kRdTextMuted   = 0xff5e786b;
-constexpr juce::uint32 kRdAccentGreen = 0xff74c69d;
-constexpr juce::uint32 kRdAccentInk   = 0xff0c1f17;
-constexpr juce::uint32 kRdDangerRed   = 0xffde4f4f;
-constexpr juce::uint32 kRdSoloAmber   = 0xffe5a93c;
+inline juce::uint32 rdScreen() noexcept      { return isUiLightTheme() ? 0xffe5e7e2u : 0xff080c0au; }
+inline juce::uint32 rdRim() noexcept         { return isUiLightTheme() ? 0xffb3b9b0u : 0xff2b332fu; }
+inline juce::uint32 rdNodeBg() noexcept      { return isUiLightTheme() ? 0xfff3f5f0u : 0xff151b18u; }
+inline juce::uint32 rdNodeBgHover() noexcept { return isUiLightTheme() ? 0xffe7eee9u : 0xff1e2723u; }
+inline juce::uint32 rdSilkRule() noexcept    { return isUiLightTheme() ? 0x551b231fu : 0x34e6e8ebu; }
+inline juce::uint32 rdWireDim() noexcept     { return isUiLightTheme() ? 0xff9aa69eu : 0xff3b5248u; }
+inline juce::uint32 rdTextPrimary() noexcept { return isUiLightTheme() ? 0xff18201cu : 0xffe6e8ebu; }
+inline juce::uint32 rdTextWhite() noexcept   { return isUiLightTheme() ? 0xff101613u : 0xffffffffu; }
+inline juce::uint32 rdTextSecond() noexcept  { return isUiLightTheme() ? 0xff4c5851u : 0xff9aa0a6u; }
+inline juce::uint32 rdTextMuted() noexcept   { return isUiLightTheme() ? 0xff65756cu : 0xff5e786bu; }
+inline juce::uint32 rdAccentGreen() noexcept { return isUiLightTheme() ? 0xff2d6a4fu : 0xff74c69du; }
+inline juce::uint32 rdAccentInk() noexcept   { return isUiLightTheme() ? 0xffffffffu : 0xff0c1f17u; }
+inline juce::uint32 rdDangerRed() noexcept   { return isUiLightTheme() ? 0xffc93535u : 0xffde4f4fu; }
+inline juce::uint32 rdSoloAmber() noexcept   { return isUiLightTheme() ? 0xffb87410u : 0xffe5a93cu; }
+
+#define kRdScreen      (rdScreen())
+#define kRdRim         (rdRim())
+#define kRdNodeBg      (rdNodeBg())
+#define kRdNodeBgHover (rdNodeBgHover())
+#define kRdSilkRule    (rdSilkRule())
+#define kRdWireDim     (rdWireDim())
+#define kRdTextPrimary (rdTextPrimary())
+#define kRdTextWhite   (rdTextWhite())
+#define kRdTextSecond  (rdTextSecond())
+#define kRdTextMuted   (rdTextMuted())
+#define kRdAccentGreen (rdAccentGreen())
+#define kRdAccentInk   (rdAccentInk())
+#define kRdDangerRed   (rdDangerRed())
+#define kRdSoloAmber   (rdSoloAmber())
 
 juce::String rdTapParamId (int tapIndex, const char* suffix)
 {
@@ -85,7 +100,7 @@ void drawLs2InputTerminal (juce::Graphics& g, float arrowTipX, float cy)
     const float arrowStart = arrowTipX - 15.5f;
     drawLs2ArrowRight (g, arrowStart, arrowTipX, cy, ink);
 
-    g.setFont (juce::FontOptions ("Google Sans", 13.0f, juce::Font::bold));
+    g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 13.0f, juce::Font::bold));
     g.setColour (ink);
     g.drawText ("INPUT",
                 juce::Rectangle<float> (arrowStart - 54.0f, cy - 9.0f, 48.0f, 18.0f),
@@ -100,7 +115,7 @@ void drawLs2OutputTerminal (juce::Graphics& g, float arrowTailX, float cy)
     const float arrowTip = arrowTailX + 15.5f;
     drawLs2ArrowRight (g, arrowTailX, arrowTip, cy, ink);
 
-    g.setFont (juce::FontOptions ("Google Sans", 13.0f, juce::Font::bold));
+    g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 13.0f, juce::Font::bold));
     g.setColour (ink);
     g.drawText ("OUTPUT",
                 juce::Rectangle<float> (arrowTip + 6.0f, cy - 9.0f, 64.0f, 18.0f),
@@ -180,14 +195,15 @@ float railFracToDelayMs (float frac, float axisMaxMs) noexcept
 void drawBraunPlatter (juce::Graphics& g, float rcx, float rcy, float reelR, float phase, bool isDriveFlywheel)
 {
     const float twoPi = juce::MathConstants<float>::twoPi;
+    const bool lt = isUiLightTheme();
 
     // Subtle recessed deck well shadow under the aluminum reel
-    g.setColour (juce::Colour (0x66000000));
+    g.setColour (juce::Colour (lt ? 0x26000000 : 0x66000000));
     g.fillEllipse (rcx - reelR - 1.5f, rcy - reelR + 1.5f, (reelR + 1.5f) * 2.0f, (reelR + 1.5f) * 2.0f);
 
     // Outer satin anodized platter disk (Braun TG-1000 radial sheen)
-    juce::ColourGradient platterGrad (juce::Colour (0xff1a221e), rcx - reelR * 0.45f, rcy - reelR * 0.65f,
-                                      juce::Colour (0xff0d1210), rcx + reelR * 0.55f, rcy + reelR * 0.70f, true);
+    juce::ColourGradient platterGrad (juce::Colour (lt ? 0xfff0f2ed : 0xff1a221e), rcx - reelR * 0.45f, rcy - reelR * 0.65f,
+                                      juce::Colour (lt ? 0xffcfd4cc : 0xff0d1210), rcx + reelR * 0.55f, rcy + reelR * 0.70f, true);
     g.setGradientFill (platterGrad);
     g.fillEllipse (rcx - reelR, rcy - reelR, reelR * 2.0f, reelR * 2.0f);
 
@@ -196,17 +212,17 @@ void drawBraunPlatter (juce::Graphics& g, float rcx, float rcy, float reelR, flo
     {
         const float packOuter = reelR * 0.86f;
         const float packInner = reelR * 0.38f;
-        g.setColour (juce::Colour (0xff111915));
+        g.setColour (juce::Colour (lt ? 0xff272e2a : 0xff111915));
         g.fillEllipse (rcx - packOuter, rcy - packOuter, packOuter * 2.0f, packOuter * 2.0f);
-        g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.10f));
+        g.setColour (juce::Colour (kRdAccentGreen).withAlpha (lt ? 0.16f : 0.10f));
         for (float rr = packInner + 3.5f; rr < packOuter - 1.5f; rr += 4.2f)
             g.drawEllipse (rcx - rr, rcy - rr, rr * 2.0f, rr * 2.0f, 0.7f);
     }
 
     // Precision outer machined bevel rim
-    g.setColour (juce::Colour (0xff36453e));
+    g.setColour (juce::Colour (lt ? 0xff8d968e : 0xff36453e));
     g.drawEllipse (rcx - reelR, rcy - reelR, reelR * 2.0f, reelR * 2.0f, 1.35f);
-    g.setColour (juce::Colour (0x24e6e8eb));
+    g.setColour (juce::Colour (lt ? 0x88ffffff : 0x24e6e8eb));
     g.drawEllipse (rcx - reelR + 1.3f, rcy - reelR + 1.3f, (reelR - 1.3f) * 2.0f, (reelR - 1.3f) * 2.0f, 0.75f);
 
     // Precision strobe graduation ticks around right drive flywheel perimeter
@@ -219,7 +235,7 @@ void drawBraunPlatter (juce::Graphics& g, float rcx, float rcy, float reelR, flo
         {
             const float a = phase * twoPi + (static_cast<float> (d) / static_cast<float> (kStrobeTicks)) * twoPi;
             const bool major = (d % 3 == 0);
-            g.setColour (juce::Colour (kRdAccentGreen).withAlpha (major ? 0.34f : 0.16f));
+            g.setColour (juce::Colour (kRdAccentGreen).withAlpha (major ? (lt ? 0.55f : 0.34f) : (lt ? 0.25f : 0.16f)));
             g.drawLine (rcx + std::cos (a) * (major ? rIn - 1.0f : rIn),
                         rcy + std::sin (a) * (major ? rIn - 1.0f : rIn),
                         rcx + std::cos (a) * rOut,
@@ -242,21 +258,21 @@ void drawBraunPlatter (juce::Graphics& g, float rcx, float rcy, float reelR, flo
                            sa - halfArcIn + juce::MathConstants<float>::halfPi, false);
         win.closeSubPath();
 
-        g.setColour (juce::Colour (0xff080c0a).withAlpha (isDriveFlywheel ? 0.85f : 0.65f));
+        g.setColour (juce::Colour (lt ? 0xff2c332f : 0xff080c0a).withAlpha (isDriveFlywheel ? 0.85f : 0.68f));
         g.fillPath (win);
-        g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.20f));
+        g.setColour (juce::Colour (kRdAccentGreen).withAlpha (lt ? 0.30f : 0.20f));
         g.strokePath (win, juce::PathStrokeType (0.85f));
     }
 
     // Dual-ring brushed NAB center hub adapter & spindle pin
     const float hubR = juce::jlimit (9.0f, 15.0f, reelR * 0.25f);
-    g.setColour (juce::Colour (0xff1c2621));
+    g.setColour (juce::Colour (lt ? 0xff3b433f : 0xff1c2621));
     g.fillEllipse (rcx - hubR, rcy - hubR, hubR * 2.0f, hubR * 2.0f);
-    g.setColour (juce::Colour (0xff475950));
+    g.setColour (juce::Colour (lt ? 0xff707c75 : 0xff475950));
     g.drawEllipse (rcx - hubR, rcy - hubR, hubR * 2.0f, hubR * 2.0f, 1.15f);
 
     // 3 tiny NAB locking notches
-    g.setColour (juce::Colour (0xff0a0e0c));
+    g.setColour (juce::Colour (lt ? 0xff181e1b : 0xff0a0e0c));
     for (int n = 0; n < 3; ++n)
     {
         const float na = phase * twoPi + static_cast<float> (n) * (twoPi / 3.0f);
@@ -264,7 +280,7 @@ void drawBraunPlatter (juce::Graphics& g, float rcx, float rcy, float reelR, flo
                     rcx + std::cos (na) * (hubR - 1.2f),  rcy + std::sin (na) * (hubR - 1.2f), 1.6f);
     }
 
-    g.setColour (juce::Colour (kRdTextPrimary).withAlpha (0.90f));
+    g.setColour (juce::Colour (lt ? 0xffeef0ec : kRdTextPrimary).withAlpha (0.95f));
     g.fillEllipse (rcx - 2.6f, rcy - 2.6f, 5.2f, 5.2f);
     g.setColour (juce::Colour (0xff0c120f));
     g.fillEllipse (rcx - 0.9f, rcy - 0.9f, 1.8f, 1.8f);
@@ -272,7 +288,7 @@ void drawBraunPlatter (juce::Graphics& g, float rcx, float rcy, float reelR, flo
 
 juce::Rectangle<float> drawTimePillOnConnector (juce::Graphics& g, juce::Point<float> centre, const juce::String& text, bool bright)
 {
-    g.setFont (juce::FontOptions ("Google Sans", 9.0f, juce::Font::bold));
+    g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 9.0f, juce::Font::bold));
     const float w = juce::jmax (38.0f, std::ceil (juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), text)) + 8.0f);
     const juce::Rectangle<float> pill (centre.x - w * 0.5f, centre.y - 7.0f, w, 14.0f);
 
@@ -326,10 +342,12 @@ void drawMagneticTapeHead (juce::Graphics& g,
     // Drop shadow into recessed rail slot
     juce::Path shadow = housing;
     shadow.applyTransform (juce::AffineTransform::translation (0.0f, 1.5f));
-    g.setColour (juce::Colour (0x77000000));
+    const bool lt = isUiLightTheme();
+    g.setColour (juce::Colour (lt ? 0x30000000 : 0x77000000));
     g.fillPath (shadow);
 
-    g.setColour (juce::Colour (hovered ? 0xff283a31 : (isRecordHead ? 0xff1c2220 : 0xff17201c)));
+    g.setColour (juce::Colour (lt ? (hovered ? 0xffdce8e0 : (isRecordHead ? 0xff2b332f : 0xfff2f4ef))
+                                  : (hovered ? 0xff283a31 : (isRecordHead ? 0xff1c2220 : 0xff17201c))));
     g.fillPath (housing);
 
     const auto rimCol = isRecordHead
@@ -372,7 +390,7 @@ void drawMagneticTapeHead (juce::Graphics& g,
         {
             juce::Point<float> lblPt (9.6f * scale, 0.0f);
             lblPt.applyTransform (xf);
-            g.setFont (juce::FontOptions ("Google Sans", compact ? 7.6f : 8.5f, juce::Font::bold));
+            g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), compact ? 7.6f : 8.5f, juce::Font::bold));
             g.setColour (hovered ? juce::Colour (kRdTextWhite) : rimCol.withAlpha (audible ? 0.96f : 0.58f));
             g.drawText (juce::String (headNumber),
                         juce::Rectangle<float> (lblPt.x - 8.5f, lblPt.y - 5.5f, 17.0f, 11.0f),
@@ -408,7 +426,7 @@ void drawTapBlockCard (juce::Graphics& g,
     }
 
     const auto bgCol = juce::Colour (hovered ? kRdNodeBgHover : kRdNodeBg)
-                           .interpolatedWith (juce::Colour (0xff21332a), pulse * 0.35f);
+                           .interpolatedWith (juce::Colour (isUiLightTheme() ? 0xffd5e6dc : 0xff21332a), pulse * 0.35f);
     g.setColour (bgCol);
     g.fillRoundedRectangle (box, 2.0f);
 
@@ -437,15 +455,16 @@ void drawTapBlockCard (juce::Graphics& g,
         const auto badgeRect = topRow.removeFromLeft (18.0f).withSizeKeepingCentre (18.0f, 12.5f);
         g.setColour (audible ? juce::Colour (kRdAccentGreen) : juce::Colour (kRdTextMuted));
         g.fillRoundedRectangle (badgeRect, 1.2f);
-        g.setFont (juce::FontOptions ("Google Sans", 9.0f, juce::Font::bold));
+        g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 9.0f, juce::Font::bold));
         g.setColour (juce::Colour (kRdAccentInk));
         g.drawText (numStr, badgeRect, juce::Justification::centred, false);
 
         // Routing tag pill on far right ("IN" / "P" / "S")
         const auto routeRect = topRow.removeFromRight (16.0f).withSizeKeepingCentre (15.0f, 12.0f);
-        g.setColour (isSerial ? juce::Colour (kRdAccentGreen).withAlpha (0.22f) : juce::Colour (0xff101512));
+        g.setColour (isSerial ? juce::Colour (kRdAccentGreen).withAlpha (0.22f)
+                              : juce::Colour (isUiLightTheme() ? 0xffdce1da : 0xff101512));
         g.fillRoundedRectangle (routeRect, 1.2f);
-        g.setFont (juce::FontOptions ("Google Sans", 8.5f, juce::Font::bold));
+        g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 8.5f, juce::Font::bold));
         g.setColour (isSerial ? juce::Colour (kRdAccentGreen) : juce::Colour (kRdTextMuted));
         g.drawText (modeTag, routeRect, juce::Justification::centred, false);
 
@@ -457,14 +476,14 @@ void drawTapBlockCard (juce::Graphics& g,
         }
 
         topRow.removeFromLeft (4.0f);
-        g.setFont (juce::FontOptions ("Google Sans", 10.0f, juce::Font::bold));
+        g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 10.0f, juce::Font::bold));
         g.setColour (audible ? juce::Colour (kRdTextPrimary) : juce::Colour (kRdTextSecond));
         g.drawFittedText (tapTitle, topRow.toNearestInt(), juce::Justification::centredLeft, 1, 1.0f);
 
         // Bottom row: Segmented VFD level meter + white CPU/RAM (in Schematic) + DB readout
         const float dbW = showCpuRam ? 42.0f : 44.0f;
         const auto dbRect = botRow.removeFromRight (dbW);
-        g.setFont (juce::FontOptions ("Google Sans", 8.5f, juce::Font::plain));
+        g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 8.5f, juce::Font::plain));
         g.setColour (audible ? juce::Colour (kRdAccentGreen) : juce::Colour (kRdTextMuted));
         g.drawText (formatDbShort (gainLinear), dbRect, juce::Justification::centredRight, false);
 
@@ -492,15 +511,15 @@ void drawTapBlockCard (juce::Graphics& g,
                 const bool lit = (s < litCount) && ! muted;
                 const bool overUnity = s >= (kSegments / 2);
                 const auto litCol = audible
-                                        ? (overUnity ? juce::Colour (0xff9be3bd) : juce::Colour (kRdAccentGreen))
+                                        ? (overUnity ? juce::Colour (isUiLightTheme() ? 0xff1e523b : 0xff9be3bd) : juce::Colour (kRdAccentGreen))
                                         : juce::Colour (kRdTextMuted);
-                g.setColour (lit ? litCol : juce::Colour (0xff0e1411));
+                g.setColour (lit ? litCol : juce::Colour (isUiLightTheme() ? 0xffdce1da : 0xff0e1411));
                 g.fillRect (sx, meterArea.getY() + 1.0f, segW, juce::jmax (3.0f, meterArea.getHeight() - 2.0f));
             }
 
             botRow.removeFromLeft (4.0f);
             botRow.removeFromRight (3.0f);
-            g.setFont (juce::FontOptions ("Google Sans", 8.5f, juce::Font::bold));
+            g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 8.5f, juce::Font::bold));
             g.setColour (juce::Colour (kRdTextWhite));
             g.drawFittedText (statsText, botRow.toNearestInt(), juce::Justification::centred, 1, 1.0f);
         }
@@ -519,9 +538,9 @@ void drawTapBlockCard (juce::Graphics& g,
                 const bool lit = (s < litCount) && ! muted;
                 const bool overUnity = s >= (kSegments / 2);
                 const auto litCol = audible
-                                        ? (overUnity ? juce::Colour (0xff9be3bd) : juce::Colour (kRdAccentGreen))
+                                        ? (overUnity ? juce::Colour (isUiLightTheme() ? 0xff1e523b : 0xff9be3bd) : juce::Colour (kRdAccentGreen))
                                         : juce::Colour (kRdTextMuted);
-                g.setColour (lit ? litCol : juce::Colour (0xff0e1411));
+                g.setColour (lit ? litCol : juce::Colour (isUiLightTheme() ? 0xffdce1da : 0xff0e1411));
                 g.fillRect (sx, botRow.getY() + 1.5f, segW, juce::jmax (3.0f, botRow.getHeight() - 3.0f));
             }
 
@@ -536,12 +555,12 @@ void drawTapBlockCard (juce::Graphics& g,
         const auto badgeRect = inner.removeFromLeft (17.0f).withSizeKeepingCentre (17.0f, juce::jmin (12.0f, inner.getHeight()));
         g.setColour (audible ? juce::Colour (kRdAccentGreen) : juce::Colour (kRdTextMuted));
         g.fillRoundedRectangle (badgeRect, 1.2f);
-        g.setFont (juce::FontOptions ("Google Sans", 8.5f, juce::Font::bold));
+        g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 8.5f, juce::Font::bold));
         g.setColour (juce::Colour (kRdAccentInk));
         g.drawText (numStr, badgeRect, juce::Justification::centred, false);
 
         const auto routeRect = inner.removeFromRight (14.0f);
-        g.setFont (juce::FontOptions ("Google Sans", 8.0f, juce::Font::bold));
+        g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 8.0f, juce::Font::bold));
         g.setColour (isSerial ? juce::Colour (kRdAccentGreen) : juce::Colour (kRdTextMuted));
         g.drawText (modeTag, routeRect, juce::Justification::centred, false);
 
@@ -549,14 +568,14 @@ void drawTapBlockCard (juce::Graphics& g,
         {
             const juce::String statsText = juce::String (juce::jlimit (0, 999, juce::roundToInt (cpuPercent))) + "% " + formatRamShort (ramBytes, true);
             const auto statsRect = inner.removeFromRight (66.0f);
-            g.setFont (juce::FontOptions ("Google Sans", 8.0f, juce::Font::bold));
+            g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 8.0f, juce::Font::bold));
             g.setColour (juce::Colour (kRdTextWhite));
             g.drawFittedText (statsText, statsRect.toNearestInt(), juce::Justification::centredRight, 1, 1.0f);
             inner.removeFromRight (3.0f);
         }
 
         auto meterRect = inner.removeFromRight (28.0f).reduced (1.0f, 3.0f);
-        g.setColour (juce::Colour (0xff0e1411));
+        g.setColour (juce::Colour (isUiLightTheme() ? 0xffdce1da : 0xff0e1411));
         g.fillRect (meterRect);
         const float fillW = meterRect.getWidth() * juce::jlimit (0.0f, 1.0f, gainLinear * 0.5f);
         g.setColour (audible ? juce::Colour (kRdAccentGreen) : juce::Colour (kRdTextMuted));
@@ -564,7 +583,7 @@ void drawTapBlockCard (juce::Graphics& g,
 
         inner.removeFromLeft (3.0f);
         inner.removeFromRight (3.0f);
-        g.setFont (juce::FontOptions ("Google Sans", 9.0f, juce::Font::bold));
+        g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 9.0f, juce::Font::bold));
         g.setColour (audible ? juce::Colour (kRdTextPrimary) : juce::Colour (kRdTextSecond));
         g.drawFittedText (tapTitle, inner.toNearestInt(), juce::Justification::centredLeft, 1, 1.0f);
     }
@@ -682,7 +701,7 @@ void RoutingDiagram::beginNameEdit (int tapIndex)
     ed->setPopupMenuEnabled (true);
     ed->setWantsKeyboardFocus (true);
     ed->setInputRestrictions (32);
-    ed->setFont (juce::FontOptions ("Google Sans", 10.0f, juce::Font::bold));
+    ed->setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 10.0f, juce::Font::bold));
     ed->setIndents (4, 1);
     ed->setBorder (juce::BorderSize<int> (1));
     ed->setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff0a0e0c));
@@ -800,6 +819,37 @@ void RoutingDiagram::addPill (juce::Rectangle<float> rect, int tap, float baseMs
         pillHits[static_cast<size_t> (numPillHits++)] = { rect, tap, baseMs, valueMs };
 }
 
+void RoutingDiagram::addBusPill (juce::Rectangle<float> rect, int globalSlotIndex) const noexcept
+{
+    if (numBusPillHits < static_cast<int> (busPillHits.size()))
+        busPillHits[static_cast<size_t> (numBusPillHits++)] = { rect, globalSlotIndex };
+}
+
+int RoutingDiagram::hitTestBusPill (juce::Point<float> pt) const noexcept
+{
+    for (int i = 0; i < numBusPillHits; ++i)
+        if (busPillHits[static_cast<size_t> (i)].rect.expanded (3.0f).contains (pt))
+            return i;
+    return -1;
+}
+
+int RoutingDiagram::hitTestGlobalBusAt (juce::Point<float> pt, juce::Rectangle<float>* outRect) const noexcept
+{
+    const int idx = hitTestBusPill (pt);
+    if (idx >= 0)
+    {
+        if (outRect != nullptr)
+            *outRect = busPillHits[static_cast<size_t> (idx)].rect;
+        return busPillHits[static_cast<size_t> (idx)].globalSlotIndex;
+    }
+    return -1;
+}
+
+int RoutingDiagram::hitTestTapAt (juce::Point<float> pt) const noexcept
+{
+    return hitTestTapNode (pt);
+}
+
 int RoutingDiagram::hitTestTimePill (juce::Point<float> pt) const noexcept
 {
     for (int i = 0; i < numPillHits; ++i)
@@ -831,7 +881,7 @@ void RoutingDiagram::beginTimeEdit (int pillIndex)
     ed->setWantsKeyboardFocus (true);
     ed->setInputRestrictions (8, "0123456789.");
     ed->setJustification (juce::Justification::centred);
-    ed->setFont (juce::FontOptions ("Google Sans", 10.0f, juce::Font::bold));
+    ed->setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 10.0f, juce::Font::bold));
     ed->setIndents (2, 1);
     ed->setBorder (juce::BorderSize<int> (1));
     ed->setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff0a0e0c));
@@ -995,10 +1045,13 @@ void RoutingDiagram::setCircularMode (bool circular) noexcept
         endActiveGesture();
         circularMode = circular;
         numPillHits = 0;
+        numBusPillHits = 0;
         hoveredTap = -1;
         hoveredHead = -1;
         hoveredPill = -1;
         pressedPill = -1;
+        hoveredBusPill = -1;
+        pressedBusPill = -1;
         draggingHeadTap = -1;
         dragLockedLoopMaxMs = 0.0f;
         dragHeadGrabOffsetX = 0.0f;
@@ -1199,6 +1252,9 @@ juce::String RoutingDiagram::getTooltip()
 {
     if (draggingHeadTap >= 0 || hoveredHead >= 0)
         return "Drag: time. Shift: snap";
+
+    if (hoveredBusPill >= 0 && activeTap < 0)
+        return "Open bus plugin";
 
     if (hoveredPill >= 0 && activeTap < 0)
         return "Click: edit. Shift: quantize";
@@ -1655,11 +1711,12 @@ void RoutingDiagram::paint (juce::Graphics& g)
     g.drawRoundedRectangle (glass.reduced (0.5f), 1.5f, 1.0f);
 
     // Subtle vertical graticule lines
-    g.setColour (juce::Colour (0x0e74c69d));
+    g.setColour (juce::Colour (isUiLightTheme() ? 0x162d6a4f : 0x0e74c69d));
     for (float gx = glass.getX() + 28.0f; gx < glass.getRight() - 16.0f; gx += 36.0f)
         g.drawVerticalLine (juce::roundToInt (gx), glass.getY() + 10.0f, glass.getBottom() - 10.0f);
 
     numPillHits = 0;
+    numBusPillHits = 0;
 
     std::array<TapLayoutInfo, kNumTaps> layout {};
     int activeCount = 0;
@@ -1709,7 +1766,7 @@ void RoutingDiagram::paintSchematic (juce::Graphics& g,
     g.fillEllipse (sumPt.x - 9.0f, sumPt.y - 9.0f, 18.0f, 18.0f);
     g.setColour (juce::Colour (kRdAccentGreen));
     g.drawEllipse (sumPt.x - 9.0f, sumPt.y - 9.0f, 18.0f, 18.0f, 1.4f);
-    g.setFont (juce::FontOptions ("Google Sans", 10.5f, juce::Font::bold));
+    g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 10.5f, juce::Font::bold));
     g.drawText ("+", juce::Rectangle<float> (sumPt.x - 9.0f, sumPt.y - 9.5f, 18.0f, 18.0f), juce::Justification::centred, false);
 
     const float outArrowTailX = sumPt.x + 13.0f;
@@ -1765,16 +1822,28 @@ void RoutingDiagram::paintSchematic (juce::Graphics& g,
     g.drawLine (busInX, minInY, busInX, maxInY, 2.0f);
     g.drawLine (busOutX, minOutY, busOutX, maxOutY, 2.0f);
 
-    // Optional Verbos Odd / Even global bus badges on Schematic sum bus when loaded
+    // Optional Verbos Odd / Even global bus badges on Schematic sum bus (clickable to open GUI / Inserts)
     {
-        const auto& oddSlot = proc.getGlobalSlot (MegaDelayProcessor::kGlobalSlotOdd);
-        const auto& evenSlot = proc.getGlobalSlot (MegaDelayProcessor::kGlobalSlotEven);
-        if (oddSlot.hasInstance())
-            drawTimePillOnConnector (g, { busOutX, juce::jmax (dryY + 14.0f, minOutY - 12.0f) },
-                                     "ODD: " + oddSlot.getPluginName().substring (0, 10), true);
-        if (evenSlot.hasInstance())
-            drawTimePillOnConnector (g, { busOutX, juce::jmin (fbY - 14.0f, maxOutY + 12.0f) },
-                                     "EVEN: " + evenSlot.getPluginName().substring (0, 10), true);
+        auto drawBusBadge = [&] (int slotIdx, const char* pfx, float by)
+        {
+            const auto& slot = proc.getGlobalSlot (slotIdx);
+            const bool hasInst = slot.hasInstance();
+            const bool missing = ! hasInst && slot.isMissing();
+            if (! hasInst && ! missing)
+                return;
+            const juce::String name = hasInst ? slot.getPluginName().substring (0, 10)
+                                              : ("! " + slot.getMissingPluginName().substring (0, 8));
+            const int pillIdx = numBusPillHits;
+            const auto rect = drawTimePillOnConnector (g, { busOutX, by }, juce::String (pfx) + name, hasInst);
+            if (missing || hoveredBusPill == pillIdx)
+            {
+                g.setColour (missing ? juce::Colour (kRdSoloAmber) : juce::Colour (kRdTextWhite));
+                g.drawRoundedRectangle (rect.reduced (0.5f), 2.0f, 1.25f);
+            }
+            addBusPill (rect, slotIdx);
+        };
+        drawBusBadge (MegaDelayProcessor::kGlobalSlotOdd,  "ODD: ",  juce::jmax (dryY + 14.0f, minOutY - 12.0f));
+        drawBusBadge (MegaDelayProcessor::kGlobalSlotEven, "EVEN: ", juce::jmin (fbY - 14.0f,  maxOutY + 12.0f));
     }
 
     // 5. Connectors + MS labels + playhead cards (with white CPU/RAM + pulse)
@@ -1856,19 +1925,20 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
                                             (rx + 24.0f) * 2.0f + 4.0f,
                                             deckBot - deckTop);
 
-    // 1. Dieter Rams satin-anodized deck plate framing the Watkins Copicat endless-loop mechanism
-    g.setColour (juce::Colour (0x55000000));
+    // 1. Dieter Rams satin-anodized deck plate framing the endless-loop mechanism
+    const bool lt = isUiLightTheme();
+    g.setColour (juce::Colour (lt ? 0x22000000 : 0x55000000));
     g.fillRoundedRectangle (deckPlate.translated (0.0f, 2.0f), 6.0f);
 
-    juce::ColourGradient deckGrad (juce::Colour (0xff151c19), deckPlate.getX(), deckPlate.getY(),
-                                   juce::Colour (0xff0c110f), deckPlate.getX(), deckPlate.getBottom(), false);
+    juce::ColourGradient deckGrad (juce::Colour (lt ? 0xfff3f4ef : 0xff151c19), deckPlate.getX(), deckPlate.getY(),
+                                   juce::Colour (lt ? 0xffe0e3dc : 0xff0c110f), deckPlate.getX(), deckPlate.getBottom(), false);
     g.setGradientFill (deckGrad);
     g.fillRoundedRectangle (deckPlate, 6.0f);
 
     // Subtle top specular hairline + precision machined outer bevel
-    g.setColour (juce::Colour (0x20e6e8eb));
+    g.setColour (juce::Colour (lt ? 0xb0ffffff : 0x20e6e8eb));
     g.drawLine (deckPlate.getX() + 8.0f, deckPlate.getY() + 1.0f, deckPlate.getRight() - 8.0f, deckPlate.getY() + 1.0f, 1.0f);
-    g.setColour (juce::Colour (0xff2c3832));
+    g.setColour (juce::Colour (lt ? 0xffadb3aa : 0xff2c3832));
     g.drawRoundedRectangle (deckPlate.reduced (0.5f), 6.0f, 1.1f);
 
     // Precision slotted-head corner fasteners
@@ -1876,9 +1946,9 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
     {
         for (float fy : { deckPlate.getY() + 9.0f, deckPlate.getBottom() - 9.0f })
         {
-            g.setColour (juce::Colour (0xff0b0f0d));
+            g.setColour (juce::Colour (lt ? 0xffc6cbc2 : 0xff0b0f0d));
             g.fillEllipse (fx - 2.6f, fy - 2.6f, 5.2f, 5.2f);
-            g.setColour (juce::Colour (0xff36453e));
+            g.setColour (juce::Colour (lt ? 0xff778079 : 0xff36453e));
             g.drawEllipse (fx - 2.6f, fy - 2.6f, 5.2f, 5.2f, 0.85f);
             g.drawLine (fx - 1.6f, fy - 1.1f, fx + 1.6f, fy + 1.1f, 0.75f);
         }
@@ -1889,9 +1959,9 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
     {
         g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.80f));
         g.fillEllipse (deckPlate.getX() + 20.0f, deckPlate.getY() + 7.2f, 4.2f, 4.2f);
-        g.setFont (juce::FontOptions ("Google Sans", 7.8f, juce::Font::bold));
+        g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 7.8f, juce::Font::bold));
         g.setColour (juce::Colour (kRdTextMuted).withAlpha (0.88f));
-        g.drawText ("MD-1  COPICAT TAPE LOOP",
+        g.drawText ("MD-1  ENDLESS TAPE LOOP",
                     juce::Rectangle<float> (deckPlate.getX() + 28.0f, deckPlate.getY() + 4.0f, 160.0f, 11.0f),
                     juce::Justification::centredLeft, false);
     }
@@ -1979,12 +2049,12 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
 
     // Center loop-span readout inside the quiet bay between the two aluminum reels
     {
-        g.setFont (juce::FontOptions ("Google Sans", 11.5f, juce::Font::bold));
+        g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 11.5f, juce::Font::bold));
         g.setColour (juce::Colour (kRdTextSecond).withAlpha (0.85f));
         g.drawText (formatMsShort (loop.axisMaxMs),
                     juce::Rectangle<float> (cx - 56.0f, cy - 8.0f, 112.0f, 15.0f),
                     juce::Justification::centred, false);
-        g.setFont (juce::FontOptions ("Google Sans", 7.2f, juce::Font::bold));
+        g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 7.2f, juce::Font::bold));
         g.setColour (juce::Colour (kRdTextMuted).withAlpha (0.72f));
         g.drawText ("LOOP SPAN",
                     juce::Rectangle<float> (cx - 56.0f, cy + 6.5f, 112.0f, 10.0f),
@@ -1995,12 +2065,12 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
     const float railLeft  = loop.ersX - 14.0f;
     const float railRight = loop.headRailEndX + 14.0f;
     const juce::Rectangle<float> headRail (railLeft, tapeBotY + 1.5f, railRight - railLeft, 24.5f);
-    g.setColour (juce::Colour (0xff070a09));
+    g.setColour (juce::Colour (lt ? 0xffcfd5cd : 0xff070a09));
     g.fillRoundedRectangle (headRail, 3.0f);
     // Horizontal milled carrier slot inside the track
-    g.setColour (juce::Colour (0xff121916));
+    g.setColour (juce::Colour (lt ? 0xff2c3430 : 0xff121916));
     g.fillRect (loop.headRailStartX - 6.0f, tapeBotY + 10.0f, (loop.headRailEndX - loop.headRailStartX) + 12.0f, 4.5f);
-    g.setColour (juce::Colour (0xff2b3932));
+    g.setColour (juce::Colour (lt ? 0xff9aa39b : 0xff2b3932));
     g.drawRoundedRectangle (headRail.reduced (0.5f), 3.0f, 1.0f);
 
     // Calibrated perceptual delay scale ticks (matches pow(ms / axisMaxMs, kHeadRailGamma))
@@ -2049,9 +2119,9 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
             tapePath.lineTo (pt);
     }
     tapePath.closeSubPath();
-    g.setColour (juce::Colour (0xff070c0a));
+    g.setColour (juce::Colour (lt ? 0xff222925 : 0xff070c0a));
     g.strokePath (tapePath, juce::PathStrokeType (6.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-    g.setColour (juce::Colour (kRdAccentGreen).withAlpha (0.82f));
+    g.setColour (juce::Colour (kRdAccentGreen).withAlpha (lt ? 0.92f : 0.82f));
     g.strokePath (tapePath, juce::PathStrokeType (2.3f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
     constexpr int kTapeMarks = 42;
@@ -2127,7 +2197,7 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
         g.drawRoundedRectangle (ersBlock, 1.5f, 1.0f);
         g.setColour (juce::Colour (kRdSoloAmber).withAlpha (0.80f));
         g.drawLine (loop.ersX, tapeBotY, loop.ersX, tapeBotY + 4.0f, 1.8f);
-        g.setFont (juce::FontOptions ("Google Sans", 6.8f, juce::Font::bold));
+        g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 6.8f, juce::Font::bold));
         g.setColour (juce::Colour (kRdTextMuted));
         g.drawText ("ERS", juce::Rectangle<float> (loop.ersX - 12.0f, tapeBotY - 12.5f, 24.0f, 9.5f),
                     juce::Justification::centred, false);
@@ -2148,7 +2218,7 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
         g.strokePath (inWire.createPathWithRoundedCorners (6.0f),
                       juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-        g.setFont (juce::FontOptions ("Google Sans", 7.4f, juce::Font::bold));
+        g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 7.4f, juce::Font::bold));
         g.setColour (juce::Colour (kRdTextPrimary));
         g.drawText ("REC", juce::Rectangle<float> (loop.recX - 13.0f, tapeBotY - 13.0f, 26.0f, 10.0f),
                     juce::Justification::centred, false);
@@ -2305,33 +2375,36 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
         }
     }
 
-    // Machined summing node (+) -> OUTPUT (+ optional Verbos Odd / Even global bus badges when loaded)
+    // Machined summing node (+) -> OUTPUT (+ clickable Verbos Odd / Even global bus badges when loaded/missing)
     {
-        const auto& oddSlot = proc.getGlobalSlot (MegaDelayProcessor::kGlobalSlotOdd);
-        const auto& evenSlot = proc.getGlobalSlot (MegaDelayProcessor::kGlobalSlotEven);
-        const bool hasOdd = oddSlot.hasInstance();
-        const bool hasEven = evenSlot.hasInstance();
-        if (hasOdd || hasEven)
+        const float badgeX = juce::jmax (maxTagRight + 4.0f, outCollectPt.x - 42.0f);
+        auto drawBusBadge = [&] (int slotIdx, const char* pfx, float by)
         {
-            const float badgeX = juce::jmax (maxTagRight + 4.0f, outCollectPt.x - 42.0f);
-            if (hasOdd)
+            const auto& slot = proc.getGlobalSlot (slotIdx);
+            const bool hasInst = slot.hasInstance();
+            const bool missing = ! hasInst && slot.isMissing();
+            if (! hasInst && ! missing)
+                return;
+            const juce::String name = hasInst ? slot.getPluginName().substring (0, 10)
+                                              : ("! " + slot.getMissingPluginName().substring (0, 8));
+            const int pillIdx = numBusPillHits;
+            const auto rect = drawTimePillOnConnector (g, { badgeX, by }, juce::String (pfx) + name, hasInst);
+            if (missing || hoveredBusPill == pillIdx)
             {
-                const juce::String lbl = "ODD: " + oddSlot.getPluginName().substring (0, 10);
-                drawTimePillOnConnector (g, { badgeX, juce::jmax (tapeBotY + 46.0f, outCollectPt.y - 24.0f) }, lbl, true);
+                g.setColour (missing ? juce::Colour (kRdSoloAmber) : juce::Colour (kRdTextWhite));
+                g.drawRoundedRectangle (rect.reduced (0.5f), 2.0f, 1.25f);
             }
-            if (hasEven)
-            {
-                const juce::String lbl = "EVEN: " + evenSlot.getPluginName().substring (0, 10);
-                drawTimePillOnConnector (g, { badgeX, juce::jmin (H - 12.0f, outCollectPt.y + 24.0f) }, lbl, true);
-            }
-        }
+            addBusPill (rect, slotIdx);
+        };
+        drawBusBadge (MegaDelayProcessor::kGlobalSlotOdd,  "ODD: ",  juce::jmax (tapeBotY + 46.0f, outCollectPt.y - 24.0f));
+        drawBusBadge (MegaDelayProcessor::kGlobalSlotEven, "EVEN: ", juce::jmin (H - 12.0f,        outCollectPt.y + 24.0f));
     }
 
     g.setColour (juce::Colour (kRdNodeBg));
     g.fillEllipse (outCollectPt.x - sumRadius, outCollectPt.y - sumRadius, sumRadius * 2.0f, sumRadius * 2.0f);
     g.setColour (juce::Colour (kRdAccentGreen));
     g.drawEllipse (outCollectPt.x - sumRadius, outCollectPt.y - sumRadius, sumRadius * 2.0f, sumRadius * 2.0f, 1.4f);
-    g.setFont (juce::FontOptions ("Google Sans", 10.5f, juce::Font::bold));
+    g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 10.5f, juce::Font::bold));
     g.drawText ("+", juce::Rectangle<float> (outCollectPt.x - sumRadius, outCollectPt.y - sumRadius - 0.5f, sumRadius * 2.0f, sumRadius * 2.0f), juce::Justification::centred, false);
     g.drawLine (outCollectPt.x + sumRadius, outCollectPt.y, outArrowTailX - 2.0f, outCollectPt.y, 1.9f);
     drawLs2OutputTerminal (g, outArrowTailX, outCollectPt.y);
@@ -2466,7 +2539,7 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
                                      + "  " + formatMsShort (finfo.delayMs)
                                      + "  " + subTag
                                      + (snapNow ? "  SNAP" : "");
-        g.setFont (juce::FontOptions ("Google Sans", 9.0f, juce::Font::bold));
+        g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 9.0f, juce::Font::bold));
         const float bw = std::ceil (juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), badgeText)) + 14.0f;
         const float bxLo = deckPlate.getX() + 8.0f;
         const float bxHi = juce::jmax (bxLo, deckPlate.getRight() - bw - 8.0f);
@@ -2474,7 +2547,7 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
         const float by = juce::jmax (tapeTopY + 12.0f, finfo.headTapePt.y - 36.0f);
         const juce::Rectangle<float> callout (bx, by, bw, 18.0f);
 
-        g.setColour (juce::Colour (0xff0a0f0d).withAlpha (0.95f));
+        g.setColour (juce::Colour (lt ? 0xfff3f5f0 : 0xff0a0f0d).withAlpha (0.96f));
         g.fillRoundedRectangle (callout, 3.0f);
         const auto accent = snapNow ? juce::Colour (kRdSoloAmber) : juce::Colour (kRdAccentGreen);
         g.setColour (accent);
@@ -2492,7 +2565,7 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
 
         // Card-docked clickable MS tab (never overlaps card center -> tap rename click stays unobstructed!)
         const juce::String msStr = formatMsShort (info.delayMs);
-        g.setFont (juce::FontOptions ("Google Sans", (tabH >= 13.0f) ? 8.4f : 7.4f, juce::Font::bold));
+        g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), (tabH >= 13.0f) ? 8.4f : 7.4f, juce::Font::bold));
         const float textW = std::ceil (juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), msStr)) + 10.0f;
         const float tabW = juce::jlimit (44.0f, info.box.getWidth() - 4.0f, textW);
         const juce::Rectangle<float> tabRect (info.box.getCentreX() - tabW * 0.5f,
@@ -2502,7 +2575,7 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
         const bool pillHot = (hoveredPill == numPillHits);
         const bool isFree = proc.isTapUsingFreeTime (i);
 
-        g.setColour (juce::Colour (pillHot ? 0xff1e2d26 : 0xff0d1310));
+        g.setColour (juce::Colour (lt ? (pillHot ? 0xffd8e6de : 0xffeef0eb) : (pillHot ? 0xff1e2d26 : 0xff0d1310)));
         g.fillRoundedRectangle (tabRect, 2.0f);
         g.setColour ((info.audible ? juce::Colour (kRdAccentGreen) : juce::Colour (kRdRim))
                          .withAlpha (pillHot || cardHot ? 0.95f : (isFree ? 0.72f : 0.45f)));
@@ -2525,7 +2598,7 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
     // Subtle Dieter Rams micro-legend along the bottom glass margin
     if (H >= 320.0f && W >= 540.0f)
     {
-        g.setFont (juce::FontOptions ("Google Sans", 7.8f, juce::Font::bold));
+        g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 7.8f, juce::Font::bold));
         g.setColour (juce::Colour (kRdTextMuted).withAlpha (0.62f));
         g.drawText ("DRAG HEADS: TIME   |   SHIFT: SNAP   |   CLICK MS: EDIT   |   SHIFT-CLICK MS: QUANTIZE   |   DRAG CARD: LEVEL",
                     juce::Rectangle<float> (18.0f, H - 17.0f, W - 36.0f, 11.0f),
@@ -2544,20 +2617,22 @@ void RoutingDiagram::resized()
 void RoutingDiagram::mouseMove (const juce::MouseEvent& e)
 {
     const int head = hitTestTapeHead (e.position);
-    const int pill = head >= 0 ? -1 : hitTestTimePill (e.position);
-    const int hit  = (pill >= 0 || head >= 0) ? -1 : hitTestTapNode (e.position);
+    const int bus  = head >= 0 ? -1 : hitTestBusPill (e.position);
+    const int pill = (head >= 0 || bus >= 0) ? -1 : hitTestTimePill (e.position);
+    const int hit  = (pill >= 0 || head >= 0 || bus >= 0) ? -1 : hitTestTapNode (e.position);
     if (head >= 0)
         setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
-    else if (pill >= 0)
+    else if (pill >= 0 || bus >= 0)
         setMouseCursor (juce::MouseCursor::PointingHandCursor);
     else
         setMouseCursor (juce::MouseCursor::NormalCursor);
 
-    if (hit != hoveredTap || pill != hoveredPill || head != hoveredHead)
+    if (hit != hoveredTap || pill != hoveredPill || head != hoveredHead || bus != hoveredBusPill)
     {
         hoveredTap = hit;
         hoveredPill = pill;
         hoveredHead = head;
+        hoveredBusPill = bus;
         repaint();
     }
 }
@@ -2565,11 +2640,12 @@ void RoutingDiagram::mouseMove (const juce::MouseEvent& e)
 void RoutingDiagram::mouseExit (const juce::MouseEvent&)
 {
     setMouseCursor (juce::MouseCursor::NormalCursor);
-    if (hoveredTap != -1 || hoveredPill != -1 || hoveredHead != -1)
+    if (hoveredTap != -1 || hoveredPill != -1 || hoveredHead != -1 || hoveredBusPill != -1)
     {
         hoveredTap = -1;
         hoveredPill = -1;
         hoveredHead = -1;
+        hoveredBusPill = -1;
         repaint();
     }
 }
@@ -2609,6 +2685,17 @@ void RoutingDiagram::mouseDown (const juce::MouseEvent& e)
         dragThresholdMet = false;
         mouseDownPos = e.position;
         repaint();
+        return;
+    }
+
+    pressedBusPill = hitTestBusPill (e.position);
+    if (pressedBusPill >= 0)
+    {
+        pressedPill = -1;
+        activeTap = -1;
+        hoveredTap = -1;
+        draggingHeadTap = -1;
+        dragThresholdMet = false;
         return;
     }
 
@@ -2688,6 +2775,19 @@ void RoutingDiagram::mouseUp (const juce::MouseEvent& e)
 {
     if (e.mods.isPopupMenu() || e.mods.isRightButtonDown())
         return;
+
+    if (pressedBusPill >= 0)
+    {
+        const int bus = pressedBusPill;
+        pressedBusPill = -1;
+        if (bus < numBusPillHits && hitTestBusPill (e.position) == bus && ! e.mouseWasDraggedSinceMouseDown())
+        {
+            const int slotIdx = busPillHits[static_cast<size_t> (bus)].globalSlotIndex;
+            if (slotIdx >= 0 && onOpenGlobalSlot != nullptr)
+                onOpenGlobalSlot (slotIdx);
+        }
+        return;
+    }
 
     if (pressedPill >= 0)
     {

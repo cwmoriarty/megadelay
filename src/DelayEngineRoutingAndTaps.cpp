@@ -559,6 +559,35 @@ float Layer2Routing::getCurrentDelaySamples (int tapIndex) const noexcept
     return delaySmoothersL[static_cast<size_t> (tapIndex)].getCurrentValue();
 }
 
+void Layer2Routing::advanceMutedTap (int tapIndex, float targetDelaySamplesL, float targetDelaySamplesR, int numSamples) noexcept
+{
+    if (tapIndex < 0 || tapIndex >= kNumTaps || numSamples <= 0)
+        return;
+    const auto idx = static_cast<size_t> (tapIndex);
+    auto& smoothL = delaySmoothersL[idx];
+    auto& smoothR = delaySmoothersR[idx];
+    if (needsDelaySnap[idx])
+    {
+        smoothL.setCurrentAndTargetValue (targetDelaySamplesL);
+        smoothR.setCurrentAndTargetValue (targetDelaySamplesR);
+        fadeHeadAL[idx] = targetDelaySamplesL;
+        fadeHeadAR[idx] = targetDelaySamplesR;
+        fadeActive[idx] = false;
+        needsDelaySnap[idx] = false;
+    }
+    else
+    {
+        smoothL.setTargetValue (targetDelaySamplesL);
+        smoothR.setTargetValue (targetDelaySamplesR);
+        smoothL.skip (numSamples);
+        smoothR.skip (numSamples);
+        fadeHeadAL[idx] = smoothL.getCurrentValue();
+        fadeHeadAR[idx] = smoothR.getCurrentValue();
+        fadeActive[idx] = false;
+    }
+    serialBlendSmoothers[idx].skip (numSamples);
+}
+
 //==============================================================================
 // Layer3TapStrip
 //==============================================================================
@@ -951,6 +980,152 @@ void Layer3TapStrip::processPlayheadPitchAndReverse (juce::AudioBuffer<float>& b
     const double smoothSearchRad = juce::jmax (192.0, sampleRate * (720.0 / 48000.0));
     const double smoothMinD = 48.0;
     const double smoothMaxD = static_cast<double> (bufLen) - 96.0 - 32.0;
+
+    // Dedicated hoisted branch-free Smooth WSOLA fast loop (playheadPitchMode == 3, !transientReverse, !hasDetune)
+    const double signedBaseL = reverse ? -ratioL : ratioL;
+    const double signedBaseR = reverse ? -ratioR : ratioR;
+    if (playheadPitchMode == 3 && ! transientReverse && ! hasDetune && std::abs (signedBaseR - signedBaseL) < 1.0e-9)
+    {
+        const double stepL = 1.0 - signedBaseL;
+        const double span = std::abs (stepL) * smoothWin;
+        const double loBase = smoothMinD + (stepL < 0.0 ? span : 0.0);
+        const double hiBase = juce::jmax (loBase, smoothMaxD - (stepL > 0.0 ? span : 0.0));
+        const double baseTarget = (stepL > 0.0)
+                                      ? juce::jlimit (loBase, hiBase, smoothMinD + smoothSearchRad + 64.0)
+                                      : juce::jlimit (loBase, hiBase, smoothMinD + span + smoothSearchRad + 64.0);
+        const double matchLo = juce::jmax (loBase, baseTarget - smoothSearchRad);
+        const double matchHi = juce::jmin (hiBase, baseTarget + smoothSearchRad);
+
+        auto findMatchFast = [gL, bufLen, bufMask, smoothMinD, smoothMaxD, baseTarget, matchLo, matchHi] (int wp, double refD) noexcept -> double
+        {
+            if (matchLo >= matchHi)
+                return juce::jlimit (smoothMinD, smoothMaxD, baseTarget);
+            const int loI = static_cast<int> (std::ceil (matchLo));
+            const int hiI = static_cast<int> (std::floor (matchHi));
+            const int refInt = juce::jlimit (0, bufLen - 72, static_cast<int> (refD));
+            float refProbe[16];
+            for (int j = 0; j < 16; ++j)
+                refProbe[j] = gL[(wp - (refInt + (j << 2))) & bufMask];
+
+            auto evalCand = [gL, bufMask, wp, &refProbe] (int cand) noexcept -> float
+            {
+                const int newestIdx = (wp - cand) & bufMask;
+                if (newestIdx >= 60)
+                {
+                   #if MEGADELAY_NEON
+                    float32x4_t vErr = vdupq_n_f32 (0.0f);
+                    for (int j = 0; j < 16; j += 4)
+                    {
+                        const int base = newestIdx - (j << 2);
+                        const float32x4_t vc = { gL[base], gL[base - 4], gL[base - 8], gL[base - 12] };
+                        const float32x4_t vr = vld1q_f32 (refProbe + j);
+                        vErr = vaddq_f32 (vErr, vabdq_f32 (vc, vr));
+                    }
+                    return vaddvq_f32 (vErr);
+                   #elif MEGADELAY_SSE2
+                    __m128 vErr = _mm_setzero_ps();
+                    const __m128 vSignMask = _mm_set1_ps (-0.0f);
+                    for (int j = 0; j < 16; j += 4)
+                    {
+                        const int base = newestIdx - (j << 2);
+                        const __m128 vc = _mm_setr_ps (gL[base], gL[base - 4], gL[base - 8], gL[base - 12]);
+                        const __m128 vr = _mm_loadu_ps (refProbe + j);
+                        vErr = _mm_add_ps (vErr, _mm_andnot_ps (vSignMask, _mm_sub_ps (vc, vr)));
+                    }
+                    __m128 s2 = _mm_add_ps (vErr, _mm_movehl_ps (vErr, vErr));
+                    s2 = _mm_add_ss (s2, _mm_shuffle_ps (s2, s2, 1));
+                    return _mm_cvtss_f32 (s2);
+                   #else
+                    float e = 0.0f;
+                    for (int j = 0; j < 16; ++j)
+                        e += std::abs (gL[newestIdx - (j << 2)] - refProbe[j]);
+                    return e;
+                   #endif
+                }
+                float e = 0.0f;
+                for (int j = 0; j < 16; ++j)
+                    e += std::abs (gL[(wp - (cand + (j << 2))) & bufMask] - refProbe[j]);
+                return e;
+            };
+
+            int bestI = juce::jlimit (loI, juce::jmax (loI, hiI), static_cast<int> (baseTarget));
+            float bestE = 1.0e18f;
+            for (int cand = loI; cand <= hiI; cand += 8)
+            {
+                const float e = evalCand (cand);
+                if (e < bestE) { bestE = e; bestI = cand; }
+            }
+            const int rLo = juce::jmax (loI, bestI - 6);
+            const int rHi = juce::jmin (hiI, bestI + 6);
+            for (int cand = rLo; cand <= rHi; ++cand)
+            {
+                const float e = evalCand (cand);
+                if (e < bestE) { bestE = e; bestI = cand; }
+            }
+            return static_cast<double> (bestI);
+        };
+
+        double curPhase = grainPhaseL;
+        double dA = smoothDelayAL;
+        double dB = smoothDelayBL;
+        if (lastPlayheadPitchMode != 3 || dA < smoothMinD || dA > smoothMaxD || dB < smoothMinD || dB > smoothMaxD)
+        {
+            dA = baseTarget;
+            dB = baseTarget;
+        }
+        int wp = grainWritePos;
+        int chunkOff = 0;
+        float aaChunkL[kMaxInternalChunk];
+        float aaChunkR[kMaxInternalChunk];
+        while (chunkOff < numSamples)
+        {
+            const int chunkN = juce::jmin (kMaxInternalChunk, numSamples - chunkOff);
+            const float* srcL = ioL + chunkOff;
+            const float* srcR = ioR + chunkOff;
+            if (needPreAa)
+            {
+                std::copy (srcL, srcL + chunkN, aaChunkL);
+                std::copy (srcR, srcR + chunkN, aaChunkR);
+                pitchAaFilter.processLowpass (aaChunkL, aaChunkR, chunkN, true);
+                srcL = aaChunkL;
+                srcR = aaChunkR;
+            }
+            float* dstL = ioL + chunkOff;
+            float* dstR = ioR + chunkOff;
+            for (int k = 0; k < chunkN; ++k)
+            {
+                gL[wp] = srcL[k];
+                gR[wp] = srcR[k];
+
+                const double prevP = curPhase;
+                curPhase += invSmoothWin;
+                const bool wrapA = (curPhase >= 1.0);
+                if (wrapA) curPhase -= 1.0;
+                const bool wrapB = (prevP < 0.5 && curPhase >= 0.5);
+
+                dA = juce::jlimit (smoothMinD, smoothMaxD, dA + stepL);
+                dB = juce::jlimit (smoothMinD, smoothMaxD, dB + stepL);
+                if (wrapA) dA = findMatchFast (wp, dB);
+                if (wrapB) dB = findMatchFast (wp, dA);
+
+                const float wA = fastHannSq01 (curPhase);
+                const float wB = 1.0f - wA;
+                float aL, aR, bL, bR;
+                readGrainCubicStereo (gL, gR, wp, dA, aL, aR);
+                readGrainCubicStereo (gL, gR, wp, dB, bL, bR);
+                dstL[k] = aL * wA + bL * wB;
+                dstR[k] = aR * wA + bR * wB;
+                wp = (wp + 1) & bufMask;
+            }
+            chunkOff += chunkN;
+        }
+        grainWritePos = wp;
+        grainPhaseL = grainPhaseR = curPhase;
+        smoothDelayAL = smoothDelayAR = dA;
+        smoothDelayBL = smoothDelayBR = dB;
+        lastPlayheadPitchMode = 3;
+        return;
+    }
 
     // Pre-filter input into chunked scratch only when upward pitch-shifting so the circular grain ring is bandlimited
     int chunkOff = 0;
@@ -1384,17 +1559,67 @@ void Layer3TapStrip::processAllpassDispersion (juce::AudioBuffer<float>& buf, in
                 float* sL = sigL + done;
                 float* sR = sigR + done;
                #if MEGADELAY_NEON
-                const float32x2_t vg = vdup_n_f32 (gCoeff);
-                for (int k = 0; k < run; ++k)
+                // Every allpass stage delay len >= 12 samples -> 4 consecutive samples have zero feedback dependency!
+                const float32x4_t vg4 = vdupq_n_f32 (gCoeff);
+                int k = 0;
+                for (; k + 4 <= run; k += 4)
                 {
-                    const float32x2_t vd = { pL[k], pR[k] };
-                    const float32x2_t vs = { sL[k], sR[k] };
-                    const float32x2_t vv = vfms_f32 (vs, vd, vg);
-                    const float32x2_t vo = vfma_f32 (vd, vv, vg);
-                    pL[k] = vget_lane_f32 (vv, 0);
-                    pR[k] = vget_lane_f32 (vv, 1);
-                    sL[k] = vget_lane_f32 (vo, 0);
-                    sR[k] = vget_lane_f32 (vo, 1);
+                    const float32x4_t vdL = vld1q_f32 (pL + k);
+                    const float32x4_t vsL = vld1q_f32 (sL + k);
+                    const float32x4_t vvL = vfmsq_f32 (vsL, vdL, vg4);
+                    const float32x4_t voL = vfmaq_f32 (vdL, vvL, vg4);
+                    vst1q_f32 (pL + k, vvL);
+                    vst1q_f32 (sL + k, voL);
+
+                    const float32x4_t vdR = vld1q_f32 (pR + k);
+                    const float32x4_t vsR = vld1q_f32 (sR + k);
+                    const float32x4_t vvR = vfmsq_f32 (vsR, vdR, vg4);
+                    const float32x4_t voR = vfmaq_f32 (vdR, vvR, vg4);
+                    vst1q_f32 (pR + k, vvR);
+                    vst1q_f32 (sR + k, voR);
+                }
+                for (; k < run; ++k)
+                {
+                    const float dL = pL[k];
+                    const float vL = sL[k] - gCoeff * dL;
+                    pL[k] = vL;
+                    sL[k] = dL + gCoeff * vL;
+
+                    const float dR = pR[k];
+                    const float vR = sR[k] - gCoeff * dR;
+                    pR[k] = vR;
+                    sR[k] = dR + gCoeff * vR;
+                }
+               #elif MEGADELAY_SSE2
+                const __m128 vg4 = _mm_set1_ps (gCoeff);
+                int k = 0;
+                for (; k + 4 <= run; k += 4)
+                {
+                    const __m128 vdL = _mm_loadu_ps (pL + k);
+                    const __m128 vsL = _mm_loadu_ps (sL + k);
+                    const __m128 vvL = _mm_sub_ps (vsL, _mm_mul_ps (vdL, vg4));
+                    const __m128 voL = _mm_add_ps (vdL, _mm_mul_ps (vvL, vg4));
+                    _mm_storeu_ps (pL + k, vvL);
+                    _mm_storeu_ps (sL + k, voL);
+
+                    const __m128 vdR = _mm_loadu_ps (pR + k);
+                    const __m128 vsR = _mm_loadu_ps (sR + k);
+                    const __m128 vvR = _mm_sub_ps (vsR, _mm_mul_ps (vdR, vg4));
+                    const __m128 voR = _mm_add_ps (vdR, _mm_mul_ps (vvR, vg4));
+                    _mm_storeu_ps (pR + k, vvR);
+                    _mm_storeu_ps (sR + k, voR);
+                }
+                for (; k < run; ++k)
+                {
+                    const float dL = pL[k];
+                    const float vL = sL[k] - gCoeff * dL;
+                    pL[k] = vL;
+                    sL[k] = dL + gCoeff * vL;
+
+                    const float dR = pR[k];
+                    const float vR = sR[k] - gCoeff * dR;
+                    pR[k] = vR;
+                    sR[k] = dR + gCoeff * vR;
                 }
                #else
                 for (int k = 0; k < run; ++k)
@@ -1529,14 +1754,14 @@ void Layer3TapStrip::processBlock (juce::AudioBuffer<float>& stereoBuffer,
     if (n <= 0)
         return;
 
-    sanitizeBlockIfNeeded (stereoBuffer.getWritePointer (0), stereoBuffer.getWritePointer (1), n);
+    const float inPeak = sanitizeBlockIfNeeded (stereoBuffer.getWritePointer (0), stereoBuffer.getWritePointer (1), n);
 
     constexpr float kSleepThresholdLin = 1.0e-4f; // -80 dBFS
-    const bool needInputRms = autoSleepEnabled || (envFollowTarget > 0) || (tapModTarget > 0 && tapModWave == 2);
-    const float inRms = needInputRms ? computeRms (stereoBuffer, n) : 0.0f;
+    const bool needEnvRms = (envFollowTarget > 0) || (tapModTarget > 0 && tapModWave == 2);
+    const float inRms = needEnvRms ? computeRms (stereoBuffer, n) : inPeak;
 
     // Update Verbos-style per-tap envelope follower (smooth attack ~5 ms, release ~120 ms)
-    if (envFollowTarget > 0 || (tapModTarget > 0 && tapModWave == 2))
+    if (needEnvRms)
     {
         if (cachedEnvBlockLen != n)
         {
@@ -1551,7 +1776,7 @@ void Layer3TapStrip::processBlock (juce::AudioBuffer<float>& stereoBuffer,
         envelopeLevel.store (envFollowState, std::memory_order_relaxed);
     }
 
-    if (! autoSleepEnabled || inRms >= kSleepThresholdLin)
+    if (! autoSleepEnabled || inPeak >= kSleepThresholdLin)
     {
         sleeping.store (false, std::memory_order_release);
         silentSamples = 0;
@@ -1891,15 +2116,22 @@ void Layer3TapStrip::processBlock (juce::AudioBuffer<float>& stereoBuffer,
     }
     lastChanMode = chanMode;
 
-    // 6. Auto-sleep check (in + out < -80dB for 500ms)
+    // 6. Auto-sleep check (in + out < -80dB for 500ms; skip post-RMS scan completely whenever input is active!)
     if (autoSleepEnabled)
     {
-        const float outRms = computeRms (stereoBuffer, n);
-        if (inRms < kSleepThresholdLin && outRms < kSleepThresholdLin)
+        if (inPeak < kSleepThresholdLin)
         {
-            silentSamples += n;
-            if (silentSamples >= static_cast<int> (sampleRate * 0.5))
-                sleeping.store (true, std::memory_order_release);
+            const float outRms = computeRms (stereoBuffer, n);
+            if (outRms < kSleepThresholdLin)
+            {
+                silentSamples += n;
+                if (silentSamples >= static_cast<int> (sampleRate * 0.5))
+                    sleeping.store (true, std::memory_order_release);
+            }
+            else
+            {
+                silentSamples = 0;
+            }
         }
         else
         {
@@ -1907,7 +2139,27 @@ void Layer3TapStrip::processBlock (juce::AudioBuffer<float>& stereoBuffer,
         }
     }
 
-    // 7. Phase, Pan, Gain, Mute + Output Peak Capture
+    // 7. Phase, C1-Smooth Cosine Stereo Balance Pan, Gain, Mute + Output Peak Capture
+    auto calcSmoothPanGains = [] (float p, float& outLScale, float& outRScale) noexcept
+    {
+        const float ap = std::abs (p);
+        if (ap < 1.0e-5f)
+        {
+            outLScale = 1.0f;
+            outRScale = 1.0f;
+            return;
+        }
+        float opp = 0.0f;
+        if (ap < 0.9999f)
+        {
+            const float a = ap * 1.57079633f;
+            const float a2 = a * a;
+            opp = juce::jlimit (0.0f, 1.0f, 1.0f - a2 * (0.5f - a2 * (0.04166667f - a2 * 0.00138889f)));
+        }
+        if (p >= 0.0f) { outLScale = opp;  outRScale = 1.0f; }
+        else           { outLScale = 1.0f; outRScale = opp;  }
+    };
+
     const float phaseSign = phaseFlip ? -1.0f : 1.0f;
     float* l = stereoBuffer.getWritePointer (0);
     float* r = stereoBuffer.getWritePointer (1);
@@ -1918,9 +2170,10 @@ void Layer3TapStrip::processBlock (juce::AudioBuffer<float>& stereoBuffer,
     if (! smoothGain.isSmoothing() && ! smoothPan.isSmoothing())
     {
         const float g = smoothGain.getCurrentValue() * phaseSign;
-        const float p = smoothPan.getCurrentValue();
-        const float gL = g * juce::jlimit (0.0f, 1.0f, 1.0f - p);
-        const float gR = g * juce::jlimit (0.0f, 1.0f, 1.0f + p);
+        float panL = 1.0f, panR = 1.0f;
+        calcSmoothPanGains (smoothPan.getCurrentValue(), panL, panR);
+        const float gL = g * panL;
+        const float gR = g * panR;
         if (! captureCleanPreVst)
         {
             for (int i = 0; i < n; ++i)
@@ -1953,9 +2206,10 @@ void Layer3TapStrip::processBlock (juce::AudioBuffer<float>& stereoBuffer,
         for (int i = 0; i < n; ++i)
         {
             const float g = smoothGain.getNextValue() * phaseSign;
-            const float p = smoothPan.getNextValue();
-            const float gL = g * juce::jlimit (0.0f, 1.0f, 1.0f - p);
-            const float gR = g * juce::jlimit (0.0f, 1.0f, 1.0f + p);
+            float panL = 1.0f, panR = 1.0f;
+            calcSmoothPanGains (smoothPan.getNextValue(), panL, panR);
+            const float gL = g * panL;
+            const float gR = g * panR;
 
             const float outL = Layer4Safety::sanitizeSample (l[i]) * gL;
             const float outR = Layer4Safety::sanitizeSample (r[i]) * gR;

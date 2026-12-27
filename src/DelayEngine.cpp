@@ -209,10 +209,11 @@ void Layer1Clock::prepare (double sr, int maxBlock)
     dryBuffer.setSize (2, totalSize, false, true, false);
     fbBuffer.setSize (2, totalSize, false, true, false);
     sumRing.assign (static_cast<size_t> (totalSize) * 2u, 0.0f);
-    freezeLoopBuf.setSize (2, totalSize, false, true, false);
+    freezeLoopBuf.reclaimRetiredOffThread();
+    freezeLoopBuf.setSpec (2, totalSize, sampleRate);
     dryBuffer.clear();
     fbBuffer.clear();
-    freezeLoopBuf.clear();
+    freezeLoopBuf.clearAudioThread();
     modLagPerSample.assign (static_cast<size_t> (safeMaxBlock) + 16u, 0.0f);
     modLagPerSampleR.assign (static_cast<size_t> (safeMaxBlock) + 16u, 0.0f);
     lastFeedbackMono.assign (static_cast<size_t> (safeMaxBlock) + 16u, 0.0f);
@@ -426,15 +427,17 @@ float Layer1Clock::shapePreampSample (float x, int channel, int model, float dri
         return in;
 
     const size_t c = static_cast<size_t> (channel & 1);
-    const float driven = in * driveGain;
+    // Authentic analog stereo component tolerance (~1.8% R/L variance) on vintage models; Clean stays bit-identical.
+    const float chTol = (model > 0 && c == 1) ? 1.018f : 1.0f;
+    const float driven = in * driveGain * chTol;
     const float comp = invSqrtDrive;
 
     switch (model)
     {
         case 1: // EP-3 FET (asymmetric warm even-order saturation, DC-compensated, ADAA1 antialiased)
         {
-            constexpr float kBias = 0.09f;
-            static const float dcRef = std::tanh (kBias);
+            const float kBias = (c == 1) ? 0.095f : 0.088f;
+            const float dcRef = (c == 1) ? 0.0947147f : 0.0877736f; // std::tanh(kBias)
             return (preampAdaaTanh[c].process (driven * 1.06f + kBias) - dcRef) * comp;
         }
         case 2: // DMM Analog BBD input drive (ADAA1 algebraic soft clip)
@@ -472,7 +475,8 @@ float Layer1Clock::processDacSample (float x, int ch, int dacModel) noexcept
             // Hot hits compress HF bandwidth via magnetic self-erasure; quiet tails stay open
             if ((tapeDynTick[c]++ & 15u) == 0u)
             {
-                const float dynCutHz = juce::jlimit (3600.0f, 11500.0f, 11500.0f / (1.0f + 1.85f * tapeFluxEnv[c]));
+                const float chCutScale = (c == 1) ? 1.032f : 0.984f;
+                const float dynCutHz = juce::jlimit (3500.0f, 12000.0f, (11500.0f * chCutScale) / (1.0f + 1.85f * tapeFluxEnv[c]));
                 cachedTapeDynC[c] = juce::jlimit (0.05f, 0.96f,
                                                   static_cast<float> (1.0 - std::exp (-juce::MathConstants<double>::twoPi
                                                                                       * static_cast<double> (dynCutHz) / sampleRate)));
@@ -547,21 +551,24 @@ float Layer1Clock::processDacSample (float x, int ch, int dacModel) noexcept
             clockLpState[c] += dac8BitCoeff * (q - clockLpState[c]);
             return Layer4Safety::sanitizeSample (clockLpState[c]);
         }
-        case 8: // PT2399 Lo-Fi CMOS Echo (ADAA1 gritty saturation + dark 2.9 kHz noise)
+        case 8: // PT2399 Lo-Fi CMOS Echo (ADAA1 gritty saturation + dark 2.9 kHz noise + analog R/L trim)
         {
-            const float sat = dacAdaaTanh[c].process (s * 1.48f) + 0.0022f * nextWhiteNoise();
+            const float sat = dacAdaaTanh[c].process (s * ((c == 1) ? 1.50f : 1.46f)) + 0.0022f * nextWhiteNoise();
             constexpr float kPtLevels = 320.0f;
             const float q = std::round (sat * kPtLevels) / kPtLevels;
-            clockLpState[c] += dacPtCoeff * (q - clockLpState[c]);
+            const float ptC = juce::jlimit (0.02f, 0.95f, dacPtCoeff * ((c == 1) ? 1.035f : 0.975f));
+            clockLpState[c] += ptC * (q - clockLpState[c]);
             return Layer4Safety::sanitizeSample (clockLpState[c] * 1.05f);
         }
-        case 9: // Tel-Ray / OBNE Black Fountain Oil Can (warm resonant bandpass + ADAA1 charge saturation)
+        case 9: // Tel-Ray / Oil Can (warm resonant bandpass + ADAA1 charge saturation + stereo cavity tolerance)
         {
-            oilCanHp[c] += dacOilHpCoeff * (s - oilCanHp[c]);
+            const float hpC = juce::jlimit (0.005f, 0.90f, dacOilHpCoeff * ((c == 1) ? 0.965f : 1.025f));
+            const float lpC = juce::jlimit (0.02f,  0.95f, dacOilLpCoeff * ((c == 1) ? 1.032f : 0.978f));
+            oilCanHp[c] += hpC * (s - oilCanHp[c]);
             const float hpOut = s - oilCanHp[c];
             const float driven = dacAdaaTanh[c].process ((hpOut - 0.18f * oilCanBp[c]) * 1.24f);
-            oilCanBp[c] += dacOilLpCoeff * (driven - oilCanBp[c]);
-            clockLpState[c] += dacOilLpCoeff * (oilCanBp[c] - clockLpState[c]);
+            oilCanBp[c] += lpC * (driven - oilCanBp[c]);
+            clockLpState[c] += lpC * (oilCanBp[c] - clockLpState[c]);
             return Layer4Safety::sanitizeSample (clockLpState[c] * 1.18f);
         }
         default:
@@ -634,7 +641,10 @@ void Layer1Clock::beginBlock (const float* dryL,
                  std::abs (vR) > 0.95f ? fastTanh (vR) : vR };
     };
 
-    if (preFreezeActive && ! wasFrozen && freezeLoopBuf.getNumSamples() >= totalSize)
+    auto* freezeBufPtr = preFreezeActive ? freezeLoopBuf.getAudioThread() : freezeLoopBuf.peekAudioThread();
+    const bool hasFreezeBuf = (freezeBufPtr != nullptr && freezeBufPtr->getNumSamples() >= totalSize);
+
+    if (preFreezeActive && ! wasFrozen && hasFreezeBuf)
     {
         freezeLoopLen = juce::jlimit (64, totalSize - 8, juce::roundToInt (freezeLoopSamples));
         int anchor = writePos - freezeLoopLen;
@@ -676,8 +686,8 @@ void Layer1Clock::beginBlock (const float* dryL,
         }
     }
 
-    float* flL = (freezeLoopBuf.getNumSamples() >= totalSize) ? freezeLoopBuf.getWritePointer (0) : nullptr;
-    float* flR = (freezeLoopBuf.getNumSamples() >= totalSize) ? freezeLoopBuf.getWritePointer (1) : nullptr;
+    float* flL = hasFreezeBuf ? freezeBufPtr->getWritePointer (0) : nullptr;
+    float* flR = hasFreezeBuf ? freezeBufPtr->getWritePointer (1) : nullptr;
 
     // Incremental bounded copy (4x audio rate) moves freeze history into freezeLoopBuf before writePos wraps,
     // avoiding a multi-MB synchronous stall on the first frozen chunk while keeping random access exact.
@@ -1817,11 +1827,15 @@ void Layer1Clock::processPostFxLooper (juce::AudioBuffer<float>& wetBuffer,
                                        float shThreshold,
                                        const LoopMemoryConfig& loopMem) noexcept
 {
-    if (totalSize <= 16 || numSamples <= 0 || freezeLoopBuf.getNumSamples() < totalSize)
+    if (totalSize <= 16 || numSamples <= 0)
         return;
 
-    float* flL = freezeLoopBuf.getWritePointer (0);
-    float* flR = freezeLoopBuf.getWritePointer (1);
+    auto* freezeBufPtr = freezeEnabled ? freezeLoopBuf.getAudioThread() : freezeLoopBuf.peekAudioThread();
+    if (freezeBufPtr == nullptr || freezeBufPtr->getNumSamples() < totalSize)
+        return;
+
+    float* flL = freezeBufPtr->getWritePointer (0);
+    float* flR = freezeBufPtr->getWritePointer (1);
     float* wL = wetBuffer.getWritePointer (0);
     float* wR = wetBuffer.getWritePointer (1);
 

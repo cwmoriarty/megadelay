@@ -124,14 +124,15 @@ void CooperTimeCubeWaveguide::prepare (double sampleRate)
 {
     sr = sampleRate > 0.0 ? sampleRate : 48000.0;
     ringSize = juce::jmax (2048, static_cast<int> (std::ceil (sr * 0.064)) + 32);
-    ring.setSize (2, ringSize, false, true, false);
+    ring.reclaimRetiredOffThread();
+    ring.setSpec (2, ringSize, sr);
     preEmphBiquad.setPeaking (sr, 2400.0f, 1.15f, 4.5f);
     reset();
 }
 
 void CooperTimeCubeWaveguide::reset() noexcept
 {
-    ring.clear();
+    ring.clearAudioThread();
     writeIdx = 0;
     for (auto& ch : apState)
         ch.fill (0.0f);
@@ -142,8 +143,11 @@ void CooperTimeCubeWaveguide::reset() noexcept
 void CooperTimeCubeWaveguide::processBlock (juce::AudioBuffer<float>& buffer, int numSamples, int mode, float mix) noexcept
 {
     const float safeMix = juce::jlimit (0.0f, 1.0f, mix);
-    if (numSamples <= 0 || mode <= 0 || safeMix <= 0.0005f
-        || ringSize < 32 || ring.getNumChannels() < 2 || ring.getNumSamples() < ringSize)
+    if (numSamples <= 0 || mode <= 0 || safeMix <= 0.0005f || ringSize < 32)
+        return;
+
+    auto* ringBuf = ring.getAudioThread();
+    if (ringBuf == nullptr || ringBuf->getNumChannels() < 2 || ringBuf->getNumSamples() < ringSize)
         return;
 
     float delayMsL = 16.0f;
@@ -164,8 +168,8 @@ void CooperTimeCubeWaveguide::processBlock (juce::AudioBuffer<float>& buffer, in
 
     auto* outL = buffer.getWritePointer (0);
     auto* outR = buffer.getNumChannels() > 1 ? buffer.getWritePointer (1) : nullptr;
-    auto* rL = ring.getWritePointer (0);
-    auto* rR = ring.getWritePointer (1);
+    auto* rL = ringBuf->getWritePointer (0);
+    auto* rR = ringBuf->getWritePointer (1);
 
     for (int i = 0; i < numSamples; ++i)
     {
@@ -216,14 +220,15 @@ void AbbeyRoadAdtSteed::prepare (double sampleRate)
     const int la = juce::jmax (16, static_cast<int> (std::round (sr * 0.025)));
     lookaheadSamples.store (la, std::memory_order_release);
     ringSize = juce::jmax (4096, la * 3 + 256);
-    ring.setSize (2, ringSize, false, true, false);
+    ring.reclaimRetiredOffThread();
+    ring.setSpec (2, ringSize, sr);
     rs127Bell.setPeaking (sr, 3200.0f, 1.8f, 6.0f);
     reset();
 }
 
 void AbbeyRoadAdtSteed::reset() noexcept
 {
-    ring.clear();
+    ring.clearAudioThread();
     writeIdx = 0;
     lfoPhase = 0.0;
     steedHp = { 0.0f, 0.0f };
@@ -240,7 +245,11 @@ void AbbeyRoadAdtSteed::processDryAndAdt (juce::AudioBuffer<float>& dryBuf,
                                           float steedEqAmt) noexcept
 {
     const int la = lookaheadSamples.load (std::memory_order_acquire);
-    if (numSamples <= 0 || ringSize < la + 8 || ring.getNumChannels() < 2 || ring.getNumSamples() < ringSize)
+    if (numSamples <= 0 || ringSize < la + 8)
+        return;
+
+    auto* ringBuf = ring.getAudioThread();
+    if (ringBuf == nullptr || ringBuf->getNumChannels() < 2 || ringBuf->getNumSamples() < ringSize)
         return;
 
     const float baseOffsetSamp = static_cast<float> (juce::jlimit (-24.0f, 24.0f, offsetMs) * 0.001 * sr);
@@ -252,8 +261,8 @@ void AbbeyRoadAdtSteed::processDryAndAdt (juce::AudioBuffer<float>& dryBuf,
     auto* dR = dryBuf.getWritePointer (1);
     auto* aL = adtOutBuf.getWritePointer (0);
     auto* aR = adtOutBuf.getWritePointer (1);
-    auto* rL = ring.getWritePointer (0);
-    auto* rR = ring.getWritePointer (1);
+    auto* rL = ringBuf->getWritePointer (0);
+    auto* rR = ringBuf->getWritePointer (1);
 
     for (int i = 0; i < numSamples; ++i)
     {
@@ -597,17 +606,18 @@ void MicroLoopAndSlicerEngine::prepare (double sampleRate)
     sr = sampleRate > 0.0 ? sampleRate : 48000.0;
     // >= 650 ms so a 150 ms micro-loop slice held for 3 repeats (450 ms) never overwrites itself
     microRingSize = juce::jmax (8192, static_cast<int> (std::ceil (sr * 0.65)) + 64);
-    microRing.setSize (2, microRingSize, false, true, false);
-    weaveRingL.setSize (kMaxTaps, kWeaveLen, false, true, false);
-    weaveRingR.setSize (kMaxTaps, kWeaveLen, false, true, false);
+    reclaimRetiredOffThread();
+    microRing.setSpec (2, microRingSize, sr);
+    weaveRingL.setSpec (kMaxTaps, kWeaveLen, sr);
+    weaveRingR.setSpec (kMaxTaps, kWeaveLen, sr);
     reset();
 }
 
 void MicroLoopAndSlicerEngine::reset() noexcept
 {
-    microRing.clear();
-    weaveRingL.clear();
-    weaveRingR.clear();
+    microRing.clearAudioThread();
+    weaveRingL.clearAudioThread();
+    weaveRingR.clearAudioThread();
     microWriteIdx = 0;
     microGrainPhase = 0.0;
     microTargetAnchor = 0;
@@ -650,19 +660,24 @@ void MicroLoopAndSlicerEngine::processTapStretchWeave (int tapIndex,
                                                       int numSamples,
                                                       float amount) noexcept
 {
-    if (tapIndex < 0 || tapIndex >= kMaxTaps || activeTaps < 2 || weaveRingL.getNumSamples() < kWeaveLen)
+    if (tapIndex < 0 || tapIndex >= kMaxTaps || activeTaps < 2)
         return;
 
     const float safeAmt = juce::jlimit (0.0f, 1.0f, amount);
+    auto* wvBufL = (safeAmt > 0.001f) ? weaveRingL.getAudioThread() : weaveRingL.peekAudioThread();
+    auto* wvBufR = (safeAmt > 0.001f) ? weaveRingR.getAudioThread() : weaveRingR.peekAudioThread();
+    if (wvBufL == nullptr || wvBufR == nullptr || wvBufL->getNumSamples() < kWeaveLen || wvBufR->getNumSamples() < kWeaveLen)
+        return;
+
     auto* curL = tapBuf.getWritePointer (0);
     auto* curR = tapBuf.getWritePointer (1);
-    auto* dstRingL = weaveRingL.getWritePointer (tapIndex);
-    auto* dstRingR = weaveRingR.getWritePointer (tapIndex);
+    auto* dstRingL = wvBufL->getWritePointer (tapIndex);
+    auto* dstRingR = wvBufR->getWritePointer (tapIndex);
     int wPos = weaveWriteIdx[static_cast<size_t> (tapIndex)];
 
     if (safeAmt <= 0.001f)
     {
-        // Keep weave rings warm so turning Stretch Weave up is instant & click-free
+        // Keep weave rings warm once allocated so turning Stretch Weave up is instant & click-free
         for (int i = 0; i < numSamples; ++i)
         {
             dstRingL[wPos] = Layer4Safety::sanitizeSample (curL[i]);
@@ -675,8 +690,8 @@ void MicroLoopAndSlicerEngine::processTapStretchWeave (int tapIndex,
 
     const int nTaps = juce::jlimit (kMinTaps, kMaxTaps, activeTaps);
     const int neighborIdx = (tapIndex + nTaps - 1) % nTaps;
-    const auto* nbrRingL = weaveRingL.getReadPointer (neighborIdx);
-    const auto* nbrRingR = weaveRingR.getReadPointer (neighborIdx);
+    const auto* nbrRingL = wvBufL->getReadPointer (neighborIdx);
+    const auto* nbrRingR = wvBufR->getReadPointer (neighborIdx);
     constexpr int kWeaveMask = kWeaveLen - 1;
     // Start neighbor read anchor at the beginning of this chunk's neighbor span and advance +1/sample
     // (continuous forward 0.5x time-stretch with zero block-boundary teleportation)
@@ -779,8 +794,7 @@ void MicroLoopAndSlicerEngine::processWetBlock (juce::AudioBuffer<float>& wetBuf
                                                 int numSamples,
                                                 const MicroLoopSlicerConfig& cfg) noexcept
 {
-    if (microRingSize < 64 || numSamples <= 0
-        || microRing.getNumChannels() < 2 || microRing.getNumSamples() < microRingSize)
+    if (microRingSize < 64 || numSamples <= 0)
         return;
 
     const float safeMicroMix = juce::jlimit (0.0f, 1.0f, cfg.microLoopMix);
@@ -789,31 +803,38 @@ void MicroLoopAndSlicerEngine::processWetBlock (juce::AudioBuffer<float>& wetBuf
     const int safeSliceMode  = juce::jlimit (0, 7, cfg.slicerMode);
     const float safeSliceDep = juce::jlimit (0.0f, 1.0f, cfg.slicerDepth);
 
+    const bool microRequested = (safeMicroMix > 0.0005f);
+    auto* microBufPtr = microRequested ? microRing.getAudioThread() : microRing.peekAudioThread();
+    const bool hasMicroBuf = (microBufPtr != nullptr && microBufPtr->getNumChannels() >= 2 && microBufPtr->getNumSamples() >= microRingSize);
+
     auto* L = wetBuf.getWritePointer (0);
     auto* R = wetBuf.getWritePointer (1);
-    auto* rL = microRing.getWritePointer (0);
-    auto* rR = microRing.getWritePointer (1);
+    auto* rL = hasMicroBuf ? microBufPtr->getWritePointer (0) : nullptr;
+    auto* rR = hasMicroBuf ? microBufPtr->getWritePointer (1) : nullptr;
 
-    const bool microActive = (safeMicroMix > 0.0005f);
+    const bool microActive = microRequested && hasMicroBuf;
     const bool dropActive  = (safeDrop > 0.001f);
     const bool trimActive  = (safeTrim > 0.001f);
     const bool sliceActive = (safeSliceMode > 0 && safeSliceDep > 0.001f);
 
     if (! microActive && ! dropActive && ! trimActive && ! sliceActive)
     {
-        // Fast path: keep micro-loop ring warm with zero std::exp() calls
-        int wp = microWriteIdx;
-        for (int i = 0; i < numSamples; ++i)
+        if (hasMicroBuf)
         {
-            rL[wp] = Layer4Safety::sanitizeSample (L[i]);
-            rR[wp] = Layer4Safety::sanitizeSample (R[i]);
-            if (++wp >= microRingSize)
-                wp = 0;
+            // Fast path: keep micro-loop ring warm once allocated with zero std::exp() calls
+            int wp = microWriteIdx;
+            for (int i = 0; i < numSamples; ++i)
+            {
+                rL[wp] = Layer4Safety::sanitizeSample (L[i]);
+                rR[wp] = Layer4Safety::sanitizeSample (R[i]);
+                if (++wp >= microRingSize)
+                    wp = 0;
+            }
+            microWriteIdx = wp;
+            microTargetAnchor = wp;
+            microFreezeAnchorA = wp;
+            microFreezeAnchorB = wp;
         }
-        microWriteIdx = wp;
-        microTargetAnchor = wp;
-        microFreezeAnchorA = wp;
-        microFreezeAnchorB = wp;
         dropSmoothGain = 1.0f;
         slicerGainL = 1.0f;
         slicerGainR = 1.0f;
@@ -849,9 +870,12 @@ void MicroLoopAndSlicerEngine::processWetBlock (juce::AudioBuffer<float>& wetBuf
         float sL = Layer4Safety::sanitizeSample (L[i]);
         float sR = Layer4Safety::sanitizeSample (R[i]);
 
-        // Always keep micro-loop buffer warm
-        rL[microWriteIdx] = sL;
-        rR[microWriteIdx] = sR;
+        // Keep micro-loop buffer warm only if allocated
+        if (hasMicroBuf)
+        {
+            rL[microWriteIdx] = sL;
+            rR[microWriteIdx] = sR;
+        }
 
         if (microActive)
         {
@@ -1037,15 +1061,16 @@ void KarplusModalCombEngine::prepare (double sampleRate)
 {
     sr = sampleRate > 0.0 ? sampleRate : 48000.0;
     ringSize = juce::jmax (4096, static_cast<int> (std::ceil (sr * 0.065)) + 32);
-    ringL.setSize (kMaxCombVoices, ringSize, false, true, false);
-    ringR.setSize (kMaxCombVoices, ringSize, false, true, false);
+    reclaimRetiredOffThread();
+    ringL.setSpec (kMaxCombVoices, ringSize, sr);
+    ringR.setSpec (kMaxCombVoices, ringSize, sr);
     reset();
 }
 
 void KarplusModalCombEngine::reset() noexcept
 {
-    ringL.clear();
-    ringR.clear();
+    ringL.clearAudioThread();
+    ringR.clearAudioThread();
     writeIdx = 0;
     lastVoiceCount = 1;
     smoothedVoiceScale = 1.0f;
@@ -1061,9 +1086,14 @@ void KarplusModalCombEngine::processBlock (juce::AudioBuffer<float>& buffer,
                                            int numSamples,
                                            const CombBbdSpringConfig& cfg) noexcept
 {
-    if (! cfg.combEnable || ringSize < 64 || numSamples <= 0
-        || ringL.getNumChannels() < kMaxCombVoices || ringL.getNumSamples() < ringSize
-        || ringR.getNumChannels() < kMaxCombVoices || ringR.getNumSamples() < ringSize)
+    if (! cfg.combEnable || ringSize < 64 || numSamples <= 0)
+        return;
+
+    auto* bufL = ringL.getAudioThread();
+    auto* bufR = ringR.getAudioThread();
+    if (bufL == nullptr || bufR == nullptr
+        || bufL->getNumChannels() < kMaxCombVoices || bufL->getNumSamples() < ringSize
+        || bufR->getNumChannels() < kMaxCombVoices || bufR->getNumSamples() < ringSize)
         return;
 
     const float baseDecay = juce::jlimit (0.0f, 0.985f, cfg.combDecay);
@@ -1081,8 +1111,8 @@ void KarplusModalCombEngine::processBlock (juce::AudioBuffer<float>& buffer,
     {
         for (int v = voiceCount; v < lastVoiceCount; ++v)
         {
-            ringL.clear (v, 0, ringSize);
-            ringR.clear (v, 0, ringSize);
+            bufL->clear (v, 0, ringSize);
+            bufR->clear (v, 0, ringSize);
             const auto vi = static_cast<size_t> (v);
             prevDelayed[vi] = { 0.0f, 0.0f };
             dcX1[vi] = { 0.0f, 0.0f };
@@ -1102,8 +1132,8 @@ void KarplusModalCombEngine::processBlock (juce::AudioBuffer<float>& buffer,
     for (int v = 0; v < voiceCount; ++v)
     {
         const auto vi = static_cast<size_t> (v);
-        vRingL[vi] = ringL.getWritePointer (v);
-        vRingR[vi] = ringR.getWritePointer (v);
+        vRingL[vi] = bufL->getWritePointer (v);
+        vRingR[vi] = bufR->getWritePointer (v);
         const float noteVal = usePolyNotes
                                   ? juce::jlimit (24.0f, 96.0f, cfg.polyNotes[vi])
                                   : static_cast<float> (juce::jlimit (24, 96, cfg.combMidiNote));
@@ -1319,19 +1349,20 @@ void SpringTankAndEnsemble::prepare (double sampleRate)
         apLen[s] = juce::jmax (12, static_cast<int> (std::round (static_cast<double> (kBaseLens[s]) * scale)));
         total += apLen[s];
     }
-    springApBuf.setSize (2, juce::jmax (64, total), false, true, false);
+    reclaimRetiredOffThread();
+    springApBuf.setSpec (2, juce::jmax (64, total), sr);
     tankLen = nextPowerOfTwo (juce::jmax (2048, static_cast<int> (std::round (sr * 0.042)) + 32));
-    tankRing.setSize (2, tankLen, false, true, false);
+    tankRing.setSpec (2, tankLen, sr);
     ensLen = nextPowerOfTwo (juce::jmax (2048, static_cast<int> (std::round (sr * 0.032)) + 32));
-    ensRing.setSize (2, ensLen, false, true, false);
+    ensRing.setSpec (2, ensLen, sr);
     reset();
 }
 
 void SpringTankAndEnsemble::reset() noexcept
 {
-    springApBuf.clear();
-    tankRing.clear();
-    ensRing.clear();
+    springApBuf.clearAudioThread();
+    tankRing.clearAudioThread();
+    ensRing.clearAudioThread();
     apWrite.fill (0);
     for (auto& ch : chirpState)
         ch.fill (0.0f);
@@ -1354,9 +1385,14 @@ void SpringTankAndEnsemble::reset() noexcept
 void SpringTankAndEnsemble::processSpring (juce::AudioBuffer<float>& buffer, int numSamples, float amount) noexcept
 {
     const float amt = juce::jlimit (0.0f, 1.0f, amount);
-    if (numSamples <= 0 || amt <= 0.001f
-        || springApBuf.getNumChannels() < 2 || springApBuf.getNumSamples() <= 0
-        || tankLen < 64 || tankRing.getNumChannels() < 2 || tankRing.getNumSamples() < tankLen)
+    if (numSamples <= 0 || amt <= 0.001f || tankLen < 64)
+        return;
+
+    auto* apBuf = springApBuf.getAudioThread();
+    auto* tBuf = tankRing.getAudioThread();
+    if (apBuf == nullptr || tBuf == nullptr
+        || apBuf->getNumChannels() < 2 || apBuf->getNumSamples() <= 0
+        || tBuf->getNumChannels() < 2 || tBuf->getNumSamples() < tankLen)
         return;
 
     const float hpC = static_cast<float> (1.0 - std::exp (-juce::MathConstants<double>::twoPi * 150.0 / sr));
@@ -1368,10 +1404,10 @@ void SpringTankAndEnsemble::processSpring (juce::AudioBuffer<float>& buffer, int
 
     auto* outL = buffer.getWritePointer (0);
     auto* outR = buffer.getNumChannels() > 1 ? buffer.getWritePointer (1) : nullptr;
-    auto* tL = tankRing.getWritePointer (0);
-    auto* tR = tankRing.getWritePointer (1);
-    float* apBaseL = springApBuf.getWritePointer (0);
-    float* apBaseR = springApBuf.getWritePointer (1);
+    auto* tL = tBuf->getWritePointer (0);
+    auto* tR = tBuf->getWritePointer (1);
+    float* apBaseL = apBuf->getWritePointer (0);
+    float* apBaseR = apBuf->getWritePointer (1);
 
     const int tankMask = tankLen - 1;
     // Block-constant Lagrange coefficients for fixed tankDelayL & tankDelayR
@@ -1533,8 +1569,11 @@ void SpringTankAndEnsemble::processSpring (juce::AudioBuffer<float>& buffer, int
 void SpringTankAndEnsemble::processTubeEnsemble (juce::AudioBuffer<float>& buffer, int numSamples, float amount) noexcept
 {
     const float amt = juce::jlimit (0.0f, 1.0f, amount);
-    if (numSamples <= 0 || amt <= 0.001f
-        || ensLen < 64 || ensRing.getNumChannels() < 2 || ensRing.getNumSamples() < ensLen)
+    if (numSamples <= 0 || amt <= 0.001f || ensLen < 64)
+        return;
+
+    auto* eBuf = ensRing.getAudioThread();
+    if (eBuf == nullptr || eBuf->getNumChannels() < 2 || eBuf->getNumSamples() < ensLen)
         return;
 
     const double incA = 0.62 / sr;
@@ -1549,8 +1588,8 @@ void SpringTankAndEnsemble::processTubeEnsemble (juce::AudioBuffer<float>& buffe
 
     auto* outL = buffer.getWritePointer (0);
     auto* outR = buffer.getNumChannels() > 1 ? buffer.getWritePointer (1) : nullptr;
-    auto* eL = ensRing.getWritePointer (0);
-    auto* eR = ensRing.getWritePointer (1);
+    auto* eL = eBuf->getWritePointer (0);
+    auto* eR = eBuf->getWritePointer (1);
 
     const double twoPi = juce::MathConstants<double>::twoPi;
     float sA = static_cast<float> (std::sin (twoPi * ensPhaseA));
@@ -1629,13 +1668,14 @@ void CircuitBentReelEngine::prepare (double sampleRate)
 {
     sr = sampleRate > 0.0 ? sampleRate : 48000.0;
     reelSize = juce::jmax (16384, static_cast<int> (std::ceil (sr * 2.0)) + 64);
-    reelRing.setSize (2, reelSize, false, true, false);
+    reelRing.reclaimRetiredOffThread();
+    reelRing.setSpec (2, reelSize, sr);
     reset();
 }
 
 void CircuitBentReelEngine::reset() noexcept
 {
-    reelRing.clear();
+    reelRing.clearAudioThread();
     reelWrite = 0;
     cdPhase = 0.0;
     cdSkipAnchor = 0;
@@ -1744,8 +1784,7 @@ void CircuitBentReelEngine::processWetBlock (juce::AudioBuffer<float>& wetBuf,
                                              int numSamples,
                                              const CircuitBentReelConfig& cfg) noexcept
 {
-    if (reelSize < 256 || numSamples <= 0
-        || reelRing.getNumChannels() < 2 || reelRing.getNumSamples() < reelSize)
+    if (reelSize < 256 || numSamples <= 0)
         return;
 
     const float safeCd      = juce::jlimit (0.0f, 1.0f, cfg.cdSkipAmt);
@@ -1764,10 +1803,14 @@ void CircuitBentReelEngine::processWetBlock (juce::AudioBuffer<float>& wetBuf,
     const bool anyWetActive = (safeCd > 0.001f) || (safeCmos > 0.001f) || reelMicroActive
                            || (safeRamMode > 0) || (safeScrub > 0.001f) || (safeBlur > 0.001f) || (safeInertia > 0.001f);
 
+    auto* rBuf = anyWetActive ? reelRing.getAudioThread() : reelRing.peekAudioThread();
+    if (rBuf == nullptr || rBuf->getNumChannels() < 2 || rBuf->getNumSamples() < reelSize)
+        return;
+
     auto* L = wetBuf.getWritePointer (0);
     auto* R = wetBuf.getWritePointer (1);
-    auto* rL = reelRing.getWritePointer (0);
-    auto* rR = reelRing.getWritePointer (1);
+    auto* rL = rBuf->getWritePointer (0);
+    auto* rR = rBuf->getWritePointer (1);
 
     if (! anyWetActive)
     {
@@ -2034,8 +2077,9 @@ void TapPitchResBank::prepare (double sampleRate)
     while (needed < minLen && needed < 16384)
         needed <<= 1;
     tapCombLen = needed;
-    tapCombL.setSize (kMaxTaps, tapCombLen, false, true, false);
-    tapCombR.setSize (kMaxTaps, tapCombLen, false, true, false);
+    reclaimRetiredOffThread();
+    tapCombL.setSpec (kMaxTaps, tapCombLen, sr);
+    tapCombR.setSpec (kMaxTaps, tapCombLen, sr);
     reset();
 }
 
@@ -2047,8 +2091,8 @@ void TapPitchResBank::reset() noexcept
     lastMode.fill (-1);
     tonePhase.fill (0.0);
     toneEnv.fill (0.0f);
-    tapCombL.clear();
-    tapCombR.clear();
+    tapCombL.clearAudioThread();
+    tapCombR.clearAudioThread();
     tapCombWrite.fill (0);
 }
 
@@ -2095,11 +2139,15 @@ void TapPitchResBank::processTap (int tapIndex,
     }
     else if (mode == 3) // Per-Tap Tuned Comb Resonator
     {
-        if (tapCombL.getNumSamples() < tapCombLen || tapCombLen < 16)
+        if (tapCombLen < 16)
+            return;
+        auto* combBufL = tapCombL.getAudioThread();
+        auto* combBufR = tapCombR.getAudioThread();
+        if (combBufL == nullptr || combBufR == nullptr || combBufL->getNumSamples() < tapCombLen || combBufR->getNumSamples() < tapCombLen)
             return;
         sanitizeBlockIfNeeded (L, R, numSamples);
-        auto* cL = tapCombL.getWritePointer (tapIndex);
-        auto* cR = tapCombR.getWritePointer (tapIndex);
+        auto* cL = combBufL->getWritePointer (tapIndex);
+        auto* cR = combBufR->getWritePointer (tapIndex);
         const int mask = tapCombLen - 1;
         int wp = tapCombWrite[idx] & mask;
         const double dSamp = juce::jlimit (4.0, static_cast<double> (tapCombLen - 8), sr / static_cast<double> (freq));
@@ -2176,7 +2224,8 @@ void FeedbackGateAndReturnDelay::prepare (double sampleRate)
 {
     sr = sampleRate > 0.0 ? sampleRate : 48000.0;
     retRingSize = juce::jmax (4096, static_cast<int> (std::ceil (sr * 1.12)) + 64);
-    retRing.setSize (2, retRingSize, false, true, false);
+    retRing.reclaimRetiredOffThread();
+    retRing.setSpec (2, retRingSize, sr);
     reset();
 }
 
@@ -2185,7 +2234,7 @@ void FeedbackGateAndReturnDelay::reset() noexcept
     gateEnv = 0.0f;
     gateGain = 0.0f;
     gateHoldSamplesLeft = 0;
-    retRing.clear();
+    retRing.clearAudioThread();
     retWriteIdx = 0;
     retValidSamples = 0;
     smoothedRetDelay = 0.0f;
@@ -2200,17 +2249,22 @@ void FeedbackGateAndReturnDelay::processBlock (juce::AudioBuffer<float>& fbBuf,
                                                float returnFeel,
                                                const juce::AudioBuffer<float>* gateKeyBuf) noexcept
 {
-    if (numSamples <= 0 || retRingSize < 64
-        || retRing.getNumChannels() < 2 || retRing.getNumSamples() < retRingSize)
+    if (numSamples <= 0 || retRingSize < 64)
         return;
 
     const bool gateActive = gateThreshDb > -71.5f;
-    const bool retActive = returnDelayMs > 0.5f;
+    bool retActive = returnDelayMs > 0.5f;
     if (! retActive)
     {
         retValidSamples = 0;
         smoothedRetDelay = 0.0f;
     }
+    if (! gateActive && ! retActive)
+        return;
+
+    auto* retBuf = retActive ? retRing.getAudioThread() : nullptr;
+    if (retActive && (retBuf == nullptr || retBuf->getNumChannels() < 2 || retBuf->getNumSamples() < retRingSize))
+        retActive = false;
     if (! gateActive && ! retActive)
         return;
 
@@ -2232,8 +2286,8 @@ void FeedbackGateAndReturnDelay::processBlock (juce::AudioBuffer<float>& fbBuf,
                             && gateKeyBuf->getNumSamples() >= numSamples);
     const float* kL = useExtKey ? gateKeyBuf->getReadPointer (0) : nullptr;
     const float* kR = useExtKey ? gateKeyBuf->getReadPointer (1) : nullptr;
-    auto* rL = retRing.getWritePointer (0);
-    auto* rR = retRing.getWritePointer (1);
+    auto* rL = retActive ? retBuf->getWritePointer (0) : nullptr;
+    auto* rR = retActive ? retBuf->getWritePointer (1) : nullptr;
 
     for (int i = 0; i < numSamples; ++i)
     {

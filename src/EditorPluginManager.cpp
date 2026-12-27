@@ -18,7 +18,7 @@ public:
         filterBox.setReturnKeyStartsNewLine (false);
         filterBox.setScrollbarsShown (false);
         filterBox.setWantsKeyboardFocus (true);
-        filterBox.setFont (juce::FontOptions ("Google Sans", 12.0f, juce::Font::plain));
+        filterBox.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 12.0f, juce::Font::plain));
         filterBox.setIndents (6, 5);
         filterBox.setBorder (juce::BorderSize<int> (1));
         filterBox.setColour (juce::TextEditor::backgroundColourId, juce::Colour (kBgVfdScreen));
@@ -130,7 +130,7 @@ public:
         const juce::Rectangle<int> header (lb.getX(), lb.getY() - 22, lb.getWidth(), 20);
         g.setColour (juce::Colour (kBgControl));
         g.fillRoundedRectangle (header.toFloat(), 1.5f);
-        g.setFont (juce::FontOptions ("Google Sans", 10.5f, juce::Font::bold));
+        g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 10.5f, juce::Font::bold));
         g.setColour (juce::Colour (kTextSecond));
 
         const int w = header.getWidth();
@@ -211,11 +211,11 @@ public:
         const int nameW = (width - 134) * 52 / 100;
         const int mfgW = (width - 134) * 32 / 100;
 
-        g.setFont (juce::FontOptions ("Google Sans", 11.5f, juce::Font::bold));
+        g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 11.5f, juce::Font::bold));
         g.setColour (juce::Colour (kVfdText).withAlpha (alpha));
         g.drawFittedText (desc.name, 38, 0, nameW - 6, height, juce::Justification::centredLeft, 1, 1.0f);
 
-        g.setFont (juce::FontOptions ("Google Sans", 11.0f, juce::Font::plain));
+        g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 11.0f, juce::Font::plain));
         g.setColour (juce::Colour (kVfdTextSecond).withAlpha (alpha));
         g.drawFittedText (desc.manufacturerName, 38 + nameW, 0, mfgW - 6, height, juce::Justification::centredLeft, 1, 1.0f);
 
@@ -224,7 +224,7 @@ public:
 
         const auto fmtShort = desc.pluginFormatName.containsIgnoreCase ("AudioUnit") ? juce::String ("AU")
                                                                                      : desc.pluginFormatName;
-        g.setFont (juce::FontOptions ("Google Sans", 10.5f, juce::Font::bold));
+        g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 10.5f, juce::Font::bold));
         g.setColour (juce::Colour (kVfdAccent).withAlpha (alpha));
         g.drawText (fmtShort, width - 88, 0, 78, height, juce::Justification::centredRight, false);
     }

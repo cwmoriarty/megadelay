@@ -252,7 +252,7 @@ void configureLinearSlider (juce::Slider& s, juce::Slider::SliderStyle style, in
 void configureVfdLabel (juce::Label& l, juce::Justification just, float height)
 {
     l.setJustificationType (just);
-    l.setFont (juce::FontOptions ("Google Sans", height, juce::Font::plain));
+    l.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), height, juce::Font::plain));
     l.setMinimumHorizontalScale (1.0f);
     l.setBorderSize (juce::BorderSize<int> (0, 2, 0, 2));
     l.setColour (juce::Label::backgroundColourId, juce::Colour (kBgVfdScreen));
@@ -312,7 +312,7 @@ void configurePanSliderFormatting (juce::Slider& s)
 void configureSmallLabel (juce::Label& l, juce::Justification just, float height, juce::Colour col)
 {
     l.setJustificationType (just);
-    l.setFont (juce::FontOptions ("Google Sans", height, juce::Font::plain));
+    l.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), height, juce::Font::plain));
     l.setMinimumHorizontalScale (1.0f);
     l.setBorderSize (juce::BorderSize<int> (0, 2, 0, 2));
     l.setColour (juce::Label::textColourId, col);
@@ -522,7 +522,7 @@ void MegaDelayEditor::MegaDelayLookAndFeel::drawButtonText (juce::Graphics& g, j
     }
 
     const float fontSize = juce::jmin (11.5f, static_cast<float> (availH) * 0.58f);
-    g.setFont (juce::FontOptions ("Google Sans", fontSize, juce::Font::plain));
+    g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), fontSize, juce::Font::plain));
     g.setColour (textCol);
 
     const int leftIndent = 3;
@@ -589,17 +589,28 @@ void MegaDelayEditor::MegaDelayLookAndFeel::drawLinearSlider (juce::Graphics& g,
             g.fillRoundedRectangle (cx - 2.2f, juce::jmin (cy, modY), 4.4f, juce::jmax (2.0f, std::abs (modY - cy)), 1.0f);
         }
 
-        const juce::Rectangle<float> cap (cx - 8.5f, cy - 5.0f, 17.0f, 10.0f);
+        const bool lightTheme = isUiLightTheme();
+        const juce::Rectangle<float> cap (cx - 8.5f, cy - 5.5f, 17.0f, 11.0f);
+        // Directional drop shadow cast onto faceplate
+        g.setColour (juce::Colour (lightTheme ? 0x30000000 : 0x66000000));
+        g.fillRoundedRectangle (cap.translated (0.0f, 1.4f).expanded (0.5f), 1.8f);
         g.setColour (juce::Colour (kChassisSeam));
-        g.fillRoundedRectangle (cap.expanded (1.0f), 1.5f);
-        g.setColour (juce::Colour (kCapFill));
-        g.fillRoundedRectangle (cap, 1.2f);
+        g.fillRoundedRectangle (cap.expanded (0.9f), 1.8f);
+        const juce::Colour capTop = lightTheme ? juce::Colour (0xfff4f5f0) : juce::Colour (0xff3c424b);
+        const juce::Colour capBot = lightTheme ? juce::Colour (0xffc2c7c0) : juce::Colour (0xff1d2127);
+        g.setGradientFill (juce::ColourGradient (capTop, cap.getX(), cap.getY(), capBot, cap.getX(), cap.getBottom(), false));
+        g.fillRoundedRectangle (cap, 1.4f);
+        // Machined concave grip flutes & specular edge
+        g.setColour (juce::Colour (lightTheme ? 0x80ffffff : 0x26ffffff));
+        g.drawHorizontalLine (juce::roundToInt (cap.getY() + 0.8f), cap.getX() + 1.2f, cap.getRight() - 1.2f);
+        g.setColour (juce::Colour (lightTheme ? 0x26171c19 : 0x45000000));
+        g.drawHorizontalLine (juce::roundToInt (cy - 2.6f), cap.getX() + 2.0f, cap.getRight() - 2.0f);
+        g.drawHorizontalLine (juce::roundToInt (cy + 2.6f), cap.getX() + 2.0f, cap.getRight() - 2.0f);
         g.setColour (juce::Colour (kCapRim));
-        g.drawHorizontalLine (juce::roundToInt (cap.getY() + 1.0f), cap.getX() + 1.0f, cap.getRight() - 1.0f);
-        g.drawHorizontalLine (juce::roundToInt (cap.getBottom() - 2.0f), cap.getX() + 1.0f, cap.getRight() - 1.0f);
+        g.drawRoundedRectangle (cap.reduced (0.35f), 1.4f, 0.85f);
 
         g.setColour (juce::Colour (kAccentGreen));
-        g.fillRect (cap.getX() + 1.0f, cy - 1.0f, cap.getWidth() - 2.0f, 2.0f);
+        g.fillRect (cap.getX() + 1.5f, cy - 0.9f, cap.getWidth() - 3.0f, 1.8f);
         if (ind.automationState > 0u || ind.hasMapping)
         {
             const juce::Colour dotCol = (ind.automationState > 0u && ind.automationColourArgb != 0u)
@@ -652,17 +663,28 @@ void MegaDelayEditor::MegaDelayLookAndFeel::drawLinearSlider (juce::Graphics& g,
         g.fillRoundedRectangle (juce::jmin (cx, modX), cy - 2.2f, juce::jmax (2.0f, std::abs (modX - cx)), 4.4f, 1.0f);
     }
 
-    const juce::Rectangle<float> cap (cx - 5.0f, cy - 7.5f, 10.0f, 15.0f);
+    const bool lightTheme = isUiLightTheme();
+    const juce::Rectangle<float> cap (cx - 5.2f, cy - 7.8f, 10.4f, 15.6f);
+    // Directional drop shadow cast onto faceplate
+    g.setColour (juce::Colour (lightTheme ? 0x30000000 : 0x66000000));
+    g.fillRoundedRectangle (cap.translated (0.6f, 1.3f).expanded (0.4f), 1.8f);
     g.setColour (juce::Colour (kChassisSeam));
-    g.fillRoundedRectangle (cap.expanded (1.0f), 1.5f);
-    g.setColour (juce::Colour (kCapFill));
-    g.fillRoundedRectangle (cap, 1.2f);
+    g.fillRoundedRectangle (cap.expanded (0.9f), 1.8f);
+    const juce::Colour capTop = lightTheme ? juce::Colour (0xfff4f5f0) : juce::Colour (0xff3c424b);
+    const juce::Colour capBot = lightTheme ? juce::Colour (0xffc2c7c0) : juce::Colour (0xff1d2127);
+    g.setGradientFill (juce::ColourGradient (capTop, cap.getX(), cap.getY(), capBot, cap.getRight(), cap.getBottom(), false));
+    g.fillRoundedRectangle (cap, 1.4f);
+    // Machined top specular & grip grooves flanking phosphor hairline
+    g.setColour (juce::Colour (lightTheme ? 0x80ffffff : 0x26ffffff));
+    g.drawHorizontalLine (juce::roundToInt (cap.getY() + 0.8f), cap.getX() + 1.2f, cap.getRight() - 1.2f);
+    g.setColour (juce::Colour (lightTheme ? 0x26171c19 : 0x45000000));
+    g.drawVerticalLine (juce::roundToInt (cx - 2.6f), cap.getY() + 2.0f, cap.getBottom() - 2.0f);
+    g.drawVerticalLine (juce::roundToInt (cx + 2.6f), cap.getY() + 2.0f, cap.getBottom() - 2.0f);
     g.setColour (juce::Colour (kCapRim));
-    g.drawVerticalLine (juce::roundToInt (cap.getX() + 1.0f), cap.getY() + 1.0f, cap.getBottom() - 1.0f);
-    g.drawVerticalLine (juce::roundToInt (cap.getRight() - 2.0f), cap.getY() + 1.0f, cap.getBottom() - 1.0f);
+    g.drawRoundedRectangle (cap.reduced (0.35f), 1.4f, 0.85f);
 
     g.setColour (juce::Colour (kAccentGreen));
-    g.fillRect (cx - 1.0f, cap.getY() + 1.0f, 2.0f, cap.getHeight() - 2.0f);
+    g.fillRect (cx - 0.9f, cap.getY() + 1.5f, 1.8f, cap.getHeight() - 3.0f);
     if (ind.automationState > 0u || ind.hasMapping)
     {
         const juce::Colour dotCol = (ind.automationState > 0u && ind.automationColourArgb != 0u)
@@ -846,14 +868,14 @@ void MegaDelayEditor::MegaDelayLookAndFeel::drawComboBox (juce::Graphics& g, int
 void MegaDelayEditor::MegaDelayLookAndFeel::positionComboBoxText (juce::ComboBox& box, juce::Label& label)
 {
     label.setBounds (4, 1, juce::jmax (8, box.getWidth() - 16), juce::jmax (8, box.getHeight() - 2));
-    label.setFont (juce::FontOptions ("Google Sans", 11.5f, juce::Font::plain));
+    label.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 11.5f, juce::Font::plain));
     label.setMinimumHorizontalScale (1.0f);
 }
 
 juce::Label* MegaDelayEditor::MegaDelayLookAndFeel::createSliderTextBox (juce::Slider& slider)
 {
     auto* l = juce::LookAndFeel_V4::createSliderTextBox (slider);
-    l->setFont (juce::FontOptions ("Google Sans", 11.0f, juce::Font::plain));
+    l->setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 11.0f, juce::Font::plain));
     l->setMinimumHorizontalScale (1.0f);
     l->setBorderSize (juce::BorderSize<int> (0, 2, 0, 2));
     return l;
@@ -1076,12 +1098,145 @@ void MegaDelayEditor::LimiterLed::paint (juce::Graphics& g)
     const juce::Point<float> ledPos (b.getX() + 6.5f, b.getCentreY());
     drawHardwareLed (g, ledPos, 5.2f, engaged, litCol, isUiLightTheme() ? juce::Colour (0xff9b7d7f) : juce::Colour (0xff2a1416));
 
-    g.setFont (juce::FontOptions ("Google Sans", 10.5f, juce::Font::bold));
+    g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 10.5f, juce::Font::bold));
     g.setColour (engaged ? juce::Colour (kTextPrimary) : juce::Colour (kTextSecond));
     g.drawText ("LIM",
                 juce::Rectangle<float> (ledPos.x + 7.5f, 0.0f, juce::jmax (16.0f, b.getWidth() - 15.0f), b.getHeight()),
                 juce::Justification::centredLeft,
                 false);
+}
+
+//==============================================================================
+// MegaDelayEditor::IoPeakMeter (Recessed VFD Stereo IN / OUT Bargraph)
+//==============================================================================
+void MegaDelayEditor::IoPeakMeter::updatePeaks (float inL, float inR, float outL, float outR) noexcept
+{
+    const std::array<float, 4> peaks { inL, inR, outL, outR };
+    bool changed = false;
+    for (size_t i = 0; i < 4; ++i)
+    {
+        const float pk = std::isfinite (peaks[i]) ? peaks[i] : 0.0f;
+        const float db = (pk > 1.0e-5f) ? juce::Decibels::gainToDecibels (pk, -54.0f) : -54.0f;
+        const float norm = juce::jlimit (0.0f, 1.0f, (db + 54.0f) / 54.0f);
+        float nextEnv = juce::jmax (norm, envNorm[i] * 0.80f);
+        if (nextEnv < 0.008f)
+            nextEnv = 0.0f;
+        if (std::abs (nextEnv - envNorm[i]) > 0.006f)
+        {
+            envNorm[i] = nextEnv;
+            changed = true;
+        }
+        if (norm >= holdNorm[i] && norm > 0.01f)
+        {
+            if (std::abs (norm - holdNorm[i]) > 0.006f)
+                changed = true;
+            holdNorm[i] = norm;
+            holdTicks[i] = 24;
+        }
+        else if (holdTicks[i] > 0)
+        {
+            --holdTicks[i];
+        }
+        else if (holdNorm[i] > 0.0f)
+        {
+            holdNorm[i] = juce::jmax (0.0f, holdNorm[i] - 0.035f);
+            changed = true;
+        }
+
+        if (pk >= 0.96f)
+        {
+            if (clipTicks[i] == 0)
+                changed = true;
+            clipTicks[i] = 36;
+        }
+        else if (clipTicks[i] > 0)
+        {
+            if (--clipTicks[i] == 0)
+                changed = true;
+        }
+    }
+    if (changed)
+        repaint();
+}
+
+void MegaDelayEditor::IoPeakMeter::paint (juce::Graphics& g)
+{
+    const auto b = getLocalBounds().toFloat();
+    if (b.isEmpty())
+        return;
+
+    g.setColour (juce::Colour (kChassisSeam));
+    g.fillRoundedRectangle (b, 2.0f);
+    const auto glass = b.reduced (1.0f);
+    g.setColour (juce::Colour (kBgVfdScreen));
+    g.fillRoundedRectangle (glass, 1.5f);
+    g.setColour (juce::Colour (0x55000000));
+    g.drawHorizontalLine (juce::roundToInt (glass.getY() + 1.0f), glass.getX() + 1.0f, glass.getRight() - 1.0f);
+    g.setColour (juce::Colour (kVfdBezel));
+    g.drawRoundedRectangle (glass.reduced (0.5f), 1.5f, 1.0f);
+
+    const bool compact = (b.getHeight() < 36.0f);
+    const float labelH = compact ? 0.0f : 10.0f;
+    const auto inner = glass.reduced (compact ? 2.0f : 3.0f, compact ? 2.0f : 3.0f);
+    const float barTop = inner.getY();
+    const float barH = juce::jmax (10.0f, inner.getHeight() - (compact ? 0.0f : (labelH + 1.0f)));
+    const float midX = inner.getCentreX();
+
+    // Subtle divider between IN and OUT stereo pairs
+    g.setColour (juce::Colour (0x20ffffff));
+    g.drawVerticalLine (juce::roundToInt (midX), barTop, barTop + barH);
+
+    const float pairW = (inner.getWidth() - 3.0f) * 0.5f;
+    const float barW = juce::jmax (2.0f, (pairW - 1.5f) * 0.5f);
+    const std::array<float, 4> xs {
+        inner.getX(),
+        inner.getX() + barW + 1.5f,
+        midX + 1.5f,
+        midX + 1.5f + barW + 1.5f
+    };
+
+    const int numSegs = compact ? 6 : 10;
+    const float segGap = 1.2f;
+    const float segH = juce::jmax (1.5f, (barH - segGap * static_cast<float> (numSegs - 1)) / static_cast<float> (numSegs));
+
+    for (size_t ch = 0; ch < 4; ++ch)
+    {
+        const float bx = xs[ch];
+        const float lv = envNorm[ch];
+        const float hd = holdNorm[ch];
+        const int litSegs = juce::jlimit (0, numSegs, static_cast<int> (std::ceil (lv * static_cast<float> (numSegs))));
+        const int holdSeg = (hd > 0.02f) ? juce::jlimit (0, numSegs - 1, static_cast<int> (std::floor (hd * static_cast<float> (numSegs) - 0.01f))) : -1;
+
+        for (int s = 0; s < numSegs; ++s)
+        {
+            const float sy = barTop + barH - static_cast<float> (s + 1) * segH - static_cast<float> (s) * segGap;
+            const bool isTop = (s == numSegs - 1);
+            const bool isHot = (s >= numSegs - (compact ? 2 : 3) && ! isTop);
+            const bool on = (s < litSegs) || (s == holdSeg) || (isTop && clipTicks[ch] > 0);
+            if (on)
+            {
+                const juce::Colour c = isTop ? juce::Colour (kDangerRed)
+                                             : (isHot ? juce::Colour (kSoloAmber) : juce::Colour (kVfdAccent));
+                g.setColour (c.withAlpha (s < litSegs || (isTop && clipTicks[ch] > 0) ? 0.95f : 0.72f));
+            }
+            else
+            {
+                g.setColour (juce::Colour (0x1c74c69d));
+            }
+            g.fillRoundedRectangle (bx, sy, barW, segH, 0.6f);
+        }
+    }
+
+    if (! compact)
+    {
+        g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 7.0f, juce::Font::bold));
+        g.setColour (juce::Colour (kVfdTextMuted));
+        const float halfGlassW = (glass.getWidth() - 2.0f) * 0.5f;
+        const int labelY = juce::roundToInt (barTop + barH + 1.0f);
+        const int labelHi = juce::roundToInt (labelH);
+        g.drawFittedText ("IN",  juce::Rectangle<int> (juce::roundToInt (glass.getX() + 1.0f), labelY, juce::roundToInt (halfGlassW), labelHi), juce::Justification::centred, 1, 0.75f);
+        g.drawFittedText ("OUT", juce::Rectangle<int> (juce::roundToInt (midX + 0.5f),          labelY, juce::roundToInt (halfGlassW), labelHi), juce::Justification::centred, 1, 0.72f);
+    }
 }
 
 //==============================================================================
@@ -1132,11 +1287,11 @@ void MegaDelayEditor::TapResourceMeter::paint (juce::Graphics& g)
     g.setColour (juce::Colour (0x16ffffff));
     g.drawHorizontalLine (juce::roundToInt (b.getCentreY()), b.getX() + 3.0f, b.getRight() - 3.0f);
 
-    g.setFont (juce::FontOptions ("Google Sans", 8.5f, juce::Font::bold));
+    g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 8.5f, juce::Font::bold));
     g.setColour (cpuWhole >= 25 ? juce::Colour (kSoloAmber) : juce::Colour (0xffffffff));
     g.drawFittedText (cpuText, topHalf.toNearestInt(), juce::Justification::centred, 1, 1.0f);
 
-    g.setFont (juce::FontOptions ("Google Sans", 8.0f, juce::Font::bold));
+    g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 8.0f, juce::Font::bold));
     g.setColour (juce::Colour (kVfdText));
     g.drawFittedText (ramText, botHalf.toNearestInt(), juce::Justification::centred, 1, 1.0f);
 }
@@ -1217,7 +1372,7 @@ void applyCalloutLabelMetrics (juce::Component& root)
             {
                 if (auto* l = dynamic_cast<juce::Label*> (s->getChildComponent (j)))
                 {
-                    l->setFont (juce::FontOptions ("Google Sans", 11.0f, juce::Font::plain));
+                    l->setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 11.0f, juce::Font::plain));
                     l->setMinimumHorizontalScale (1.0f);
                     l->setBorderSize (juce::BorderSize<int> (0, 2, 0, 2));
                 }

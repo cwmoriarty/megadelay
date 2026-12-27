@@ -3,6 +3,7 @@
 #include "PluginProcessor.h"
 #include "MultitapTimeline.h"
 #include "RoutingDiagram.h"
+#include "EditorToneModView.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
 #include <functional>
@@ -37,25 +38,34 @@ public:
     static void notifyTapPluginReplaced (const MegaDelayProcessor& ownerProc, int tapIndex);
     static void notifyGlobalSlotPluginReplaced (const MegaDelayProcessor& ownerProc, int globalSlotIndex);
 
-    bool isRoutingViewVisible() const noexcept { return routingViewOpen; }
+    enum class MainView { Faceplate, TapsAndTape, ToneAndMod };
+
+    MainView getMainView() const noexcept { return currentView; }
+    void setMainView (MainView view);
+    void setToneModTab (int tabIndex);
+    int getToneModTab() const noexcept { return toneModView.getActiveTab(); }
+    bool isRoutingViewVisible() const noexcept { return currentView == MainView::TapsAndTape && routingViewOpen; }
     bool isRoutingCircularMode() const noexcept { return routingCircularMode; }
-    bool isVoiceDrawerVisible() const noexcept { return voiceDrawerOpen && ! routingViewOpen && ! rigViewOpen; }
-    bool isRigViewVisible() const noexcept { return rigViewOpen; }
+    bool isVoiceDrawerVisible() const noexcept { return currentView == MainView::ToneAndMod; }
+    bool isRigViewVisible() const noexcept { return currentView == MainView::Faceplate; }
     void toggleRoutingView();
     void toggleVoiceDrawer();
     void setRigViewVisible (bool visible);
     void toggleRigView();
     void showPresetMenu();
+    void showGlobalInsertsCallout();
+    void showGlobalMacroMapCallout();
     void refreshUiForTest() { timerCallback(); }
-    std::unique_ptr<juce::Component> createZoneCLabCalloutForTest (int initialTab = 0);
     std::unique_ptr<juce::Component> createMidiMapCalloutForTest();
     std::unique_ptr<juce::Component> createPresetBrowserCalloutForTest();
     std::unique_ptr<juce::Component> createTapVoiceCalloutForTest (int tapIndex = 0);
     std::unique_ptr<juce::Component> createRigMacroEditorCalloutForTest();
     std::unique_ptr<juce::Component> createGlobalInsertsCalloutForTest();
+    std::unique_ptr<juce::Component> createAboutCalloutForTest();
     void showMidiMapCallout();
     void showPresetBrowserCallout();
     void showRigMacroEditorCallout();
+    void showAboutCallout();
     void showParamMidiLearnMenu (const juce::String& targetId, juce::Component& anchor);
     void registerMidiLearnTarget (juce::Component& comp, const juce::String& targetId);
     juce::DialogWindow* getScannerDialogWindow() const noexcept { return scannerWindow.getComponent(); }
@@ -133,6 +143,21 @@ private:
 
     private:
         float displayGrDb = 0.0f;
+    };
+
+    class IoPeakMeter : public juce::Component,
+                        public juce::SettableTooltipClient
+    {
+    public:
+        IoPeakMeter() = default;
+        void updatePeaks (float inL, float inR, float outL, float outR) noexcept;
+        void paint (juce::Graphics& g) override;
+
+    private:
+        std::array<float, 4> envNorm {};
+        std::array<float, 4> holdNorm {};
+        std::array<int, 4> holdTicks {};
+        std::array<int, 4> clipTicks {};
     };
 
     class TapResourceMeter : public juce::Component,
@@ -213,125 +238,6 @@ private:
         }
     };
 
-    class ZoneBDrawer : public juce::Component
-    {
-    public:
-        ZoneBDrawer (MegaDelayEditor& ownerEditor, MegaDelayProcessor& processor);
-        ~ZoneBDrawer() override;
-
-        void paint (juce::Graphics& g) override;
-        void resized() override;
-        void releaseMomentarySwitches();
-        void refreshMacroMapState();
-        void showGlobalMacroMap();
-        void showTapShapeCallout();
-        void showLooperCallout();
-        void showTempoSyncCallout();
-        void showToneStereoCallout();
-        void showTapeWearCallout();
-        void showHarmonyModCallout();
-        void showClockModCallout();
-        void showSpectralFxCallout();
-        void showZoneCLabCallout (int initialTab = 0);
-        void showGlobalInsertsCallout();
-
-    private:
-        MegaDelayEditor& editor;
-        MegaDelayProcessor& proc;
-
-        juce::Label spacingLabel { {}, "GRID" };
-        juce::ComboBox spacingBox;
-        juce::TextButton shapeBtn { "Shape" };
-        juce::Label taperLabel { {}, "TAPER" };
-        juce::Slider taperSlider;
-        juce::Label dragLabel { {}, "DRAG" };
-        juce::Slider dragSlider;
-
-        juce::Label preampLabel { {}, "PRE" };
-        juce::ComboBox preampBox;
-        juce::Label driveLabel { {}, "DRIVE" };
-        juce::Slider driveSlider;
-        juce::Label swellLabel { {}, "SWELL" };
-        juce::Slider swellSlider;
-
-        juce::Label dacLabel { {}, "DAC" };
-        juce::ComboBox dacBox;
-        juce::Label clockLabel { {}, "CLK" };
-        juce::ComboBox clockBox;
-
-        juce::Label duckLabel { {}, "DUCK" };
-        juce::Slider duckSlider;
-        juce::TextButton sidechainBtn { "SC" };
-        juce::TextButton fbCompBtn { "FB Comp" };
-        juce::TextButton freezeBtn { "Freeze" };
-        juce::TextButton loopBtn { "Loop" };
-        juce::TextButton delayOffBtn { "Dly Off" };
-
-        juce::Label holdLabel { {}, "HOLD" };
-        MomentaryChickletButton rubberBtn { "Rubber" };
-        MomentaryChickletButton brakeBtn { "Brake" };
-        MomentaryChickletButton warpBtn { "Warp" };
-
-        juce::Label macroLabel { {}, "MACRO" };
-        juce::Slider vstMacroSlider;
-        juce::TextButton macroMapBtn { "Map" };
-
-        juce::Label xoverLabel { {}, "XOVR" };
-        juce::ComboBox xoverBox;
-        juce::Label xoverFreqLabel { {}, "XHZ" };
-        juce::Slider xoverFreqSlider;
-        juce::Label stereoLabel { {}, "STEREO" };
-        juce::ComboBox stereoBox;
-        juce::Label widthLabel { {}, "WIDTH" };
-        juce::Slider widthSlider;
-
-        juce::Label eraLabel { {}, "ERA" };
-        juce::ComboBox eraBox;
-        juce::Label densityLabel { {}, "DENS" };
-        juce::Slider densitySlider;
-        juce::Label morphLabel { {}, "MORPH" };
-        juce::TextButton snapABtn { "Set A" };
-        juce::Slider abMorphSlider;
-        juce::TextButton snapBBtn { "Set B" };
-
-        juce::TextButton timeBtn { "Time" };
-        juce::TextButton toneBtn { "Tone" };
-        juce::TextButton modBtn { "Mod" };
-        juce::TextButton wearBtn { "Wear" };
-        juce::TextButton harmBtn { "Harm" };
-        juce::TextButton shiftBtn { "Shift" };
-        juce::TextButton labBtn { "Lab" };
-        juce::TextButton insBtn { "Ins" };
-
-        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> spacingAtt;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> taperAtt;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> dragAtt;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> preampAtt;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> driveAtt;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> swellAtt;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> dacAtt;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> clockAtt;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> duckAtt;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> sidechainAtt;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> fbCompAtt;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> freezeAtt;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> delayOffAtt;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> vstMacroAtt;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> xoverModeAtt;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> xoverFreqAtt;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> stereoModeAtt;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> stereoWidthAtt;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> eraModeAtt;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> echoDensityAtt;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> abMorphAtt;
-
-        std::array<float, 6> vertDividers { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-        int numRows = 4;
-        float liveDuckGrDb = 0.0f;
-
-        JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ZoneBDrawer)
-    };
-
     class RigFaceplateView : public juce::Component
     {
     public:
@@ -357,6 +263,7 @@ private:
         juce::TextButton nextRigBtn { ">" };
         juce::TextButton browseRigsBtn { "Browse" };
         juce::TextButton editRigBtn { "Edit" };
+        juce::TextButton favStarBtn { juce::String::fromUTF8 ("\xe2\x98\x86") };
         juce::Label subtitleLabel;
 
         juce::TextButton routeParBtn  { "Par" };
@@ -387,6 +294,8 @@ private:
         juce::Rectangle<float> vfdRect;
         float coreDividerX = 0.0f;
         float tapFlashEnv = 0.0f;
+        float beatPulsePhase = 0.0f;
+        float beatPulseLevel = 0.0f;
         int syncedRigIndex = -99;
         uint64_t syncedRigVersion = 0;
         uint64_t lastStatusFingerprint = 0;
@@ -532,6 +441,7 @@ private:
         bool sleepingState = false;
         bool mutedState = false;
         bool lastHasPlugin = false;
+        bool lastIsMissing = false;
         bool lastGuiOpen = false;
         int lastDelayTenths = -1;
         juce::String lastTitleDisplay;
@@ -556,7 +466,9 @@ private:
 
     void timerCallback() override;
     int getTopBarHeight() const noexcept;
-    int getVoiceDrawerHeight() const noexcept;
+    int getModeRailHeight() const noexcept { return 28; }
+    void refreshModeRailState();
+    void updateWorkspaceVisibility();
     void onTapFxExpansionChanged();
     void updateTapStripDragReorder (int fromIndex, juce::Point<float> posInTapContainer);
     void commitTapStripDragReorder();
@@ -632,11 +544,35 @@ private:
     juce::TextButton removeTapBtn { "-" };
     juce::Label tapCountLabel { {}, "8 Taps" };
     juce::TextButton addTapBtn { "+" };
-    juce::TextButton voiceDrawerBtn { "Voice" };
     LayoutModeButton layoutToggleBtn;
+
+    // 3-View Navigation Rail (Faceplate | Taps & Tape | Tone & Mod) + context sub-controls
+    juce::TextButton viewFaceplateBtn { "Faceplate" };
+    juce::TextButton viewTapsBtn { "Taps & Tape" };
+    juce::TextButton viewToneModBtn { "Tone & Mod" };
+
+    std::array<juce::TextButton, 4> eraBtns {
+        juce::TextButton ("Ancient"),
+        juce::TextButton ("Vintage 80s"),
+        juce::TextButton ("Modern"),
+        juce::TextButton ("Avant-Garde")
+    };
+    juce::TextButton subStripsBtn { "Strips" };
+    juce::TextButton subTapeLoopBtn { "Tape Loop" };
+    juce::TextButton subSchematicBtn { "Schematic" };
+    juce::TextButton globalInsertsBtn { "Inserts" };
+
+    std::array<juce::TextButton, ToneModView::kNumTabs> toneTabBtns {
+        juce::TextButton ("Core"),
+        juce::TextButton ("Tape & Space"),
+        juce::TextButton ("Mod & Pitch"),
+        juce::TextButton ("Memory & Lab")
+    };
+    juce::Rectangle<int> modeRailRect;
     juce::TextButton presetBtn { "Preset" };
     juce::TextButton scanBtn { "Plugins" };
     LimiterLed limiterLed;
+    IoPeakMeter ioMeter;
     juce::TextButton panicBtn { "Panic" };
     juce::TextButton undoBtn { "<" };
     juce::TextButton redoBtn { ">" };
@@ -650,17 +586,16 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> killDryAtt;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> trailsAtt;
 
-    ZoneBDrawer voiceDrawer;
+    ToneModView toneModView;
     MultitapTimeline timeline;
     RoutingDiagram routingDiagram;
     RigFaceplateView rigFaceplate;
     juce::Viewport tapViewport;
     juce::Component tapContainer;
+    MainView currentView = MainView::TapsAndTape;
     bool stackVertical = true;
     bool routingViewOpen = false;
     bool routingCircularMode = false;
-    bool voiceDrawerOpen = false;
-    bool rigViewOpen = false;
     int lastDisplayedTaps = -1;
     int lastTopBarActiveTaps = -1;
     bool lastTopBarAutoScanning = false;

@@ -33,11 +33,15 @@ class CooperTimeCubeWaveguide
 public:
     void prepare (double sampleRate);
     void reset() noexcept;
+    void ensureAllocatedOffThread() { ring.ensureAllocatedOffThread(); }
+    void reclaimRetiredOffThread() noexcept { ring.reclaimRetiredOffThread(); }
+    bool isAllocRequested() const noexcept { return ring.isAllocRequested(); }
+    size_t getAllocatedBytes() const noexcept { return ring.getAllocatedBytes(); }
     void processBlock (juce::AudioBuffer<float>& buffer, int numSamples, int mode, float mix) noexcept;
 
 private:
     double sr = 48000.0;
-    juce::AudioBuffer<float> ring;
+    LazyAudioBuffer ring;
     int ringSize = 4096;
     int writeIdx = 0;
     std::array<std::array<float, 3>, 2> apState {};
@@ -50,6 +54,10 @@ class AbbeyRoadAdtSteed
 public:
     void prepare (double sampleRate);
     void reset() noexcept;
+    void ensureAllocatedOffThread() { ring.ensureAllocatedOffThread(); }
+    void reclaimRetiredOffThread() noexcept { ring.reclaimRetiredOffThread(); }
+    bool isAllocRequested() const noexcept { return ring.isAllocRequested(); }
+    size_t getAllocatedBytes() const noexcept { return ring.getAllocatedBytes(); }
     int getLookaheadSamples() const noexcept { return lookaheadSamples.load (std::memory_order_acquire); }
 
     // Delays dryBuf by lookaheadSamples (for PDC alignment) and outputs negative/positive modulated ADT signal
@@ -70,7 +78,7 @@ private:
     int ringSize = 4096;
     int writeIdx = 0;
     double lfoPhase = 0.0;
-    juce::AudioBuffer<float> ring;
+    LazyAudioBuffer ring;
     std::array<float, 2> steedHp { 0.0f, 0.0f };
     std::array<float, 2> steedLp { 0.0f, 0.0f };
     StereoBiquad rs127Bell;
@@ -194,6 +202,20 @@ class MicroLoopAndSlicerEngine
 public:
     void prepare (double sampleRate);
     void reset() noexcept;
+    void ensureMicroAllocatedOffThread() { microRing.ensureAllocatedOffThread(); }
+    void ensureWeaveAllocatedOffThread() { weaveRingL.ensureAllocatedOffThread(); weaveRingR.ensureAllocatedOffThread(); }
+    void reclaimRetiredOffThread() noexcept
+    {
+        microRing.reclaimRetiredOffThread();
+        weaveRingL.reclaimRetiredOffThread();
+        weaveRingR.reclaimRetiredOffThread();
+    }
+    bool isMicroAllocRequested() const noexcept { return microRing.isAllocRequested(); }
+    bool isWeaveAllocRequested() const noexcept { return weaveRingL.isAllocRequested() || weaveRingR.isAllocRequested(); }
+    size_t getAllocatedBytes() const noexcept
+    {
+        return microRing.getAllocatedBytes() + weaveRingL.getAllocatedBytes() + weaveRingR.getAllocatedBytes();
+    }
 
     // Cross-tap stretch weaving (#9 Drolo Stamme[n] / Stretch Weaver):
     // Records each active tap into its own tiny weave ring and blends a 0.5x stretched Hann grain
@@ -226,7 +248,7 @@ private:
     uint32_t rng = 0x2468ace1u;
 
     // 200ms stereo ring for 15..150ms granular micro-loop stutter
-    juce::AudioBuffer<float> microRing;
+    LazyAudioBuffer microRing;
     int microRingSize = 9600;
     int microWriteIdx = 0;
     double microGrainPhase = 0.0;
@@ -259,8 +281,8 @@ private:
 
     // Cross-tap stretch weaving rings (16 taps x 2048 stereo samples ~ 256 KB total)
     static constexpr int kWeaveLen = 2048;
-    juce::AudioBuffer<float> weaveRingL; // kMaxTaps channels x kWeaveLen
-    juce::AudioBuffer<float> weaveRingR;
+    LazyAudioBuffer weaveRingL; // kMaxTaps channels x kWeaveLen
+    LazyAudioBuffer weaveRingR;
     std::array<int, kMaxTaps> weaveWriteIdx {};
     std::array<double, kMaxTaps> weavePhase {};
 };
@@ -319,12 +341,16 @@ public:
 
     void prepare (double sampleRate);
     void reset() noexcept;
+    void ensureAllocatedOffThread() { ringL.ensureAllocatedOffThread(); ringR.ensureAllocatedOffThread(); }
+    void reclaimRetiredOffThread() noexcept { ringL.reclaimRetiredOffThread(); ringR.reclaimRetiredOffThread(); }
+    bool isAllocRequested() const noexcept { return ringL.isAllocRequested() || ringR.isAllocRequested(); }
+    size_t getAllocatedBytes() const noexcept { return ringL.getAllocatedBytes() + ringR.getAllocatedBytes(); }
     void processBlock (juce::AudioBuffer<float>& buffer, int numSamples, const CombBbdSpringConfig& cfg) noexcept;
 
 private:
     double sr = 48000.0;
-    juce::AudioBuffer<float> ringL; // kMaxCombVoices x ringSize
-    juce::AudioBuffer<float> ringR; // kMaxCombVoices x ringSize
+    LazyAudioBuffer ringL; // kMaxCombVoices x ringSize
+    LazyAudioBuffer ringR; // kMaxCombVoices x ringSize
     int ringSize = 4096;
     int writeIdx = 0;
     int lastVoiceCount = 1;
@@ -362,6 +388,20 @@ class SpringTankAndEnsemble
 public:
     void prepare (double sampleRate);
     void reset() noexcept;
+    void ensureSpringAllocatedOffThread() { springApBuf.ensureAllocatedOffThread(); tankRing.ensureAllocatedOffThread(); }
+    void ensureEnsembleAllocatedOffThread() { ensRing.ensureAllocatedOffThread(); }
+    void reclaimRetiredOffThread() noexcept
+    {
+        springApBuf.reclaimRetiredOffThread();
+        tankRing.reclaimRetiredOffThread();
+        ensRing.reclaimRetiredOffThread();
+    }
+    bool isSpringAllocRequested() const noexcept { return springApBuf.isAllocRequested() || tankRing.isAllocRequested(); }
+    bool isEnsembleAllocRequested() const noexcept { return ensRing.isAllocRequested(); }
+    size_t getAllocatedBytes() const noexcept
+    {
+        return springApBuf.getAllocatedBytes() + tankRing.getAllocatedBytes() + ensRing.getAllocatedBytes();
+    }
     void processSpring (juce::AudioBuffer<float>& buffer, int numSamples, float amount) noexcept;
     void processTubeEnsemble (juce::AudioBuffer<float>& buffer, int numSamples, float amount) noexcept;
 
@@ -369,19 +409,19 @@ private:
     static constexpr int kNumSpringAp = 8;
     static constexpr int kNumChirpAp = 16;
     double sr = 48000.0;
-    juce::AudioBuffer<float> springApBuf;
+    LazyAudioBuffer springApBuf;
     std::array<int, kNumSpringAp> apOffset {};
     std::array<int, kNumSpringAp> apLen {};
     std::array<int, kNumSpringAp> apWrite {};
     std::array<std::array<float, kNumChirpAp>, 2> chirpState {};
     std::array<Adaa1Tanh, 2> springAdaa {};
-    juce::AudioBuffer<float> tankRing;
+    LazyAudioBuffer tankRing;
     int tankLen = 4096;
     int tankWrite = 0;
     std::array<float, 2> springHp { 0.0f, 0.0f };
     std::array<float, 2> springLp { 0.0f, 0.0f };
 
-    juce::AudioBuffer<float> ensRing;
+    LazyAudioBuffer ensRing;
     int ensLen = 2048;
     int ensWrite = 0;
     double ensPhaseA = 0.0;
@@ -422,6 +462,10 @@ class CircuitBentReelEngine
 public:
     void prepare (double sampleRate);
     void reset() noexcept;
+    void ensureAllocatedOffThread() { reelRing.ensureAllocatedOffThread(); }
+    void reclaimRetiredOffThread() noexcept { reelRing.reclaimRetiredOffThread(); }
+    bool isAllocRequested() const noexcept { return reelRing.isAllocRequested(); }
+    size_t getAllocatedBytes() const noexcept { return reelRing.getAllocatedBytes(); }
     void processWetBlock (juce::AudioBuffer<float>& wetBuf, int numSamples, const CircuitBentReelConfig& cfg) noexcept;
     void processFeedbackBlock (juce::AudioBuffer<float>& fbBuf, int numSamples, const CircuitBentReelConfig& cfg) noexcept;
 
@@ -431,7 +475,7 @@ private:
 
     double sr = 48000.0;
     uint32_t rng = 0x9e3779b9u;
-    juce::AudioBuffer<float> reelRing;
+    LazyAudioBuffer reelRing;
     int reelSize = 96000;
     int reelWrite = 0;
 
@@ -475,6 +519,10 @@ class TapPitchResBank
 public:
     void prepare (double sampleRate);
     void reset() noexcept;
+    void ensureCombAllocatedOffThread() { tapCombL.ensureAllocatedOffThread(); tapCombR.ensureAllocatedOffThread(); }
+    void reclaimRetiredOffThread() noexcept { tapCombL.reclaimRetiredOffThread(); tapCombR.reclaimRetiredOffThread(); }
+    bool isCombAllocRequested() const noexcept { return tapCombL.isAllocRequested() || tapCombR.isAllocRequested(); }
+    size_t getAllocatedBytes() const noexcept { return tapCombL.getAllocatedBytes() + tapCombR.getAllocatedBytes(); }
 
     // mode: 0=Off, 1=WideBPF, 2=NarrowBPF, 3=Comb, 4=FreqShft, 5=ToneGen
     void processTap (int tapIndex,
@@ -494,8 +542,8 @@ private:
     std::array<double, kMaxTaps> tonePhase {};
     std::array<float, kMaxTaps> toneEnv {};
     int tapCombLen = 2048; // Power-of-2 scaled with sampleRate (2048 @ 48k, 4096 @ 96k, 8192 @ 192k)
-    juce::AudioBuffer<float> tapCombL; // kMaxTaps x tapCombLen
-    juce::AudioBuffer<float> tapCombR;
+    LazyAudioBuffer tapCombL; // kMaxTaps x tapCombLen
+    LazyAudioBuffer tapCombR;
     std::array<int, kMaxTaps> tapCombWrite {};
 };
 
@@ -504,6 +552,10 @@ class FeedbackGateAndReturnDelay
 public:
     void prepare (double sampleRate);
     void reset() noexcept;
+    void ensureAllocatedOffThread() { retRing.ensureAllocatedOffThread(); }
+    void reclaimRetiredOffThread() noexcept { retRing.reclaimRetiredOffThread(); }
+    bool isAllocRequested() const noexcept { return retRing.isAllocRequested(); }
+    size_t getAllocatedBytes() const noexcept { return retRing.getAllocatedBytes(); }
 
     void processBlock (juce::AudioBuffer<float>& fbBuf,
                        int numSamples,
@@ -520,7 +572,7 @@ private:
     float gateGain = 1.0f;
     int gateHoldSamplesLeft = 0;
 
-    juce::AudioBuffer<float> retRing;
+    LazyAudioBuffer retRing;
     int retRingSize = 52800;
     int retWriteIdx = 0;
     int retValidSamples = 0;

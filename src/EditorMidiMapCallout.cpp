@@ -115,10 +115,6 @@ public:
         };
         addAndMakeVisible (clearAllBtn);
 
-        configureSmallLabel (hintLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextMuted));
-        hintLabel.setText ("Right-click Time, Feedback, Mix, or Rig knobs for quick MIDI Learn.", juce::dontSendNotification);
-        addAndMakeVisible (hintLabel);
-
         listBox.setModel (this);
         listBox.setRowHeight (28);
         listBox.setColour (juce::ListBox::backgroundColourId, juce::Colour (kBgVfdScreen));
@@ -207,9 +203,7 @@ public:
         ctrlRow.removeFromLeft (6);
         clearAllBtn.setBounds (ctrlRow);
 
-        r.removeFromTop (6);
-        hintLabel.setBounds (r.removeFromTop (18));
-        r.removeFromTop (6);
+        r.removeFromTop (8);
 
         auto foot = r.removeFromBottom (26);
         r.removeFromBottom (8);
@@ -238,7 +232,7 @@ private:
         g.fillAll (selected ? juce::Colour (0x3074c69d)
                             : ((row % 2 == 0) ? juce::Colour (kBgVfdScreen) : juce::Colour (0xff101513)));
 
-        g.setFont (juce::FontOptions ("Google Sans", 11.5f, juce::Font::plain));
+        g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 11.5f, juce::Font::plain));
         g.setColour (juce::Colour (kVfdAccent));
         const juce::String ccStr = "CC " + juce::String (m.ccNumber)
                                  + (m.channel > 0 ? (" Ch " + juce::String (m.channel)) : " Omni");
@@ -400,7 +394,6 @@ private:
     juce::TextButton learnBtn { "Learn CC" };
     juce::TextButton addExprBtn { "+ Expr CC11" };
     juce::TextButton clearAllBtn { "Clear" };
-    juce::Label hintLabel;
     juce::ListBox listBox { "MidiMappingsList" };
     juce::Label minLbl;
     juce::Slider minSlider;

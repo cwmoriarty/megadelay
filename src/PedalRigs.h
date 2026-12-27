@@ -36,7 +36,7 @@ struct RigDefinition
 {
     juce::String name;
     juce::String subtitle;
-    juce::String category { "Analog & BBD" };
+    juce::String category { "Ancient" };
     int defaultRouteMode = 0; // 0=Par, 1=PingPong, 2=Ser
     int numTaps = 2;
     float defaultTimeMs = 380.0f;

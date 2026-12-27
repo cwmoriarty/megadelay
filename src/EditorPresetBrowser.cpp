@@ -63,7 +63,7 @@ public:
         searchBox.setReturnKeyStartsNewLine (false);
         searchBox.setScrollbarsShown (false);
         searchBox.setWantsKeyboardFocus (true);
-        searchBox.setFont (juce::FontOptions ("Google Sans", 12.0f, juce::Font::plain));
+        searchBox.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 12.0f, juce::Font::plain));
         searchBox.setIndents (6, 5);
         searchBox.setBorder (juce::BorderSize<int> (1));
         searchBox.setColour (juce::TextEditor::backgroundColourId, juce::Colour (kBgVfdScreen));
@@ -421,30 +421,42 @@ private:
             g.fillAll ((row % 2 == 0) ? juce::Colour (kBgVfdScreen) : juce::Colour (0xff101513));
 
         // Star icon column (0..26 px)
-        g.setFont (juce::FontOptions ("Google Sans", 13.0f, juce::Font::bold));
+        g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 13.0f, juce::Font::bold));
         g.setColour (fav ? juce::Colour (0xffe5a93c) : juce::Colour (kVfdTextMuted).withAlpha (0.65f));
         g.drawText (fav ? juce::String::fromUTF8 ("\xe2\x98\x85") : juce::String::fromUTF8 ("\xe2\x98\x86"),
                     2, 0, 24, height, juce::Justification::centred, false);
 
-        // Category pill on right
-        const int pillW = 148;
-        const juce::Rectangle<float> pill (static_cast<float> (width - pillW - 8), 7.0f,
-                                           static_cast<float> (pillW), static_cast<float> (height - 14));
-        g.setColour (juce::Colour (0xff1d2420));
-        g.fillRoundedRectangle (pill, 4.0f);
-        g.setColour (juce::Colour (0x24e6e8eb));
-        g.drawRoundedRectangle (pill, 4.0f, 1.0f);
-        g.setFont (juce::FontOptions ("Google Sans", 9.5f, juce::Font::plain));
-        g.setColour (juce::Colour (kVfdTextSecond));
-        g.drawText (e.category, pill.toNearestInt().reduced (4, 0), juce::Justification::centred, true);
+        // Compact auto-sized category pill + subtle rig spec tag on right
+        g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 9.2f, juce::Font::plain));
+        const int catTextW = juce::roundToInt (std::ceil (juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), e.category)));
+        const int pillW = juce::jlimit (72, 146, catTextW + 14);
+        const juce::Rectangle<float> pill (static_cast<float> (width - pillW - 8), 8.0f,
+                                           static_cast<float> (pillW), static_cast<float> (height - 16));
+        g.setColour (juce::Colour (active ? 0x2674c69d : 0xff1a211d));
+        g.fillRoundedRectangle (pill, 3.0f);
+        g.setColour (juce::Colour (active ? 0x5574c69d : 0x20e6e8eb));
+        g.drawRoundedRectangle (pill, 3.0f, 0.9f);
+        g.setColour (juce::Colour (active ? kVfdAccent : kVfdTextSecond));
+        g.drawText (e.category, pill.toNearestInt().reduced (5, 0), juce::Justification::centred, true);
+
+        int specReserve = 0;
+        if (e.kind == BrowserEntry::Kind::Rig && e.index >= 0 && e.index < proc->getNumPedalRigs())
+        {
+            const auto def = proc->getPedalRigDefinition (e.index);
+            const juce::String specTxt = juce::String (def.numTaps) + "T  " + juce::String (juce::roundToInt (def.defaultTimeMs)) + "ms";
+            g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 8.8f, juce::Font::bold));
+            specReserve = 74;
+            g.setColour (juce::Colour (kVfdTextMuted));
+            g.drawText (specTxt, width - pillW - 14 - specReserve, 0, specReserve, height, juce::Justification::centredRight, false);
+        }
 
         // Title + Subtitle
-        const int textW = juce::jmax (80, width - pillW - 44);
-        g.setFont (juce::FontOptions ("Google Sans", 11.5f, active ? juce::Font::bold : juce::Font::plain));
+        const int textW = juce::jmax (80, width - pillW - specReserve - 46);
+        g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 11.5f, active ? juce::Font::bold : juce::Font::plain));
         g.setColour (active ? juce::Colour (kVfdAccent) : juce::Colour (kVfdText));
         g.drawText (e.name, 28, 2, textW, 16, juce::Justification::centredLeft, true);
 
-        g.setFont (juce::FontOptions ("Google Sans", 9.5f, juce::Font::plain));
+        g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 9.5f, juce::Font::plain));
         g.setColour (juce::Colour (kVfdTextMuted));
         g.drawText (e.subtitle, 28, 17, textW, 14, juce::Justification::centredLeft, true);
     }
@@ -631,7 +643,7 @@ void MegaDelayEditor::showPresetBrowserCallout()
                 else
                     safeEd->closeOutOfRangeHostWindows (safeEd->proc.getActiveTapCount());
 
-                if (kind == BrowserEntry::Kind::Factory && safeEd->rigViewOpen)
+                if (kind == BrowserEntry::Kind::Factory && safeEd->isRigViewVisible())
                 {
                     safeEd->setRigViewVisible (false);
                     return;

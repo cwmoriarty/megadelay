@@ -29,6 +29,8 @@ public:
 
     juce::Rectangle<float> getTapNodeBounds (int tapIndex) const noexcept;
     juce::Point<float> getTapHeadPosition (int tapIndex) const noexcept;
+    int hitTestGlobalBusAt (juce::Point<float> pt, juce::Rectangle<float>* outRect = nullptr) const noexcept;
+    int hitTestTapAt (juce::Point<float> pt) const noexcept;
     juce::String getTooltip() override;
 
     void paint (juce::Graphics& g) override;
@@ -41,6 +43,7 @@ public:
     void mouseDoubleClick (const juce::MouseEvent& e) override;
 
     std::function<void (int tapIndex)> onOpenTapGui;
+    std::function<void (int globalSlotIndex)> onOpenGlobalSlot;
 
 private:
     struct TapLayoutInfo
@@ -127,6 +130,14 @@ private:
         float baseMs = 0.0f;  // added to the typed value to get the tap's absolute delay
         float valueMs = 0.0f; // value shown in the pill
     };
+    struct BusPillHit
+    {
+        juce::Rectangle<float> rect;
+        int globalSlotIndex = -1;
+    };
+    void addBusPill (juce::Rectangle<float> rect, int globalSlotIndex) const noexcept;
+    int hitTestBusPill (juce::Point<float> pt) const noexcept;
+
     void addPill (juce::Rectangle<float> rect, int tap, float baseMs, float valueMs) const;
     int hitTestTimePill (juce::Point<float> pt) const noexcept;
     void beginTimeEdit (int pillIndex);
@@ -146,8 +157,12 @@ private:
 
     mutable std::array<PillHit, kNumTaps> pillHits {};
     mutable int numPillHits = 0;
+    mutable std::array<BusPillHit, 2> busPillHits {};
+    mutable int numBusPillHits = 0;
     int hoveredPill = -1;
     int pressedPill = -1;
+    int hoveredBusPill = -1;
+    int pressedBusPill = -1;
     std::unique_ptr<juce::TextEditor> timeEditor;
     int editingTimeTap = -1;
     float editingTimeBaseMs = 0.0f;

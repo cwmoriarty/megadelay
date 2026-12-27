@@ -86,7 +86,7 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
     : AudioProcessorEditor (ownerProcessor),
       proc (ownerProcessor),
       themeInitGuard (ownerProcessor.isLightThemeEnabled()),
-      voiceDrawer (*this, ownerProcessor),
+      toneModView (*this, ownerProcessor),
       timeline (ownerProcessor),
       routingDiagram (ownerProcessor),
       rigFaceplate (*this, ownerProcessor)
@@ -97,7 +97,7 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
     uiZoomFactor = proc.getUiZoomFactor();
     lookAndFeel.setProcessor (&proc);
     updateLookAndFeelColourScheme();
-    lookAndFeel.setDefaultSansSerifTypefaceName ("Google Sans");
+    lookAndFeel.setDefaultSansSerifTypefaceName (juce::Font::getDefaultSansSerifFontName());
     setLookAndFeel (&lookAndFeel);
     setWantsKeyboardFocus (true);
 
@@ -195,14 +195,110 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
     };
     addAndMakeVisible (fbSourceBtn);
 
-    configureActionButton (voiceDrawerBtn);
-    voiceDrawerBtn.getProperties().set ("chickletHasLed", true);
-    voiceDrawerBtn.getProperties().set ("chickletLedColour", static_cast<int> (kAccentGreen));
-    voiceDrawerBtn.getProperties().set ("chickletLedOn", false);
-    voiceDrawerBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (kTextSecond));
-    voiceDrawerBtn.setTooltip ("Voicing and performance");
-    voiceDrawerBtn.onClick = [this] { toggleVoiceDrawer(); };
-    addAndMakeVisible (voiceDrawerBtn);
+    auto configureRailBtn = [] (juce::TextButton& btn, const juce::String& tip, bool withLed = true)
+    {
+        configureActionButton (btn);
+        if (withLed)
+        {
+            btn.getProperties().set ("chickletHasLed", true);
+            btn.getProperties().set ("chickletLedColour", static_cast<int> (kAccentGreen));
+            btn.getProperties().set ("chickletLedOn", false);
+        }
+        btn.setColour (juce::TextButton::textColourOffId, juce::Colour (kTextSecond));
+        btn.setTooltip (tip);
+    };
+
+    configureRailBtn (viewFaceplateBtn, "Stompbox rig faceplate");
+    viewFaceplateBtn.onClick = [this] { setMainView (MainView::Faceplate); };
+    addAndMakeVisible (viewFaceplateBtn);
+
+    configureRailBtn (viewTapsBtn, "Taps and routing");
+    viewTapsBtn.onClick = [this] { setMainView (MainView::TapsAndTape); };
+    addAndMakeVisible (viewTapsBtn);
+
+    configureRailBtn (viewToneModBtn, "Tone and modulation");
+    viewToneModBtn.onClick = [this] { setMainView (MainView::ToneAndMod); };
+    addAndMakeVisible (viewToneModBtn);
+
+    static constexpr std::array<const char*, 4> kEraTips {
+        "Ancient era rigs", "Vintage 80s rigs", "Modern era rigs", "Avant-Garde era rigs"
+    };
+    for (int e = 0; e < 4; ++e)
+    {
+        auto& btn = eraBtns[static_cast<size_t> (e)];
+        configureRailBtn (btn, kEraTips[static_cast<size_t> (e)]);
+        btn.onClick = [this, e]
+        {
+            const auto cats = PedalRigs::getCategoryOrder();
+            if (e >= 0 && e < cats.size())
+            {
+                const auto targetEra = cats[e];
+                const int curRig = proc.getActiveRigIndex();
+                const int total = proc.getNumPedalRigs();
+                int firstInEra = -1;
+                int nextInEra = -1;
+                for (int r = 0; r < total; ++r)
+                {
+                    if (proc.getPedalRigCategory (r) == targetEra)
+                    {
+                        if (firstInEra < 0) firstInEra = r;
+                        if (r > curRig && nextInEra < 0) nextInEra = r;
+                    }
+                }
+                const int pick = (curRig >= 0 && proc.getPedalRigCategory (curRig) == targetEra && nextInEra >= 0)
+                                     ? nextInEra : firstInEra;
+                if (pick >= 0)
+                {
+                    proc.loadPedalRig (pick);
+                    refreshAfterPresetLoaded();
+                }
+            }
+        };
+        addChildComponent (btn);
+    }
+
+    configureRailBtn (subStripsBtn, "Tap strips view");
+    subStripsBtn.onClick = [this]
+    {
+        routingViewOpen = false;
+        setMainView (MainView::TapsAndTape);
+    };
+    addChildComponent (subStripsBtn);
+
+    configureRailBtn (subTapeLoopBtn, "Endless tape loop");
+    subTapeLoopBtn.onClick = [this]
+    {
+        routingViewOpen = true;
+        routingCircularMode = true;
+        routingDiagram.setCircularMode (true);
+        setMainView (MainView::TapsAndTape);
+    };
+    addChildComponent (subTapeLoopBtn);
+
+    configureRailBtn (subSchematicBtn, "Signal routing schematic");
+    subSchematicBtn.onClick = [this]
+    {
+        routingViewOpen = true;
+        routingCircularMode = false;
+        routingDiagram.setCircularMode (false);
+        setMainView (MainView::TapsAndTape);
+    };
+    addChildComponent (subSchematicBtn);
+
+    configureRailBtn (globalInsertsBtn, "Global insert rack");
+    globalInsertsBtn.onClick = [this] { showGlobalInsertsCallout(); };
+    addChildComponent (globalInsertsBtn);
+
+    static constexpr std::array<const char*, 4> kToneTabTips {
+        "Core tone controls", "Tape and space", "Modulation and pitch", "Memory and lab"
+    };
+    for (int t = 0; t < ToneModView::kNumTabs; ++t)
+    {
+        auto& btn = toneTabBtns[static_cast<size_t> (t)];
+        configureRailBtn (btn, kToneTabTips[static_cast<size_t> (t)]);
+        btn.onClick = [this, t] { setToneModTab (t); };
+        addChildComponent (btn);
+    }
 
     configureActionButton (removeTapBtn);
     removeTapBtn.setTooltip ("Remove delay tap");
@@ -241,6 +337,7 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
             routingCircularMode = ! routingCircularMode;
             routingDiagram.setCircularMode (routingCircularMode);
             layoutToggleBtn.setRoutingMode (true, routingCircularMode);
+            refreshModeRailState();
             return;
         }
 
@@ -271,6 +368,9 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
 
     limiterLed.setTooltip ("LIM: Safety limiter");
     addAndMakeVisible (limiterLed);
+
+    ioMeter.setTooltip ("Stereo I/O meter");
+    addAndMakeVisible (ioMeter);
 
     configureActionButton (panicBtn);
     panicBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (kTextPrimary));
@@ -331,12 +431,20 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
 
     setWantsKeyboardFocus (true);
 
-    addChildComponent (voiceDrawer);
+    addChildComponent (toneModView);
+    toneModView.buildContent();
 
     timeline.onOpenTapGui = [this] (int idx) { openTapGuiOrLoadMenu (idx); };
     addAndMakeVisible (timeline);
 
     routingDiagram.onOpenTapGui = [this] (int idx) { openTapGuiOrLoadMenu (idx); };
+    routingDiagram.onOpenGlobalSlot = [this] (int slotIdx)
+    {
+        if (proc.getGlobalSlot (slotIdx).hasInstance())
+            openGlobalHostWindow (slotIdx);
+        else
+            showGlobalInsertsCallout();
+    };
     addChildComponent (routingDiagram);
 
     addChildComponent (rigFaceplate);
@@ -357,6 +465,8 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
     rigFaceplate.enforceLabelMetrics();
 
     constructing = false;
+    updateWorkspaceVisibility();
+    refreshModeRailState();
     setResizable (true, true);
     applyDynamicWindowLimits (true);
     if (std::abs (uiZoomFactor - 1.0f) > 0.01f)
@@ -440,7 +550,7 @@ MegaDelayEditor::~MegaDelayEditor()
     auto& eds = liveEditors();
     eds.erase (std::remove (eds.begin(), eds.end(), this), eds.end());
 
-    voiceDrawer.releaseMomentarySwitches();
+    toneModView.releaseMomentarySwitches();
     rigFaceplate.releaseMomentarySwitches();
     activeFileChooser.reset();
     closeScannerDialog();
@@ -470,141 +580,165 @@ MegaDelayEditor::~MegaDelayEditor()
     setLookAndFeel (nullptr);
 }
 
-void MegaDelayEditor::toggleRoutingView()
+void MegaDelayEditor::updateWorkspaceVisibility()
 {
-    if (rigViewOpen)
-    {
-        rigViewOpen = false;
-        rigFaceplate.releaseMomentarySwitches();
-        rigFaceplate.setVisible (false);
-    }
+    const bool inFaceplate = (currentView == MainView::Faceplate);
+    const bool inTaps      = (currentView == MainView::TapsAndTape);
+    const bool inTone      = (currentView == MainView::ToneAndMod);
 
-    routingViewOpen = ! routingViewOpen;
-    if (routingViewOpen)
-    {
-        voiceDrawer.releaseMomentarySwitches();
-    }
-    else
-    {
-        const int activeTaps = proc.getActiveTapCount();
-        for (int i = 0; i < activeTaps; ++i)
-            if (auto* strip = tapStrips[static_cast<size_t> (i)].get())
-                strip->refreshDynamicState (hostWindows[static_cast<size_t> (i)] != nullptr);
-    }
-    routingDiagram.setCircularMode (routingCircularMode);
-    routingDiagram.setVisible (routingViewOpen);
-    voiceDrawer.setVisible (voiceDrawerOpen && ! routingViewOpen);
-    timeline.setVisible (! routingViewOpen);
-    tapViewport.setVisible (! routingViewOpen);
+    rigFaceplate.setVisible (inFaceplate);
+    toneModView.setVisible (inTone);
+    routingDiagram.setVisible (inTaps && routingViewOpen);
+    timeline.setVisible (inTaps && ! routingViewOpen);
+    tapViewport.setVisible (inTaps && ! routingViewOpen);
 
-    layoutToggleBtn.setRoutingMode (routingViewOpen, routingCircularMode);
-    layoutToggleBtn.setTooltip (routingViewOpen ? "Schematic or tape loop" : "Row or column layout");
+    for (auto& b : eraBtns)
+        b.setVisible (inFaceplate);
 
-    applyDynamicWindowLimits (true);
-    resized();
-    repaint();
+    subStripsBtn.setVisible (inTaps);
+    subTapeLoopBtn.setVisible (inTaps);
+    subSchematicBtn.setVisible (inTaps);
+    globalInsertsBtn.setVisible (inTaps);
+
+    for (auto& b : toneTabBtns)
+        b.setVisible (inTone);
+
+    layoutToggleBtn.setRoutingMode (inTaps && routingViewOpen, routingCircularMode);
+    layoutToggleBtn.setTooltip ((inTaps && routingViewOpen) ? "Schematic or tape loop" : "Row or column layout");
 }
 
-void MegaDelayEditor::setRigViewVisible (bool visible)
+void MegaDelayEditor::refreshModeRailState()
 {
-    if (visible && ! proc.hasActiveRig())
+    auto stylePrimary = [] (juce::TextButton& btn, bool selected, bool ledOn)
+    {
+        btn.setToggleState (selected, juce::dontSendNotification);
+        btn.getProperties().set ("chickletLedOn", ledOn || selected);
+        btn.setColour (juce::TextButton::textColourOffId, juce::Colour (selected ? kAccentGreen : kTextSecond));
+        btn.setColour (juce::TextButton::buttonColourId, juce::Colour (selected ? kBgControlHi : kBgControl));
+        btn.repaint();
+    };
+
+    bool anyHostedPlugin = proc.hasActiveGlobalInserts();
+    if (! anyHostedPlugin)
+    {
+        const int active = proc.getActiveTapCount();
+        for (int i = 0; i < active; ++i)
+            if (proc.getSlot (i).hasInstance()) { anyHostedPlugin = true; break; }
+    }
+
+    stylePrimary (viewFaceplateBtn, currentView == MainView::Faceplate, false);
+    stylePrimary (viewTapsBtn,      currentView == MainView::TapsAndTape, anyHostedPlugin);
+    stylePrimary (viewToneModBtn,   currentView == MainView::ToneAndMod, toneModView.isAnyStageActiveInDsp());
+
+    if (currentView == MainView::Faceplate)
+    {
+        const auto curEra = proc.getActiveRigDefinition().category;
+        const auto cats = PedalRigs::getCategoryOrder();
+        for (int e = 0; e < 4; ++e)
+        {
+            const bool activeEra = (e < cats.size() && cats[e] == curEra);
+            stylePrimary (eraBtns[static_cast<size_t> (e)], activeEra, activeEra);
+        }
+    }
+    else if (currentView == MainView::TapsAndTape)
+    {
+        stylePrimary (subStripsBtn,    ! routingViewOpen, false);
+        stylePrimary (subTapeLoopBtn,  routingViewOpen && routingCircularMode, false);
+        stylePrimary (subSchematicBtn, routingViewOpen && ! routingCircularMode, false);
+        const bool insLit = proc.hasActiveGlobalInserts();
+        globalInsertsBtn.getProperties().set ("chickletLedOn", insLit);
+        globalInsertsBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (insLit ? kAccentGreen : kTextSecond));
+        globalInsertsBtn.repaint();
+    }
+    else if (currentView == MainView::ToneAndMod)
+    {
+        const int curTab = toneModView.getActiveTab();
+        for (int t = 0; t < ToneModView::kNumTabs; ++t)
+            stylePrimary (toneTabBtns[static_cast<size_t> (t)], curTab == t, toneModView.isTabActiveInDsp (t));
+    }
+}
+
+void MegaDelayEditor::setMainView (MainView view)
+{
+    if (view == MainView::Faceplate && ! proc.hasActiveRig())
         proc.loadPedalRig (0);
 
-    if (rigViewOpen == visible)
-    {
-        if (rigViewOpen)
-            rigFaceplate.syncFromProcessor();
-        return;
-    }
+    const MainView prev = currentView;
+    currentView = view;
 
-    rigViewOpen = visible;
-    if (rigViewOpen)
-    {
-        routingViewOpen = false;
-        routingDiagram.setVisible (false);
-        voiceDrawer.releaseMomentarySwitches();
-        voiceDrawer.setVisible (false);
-        timeline.setVisible (false);
-        tapViewport.setVisible (false);
-        rigFaceplate.syncFromProcessor();
-        rigFaceplate.setVisible (true);
-        layoutToggleBtn.setRoutingMode (false, routingCircularMode);
-        layoutToggleBtn.setTooltip ("Row or column layout");
-    }
-    else
-    {
+    if (prev == MainView::Faceplate && view != MainView::Faceplate)
         rigFaceplate.releaseMomentarySwitches();
-        rigFaceplate.setVisible (false);
-        voiceDrawer.setVisible (voiceDrawerOpen);
-        timeline.setVisible (true);
-        tapViewport.setVisible (true);
+    if (prev == MainView::ToneAndMod && view != MainView::ToneAndMod)
+        toneModView.releaseMomentarySwitches();
+
+    if (currentView == MainView::Faceplate)
+        rigFaceplate.syncFromProcessor();
+    else if (currentView == MainView::ToneAndMod)
+        toneModView.refreshLiveState();
+    else if (currentView == MainView::TapsAndTape && ! routingViewOpen)
+    {
         const int activeTaps = proc.getActiveTapCount();
         for (int i = 0; i < activeTaps; ++i)
             if (auto* strip = tapStrips[static_cast<size_t> (i)].get())
                 strip->refreshDynamicState (hostWindows[static_cast<size_t> (i)] != nullptr);
     }
 
+    routingDiagram.setCircularMode (routingCircularMode);
+    updateWorkspaceVisibility();
+    refreshModeRailState();
     applyDynamicWindowLimits (true);
     resized();
-    if (! rigViewOpen)
+    if (currentView == MainView::TapsAndTape && ! routingViewOpen)
         layoutTaps();
     repaint();
 }
 
+void MegaDelayEditor::setToneModTab (int tabIndex)
+{
+    toneModView.setActiveTab (tabIndex);
+    if (currentView != MainView::ToneAndMod)
+        setMainView (MainView::ToneAndMod);
+    else
+        refreshModeRailState();
+}
+
+void MegaDelayEditor::toggleRoutingView()
+{
+    if (currentView != MainView::TapsAndTape)
+    {
+        routingViewOpen = true;
+        setMainView (MainView::TapsAndTape);
+        return;
+    }
+
+    routingViewOpen = ! routingViewOpen;
+    setMainView (MainView::TapsAndTape);
+}
+
+void MegaDelayEditor::setRigViewVisible (bool visible)
+{
+    if (visible)
+        setMainView (MainView::Faceplate);
+    else if (currentView == MainView::Faceplate)
+        setMainView (MainView::TapsAndTape);
+}
+
 void MegaDelayEditor::toggleRigView()
 {
-    setRigViewVisible (! rigViewOpen);
+    setRigViewVisible (currentView != MainView::Faceplate);
 }
 
 void MegaDelayEditor::toggleVoiceDrawer()
 {
-    if (rigViewOpen)
-    {
-        rigViewOpen = false;
-        rigFaceplate.releaseMomentarySwitches();
-        rigFaceplate.setVisible (false);
-        timeline.setVisible (true);
-        tapViewport.setVisible (true);
-        voiceDrawerOpen = true;
-    }
-    else if (routingViewOpen)
-    {
-        routingViewOpen = false;
-        routingDiagram.setVisible (false);
-        timeline.setVisible (true);
-        tapViewport.setVisible (true);
-        layoutToggleBtn.setRoutingMode (false, routingCircularMode);
-        layoutToggleBtn.setTooltip ("Row or column layout");
-        voiceDrawerOpen = true;
-    }
+    if (currentView == MainView::ToneAndMod)
+        setMainView (MainView::TapsAndTape);
     else
-    {
-        voiceDrawerOpen = ! voiceDrawerOpen;
-    }
-
-    if (voiceDrawerOpen)
-        voiceDrawer.refreshMacroMapState();
-    else
-        voiceDrawer.releaseMomentarySwitches();
-
-    voiceDrawer.setVisible (voiceDrawerOpen && ! routingViewOpen);
-    voiceDrawerBtn.getProperties().set ("chickletLedOn", voiceDrawerOpen || proc.hasActiveGlobalZoneBEffects());
-    voiceDrawerBtn.repaint();
-
-    applyDynamicWindowLimits (true);
-    resized();
-    layoutTaps();
-    repaint();
+        setMainView (MainView::ToneAndMod);
 }
 
 int MegaDelayEditor::getTopBarHeight() const noexcept
 {
-    return (getWidth() > 0 && getWidth() < 1050) ? 104 : 76;
-}
-
-int MegaDelayEditor::getVoiceDrawerHeight() const noexcept
-{
-    return (getWidth() > 0 && getWidth() < 924) ? 180 : 146;
+    return (getWidth() > 0 && getWidth() < 1086) ? 104 : 76;
 }
 
 void MegaDelayEditor::onTapFxExpansionChanged()
@@ -688,17 +822,35 @@ void MegaDelayEditor::applyDynamicWindowLimits (bool snapToIdealSize)
     const int prevW = getWidth();
     const int prevH = getHeight();
 
-    if (rigViewOpen)
+    const int railExtraH = getModeRailHeight() + 6;
+
+    if (currentView == MainView::Faceplate)
     {
         const int minW = 940;
         const int maxW = 1480;
-        const int minH = 420;
-        const int maxH = 540;
+        const int minH = 420 + railExtraH;
+        const int maxH = 540 + railExtraH;
 
         setResizeLimits (minW, minH, maxW, maxH);
 
         const int targetW = juce::jlimit (minW, maxW, prevW >= minW ? juce::jmin (prevW, 1180) : 1080);
-        const int idealH = 446;
+        const int idealH = 446 + railExtraH;
+        const int targetH = snapToIdealSize ? idealH : juce::jlimit (minH, maxH, prevH >= minH ? prevH : idealH);
+        setSize (targetW, targetH);
+        return;
+    }
+
+    if (currentView == MainView::ToneAndMod)
+    {
+        const int minW = 960;
+        const int maxW = 1920;
+        const int minH = 540;
+        const int maxH = 1100;
+
+        setResizeLimits (minW, minH, maxW, maxH);
+
+        const int targetW = juce::jlimit (minW, maxW, prevW >= minW ? prevW : 1240);
+        const int idealH = 668;
         const int targetH = snapToIdealSize ? idealH : juce::jlimit (minH, maxH, prevH >= minH ? prevH : idealH);
         setSize (targetW, targetH);
         return;
@@ -708,13 +860,13 @@ void MegaDelayEditor::applyDynamicWindowLimits (bool snapToIdealSize)
     {
         const int minW = 980;
         const int maxW = 1920;
-        const int minH = 520;
+        const int minH = 520 + railExtraH;
         const int maxH = 1100;
 
         setResizeLimits (minW, minH, maxW, maxH);
 
         const int targetW = juce::jlimit (minW, maxW, prevW >= minW ? prevW : 1240);
-        const int idealH = juce::jlimit (minH, 760, 560 + juce::jmax (0, activeTaps - 6) * 14);
+        const int idealH = juce::jlimit (minH, 790, 560 + railExtraH + juce::jmax (0, activeTaps - 6) * 14);
         const int targetH = snapToIdealSize ? juce::jmax (prevH, idealH)
                                             : juce::jlimit (minH, maxH, prevH >= minH ? prevH : idealH);
         setSize (targetW, targetH);
@@ -722,7 +874,7 @@ void MegaDelayEditor::applyDynamicWindowLimits (bool snapToIdealSize)
     }
 
     constexpr int gap = 4;
-    const int drawerExtraH = voiceDrawerOpen ? (getVoiceDrawerHeight() + 8) : 0;
+    const int drawerExtraH = railExtraH;
 
     int numFxExpanded = 0;
     for (int i = 0; i < activeTaps; ++i)
@@ -743,7 +895,7 @@ void MegaDelayEditor::applyDynamicWindowLimits (bool snapToIdealSize)
         const int idealRowsH = activeTaps * kIdealRowH + (activeTaps - 1) * gap + fxRowsExtra;
         const int maxRowsH = activeTaps * kMaxRowH + (activeTaps - 1) * gap + fxRowsExtra;
 
-        const int minW = 1064;
+        const int minW = 1108;
         const int maxW = 1920;
         const int minH = juce::jlimit (316, 680, kChromeH + minRowsH);
         const int maxH = juce::jlimit (minH, 1200, kChromeH + maxRowsH);
@@ -818,6 +970,18 @@ void MegaDelayEditor::paint (juce::Graphics& g)
         if (brandBadge.getRight() > 0 && timeLabel.getX() > brandBadge.getRight())
             g.drawVerticalLine ((brandBadge.getRight() + timeLabel.getX()) / 2, face.getY() + 7.0f, midY - 4.0f);
     }
+
+    // Recessed brushed chassis rail for 3-View navigation & context sub-controls
+    if (! modeRailRect.isEmpty())
+    {
+        const auto rf = modeRailRect.toFloat();
+        g.setColour (juce::Colour (kChassisSeam));
+        g.fillRoundedRectangle (rf, 2.0f);
+        g.setColour (juce::Colour (kBgSurface));
+        g.fillRoundedRectangle (rf.reduced (1.0f), 1.5f);
+        g.setColour (juce::Colour (kBorderHair));
+        g.drawRoundedRectangle (rf.reduced (0.5f), 2.0f, 1.0f);
+    }
 }
 
 void MegaDelayEditor::resized()
@@ -880,8 +1044,10 @@ void MegaDelayEditor::resized()
         mixLabel.setBounds (mixCol.removeFromTop (15));
         mixSlider.setBounds (mixCol.removeFromTop (24));
 
+        ioMeter.setBounds (row2.removeFromRight (24).withSizeKeepingCentre (24, 28));
+        row2.removeFromRight (3);
         scanBtn.setBounds (row2.removeFromRight (54).withSizeKeepingCentre (54, 28));
-        row2.removeFromRight (4);
+        row2.removeFromRight (3);
         presetBtn.setBounds (row2.removeFromRight (46).withSizeKeepingCentre (46, 28));
 
         serialModeBtn.setBounds (row2.removeFromLeft (54).withSizeKeepingCentre (54, 28));
@@ -898,12 +1064,13 @@ void MegaDelayEditor::resized()
         tapCountLabel.setBounds (row2.removeFromLeft (44).withSizeKeepingCentre (44, 26));
         addTapBtn.setBounds (row2.removeFromLeft (21).withSizeKeepingCentre (21, 26));
         row2.removeFromLeft (4);
-        voiceDrawerBtn.setBounds (row2.removeFromLeft (42).withSizeKeepingCentre (42, 28));
-        row2.removeFromLeft (3);
         layoutToggleBtn.setBounds (row2.removeFromLeft (28).withSizeKeepingCentre (28, 28));
     }
     else
     {
+        ioMeter.setBounds (topBar.removeFromRight (32));
+        topBar.removeFromRight (5);
+
         auto rightBay = topBar.removeFromRight (197);
         auto rtTop = rightBay.removeFromTop (28);
         rightBay.removeFromTop (4);
@@ -927,19 +1094,19 @@ void MegaDelayEditor::resized()
         rtBot.removeFromRight (3);
         undoBtn.setBounds (rtBot.removeFromRight (28));
 
-        topBar.removeFromRight (5);
+        topBar.removeFromRight (4);
 
         topBar.removeFromLeft (4);
-        auto brandCol = topBar.removeFromLeft (134);
+        auto brandCol = topBar.removeFromLeft (128);
         brandBadge.setBounds (brandCol);
-        topBar.removeFromLeft (24);
+        topBar.removeFromLeft (19);
 
-        // Exact sum of fixed buttons & gaps after sliders = 424 px (leaves 240 px across 3 sliders at minW=1064, 416 px at 1240)
-        constexpr int kFixedButtonsW = 6 + 6 + 6 + 54 + 3 + 50 + 3 + 42 + 4 + 42 + 2 + 34 + 6 + (21 + 44 + 21) + 4 + 42 + 4 + 28 + 2;
-        const int flexAvail = juce::jmax (236, topBar.getWidth() - kFixedButtonsW);
-        const int timeW = juce::jlimit (88, 184, (flexAvail * 38) / 100);
-        const int fbW   = juce::jlimit (74, 160, (flexAvail * 31) / 100);
-        const int mixW  = juce::jlimit (74, 154, flexAvail - timeW - fbW);
+        // Exact sum of fixed buttons & gaps after sliders = 364 px (44 px freed by Mode Rail goes straight to sliders!)
+        constexpr int kFixedButtonsW = 6 + 6 + 6 + 52 + 3 + 48 + 3 + 40 + 4 + 40 + 2 + 32 + 5 + (20 + 42 + 20) + 4 + 27 + 2;
+        const int flexAvail = juce::jmax (248, topBar.getWidth() - kFixedButtonsW);
+        const int timeW = juce::jlimit (100, 210, (flexAvail * 38) / 100);
+        const int fbW   = juce::jlimit (84, 178, (flexAvail * 31) / 100);
+        const int mixW  = juce::jlimit (80, 172, flexAvail - timeW - fbW);
 
         auto timeCol = topBar.removeFromLeft (timeW);
         timeLabel.setBounds (timeCol.removeFromTop (16));
@@ -956,56 +1123,84 @@ void MegaDelayEditor::resized()
         mixSlider.setBounds (mixCol);
 
         topBar.removeFromLeft (6);
-        serialModeBtn.setBounds (topBar.removeFromLeft (54).withSizeKeepingCentre (54, 30));
+        serialModeBtn.setBounds (topBar.removeFromLeft (52).withSizeKeepingCentre (52, 30));
         topBar.removeFromLeft (3);
-        killDryBtn.setBounds (topBar.removeFromLeft (50).withSizeKeepingCentre (50, 30));
+        killDryBtn.setBounds (topBar.removeFromLeft (48).withSizeKeepingCentre (48, 30));
         topBar.removeFromLeft (3);
-        trailsBtn.setBounds (topBar.removeFromLeft (42).withSizeKeepingCentre (42, 30));
+        trailsBtn.setBounds (topBar.removeFromLeft (40).withSizeKeepingCentre (40, 30));
         topBar.removeFromLeft (4);
-        fbTapLabel.setBounds (topBar.removeFromLeft (42).withSizeKeepingCentre (42, 26));
+        fbTapLabel.setBounds (topBar.removeFromLeft (40).withSizeKeepingCentre (40, 26));
         topBar.removeFromLeft (2);
-        fbSourceBtn.setBounds (topBar.removeFromLeft (34).withSizeKeepingCentre (34, 30));
+        fbSourceBtn.setBounds (topBar.removeFromLeft (32).withSizeKeepingCentre (32, 30));
 
-        topBar.removeFromLeft (6);
-        removeTapBtn.setBounds (topBar.removeFromLeft (21).withSizeKeepingCentre (21, 28));
-        tapCountLabel.setBounds (topBar.removeFromLeft (44).withSizeKeepingCentre (44, 28));
-        addTapBtn.setBounds (topBar.removeFromLeft (21).withSizeKeepingCentre (21, 28));
+        topBar.removeFromLeft (5);
+        removeTapBtn.setBounds (topBar.removeFromLeft (20).withSizeKeepingCentre (20, 28));
+        tapCountLabel.setBounds (topBar.removeFromLeft (42).withSizeKeepingCentre (42, 28));
+        addTapBtn.setBounds (topBar.removeFromLeft (20).withSizeKeepingCentre (20, 28));
 
         topBar.removeFromLeft (4);
-        voiceDrawerBtn.setBounds (topBar.removeFromLeft (42).withSizeKeepingCentre (42, 30));
-        topBar.removeFromLeft (4);
-        layoutToggleBtn.setBounds (topBar.removeFromLeft (28).withSizeKeepingCentre (28, 30));
+        layoutToggleBtn.setBounds (topBar.removeFromLeft (27).withSizeKeepingCentre (27, 30));
     }
 
-    area.removeFromTop (8);
-    if (rigViewOpen)
+    // 3-View Navigation Rail + context sub-controls (responsive down to 580 px Cols minW)
+    area.removeFromTop (6);
+    modeRailRect = area.removeFromTop (getModeRailHeight());
+    auto rail = modeRailRect.reduced (6, 3);
+    const bool compactRail = rail.getWidth() < 640;
+    const int railGap = compactRail ? 3 : 4;
+
+    viewFaceplateBtn.setBounds (rail.removeFromLeft (compactRail ? 72 : 86));
+    rail.removeFromLeft (railGap);
+    viewTapsBtn.setBounds (rail.removeFromLeft (compactRail ? 84 : 98));
+    rail.removeFromLeft (railGap);
+    viewToneModBtn.setBounds (rail.removeFromLeft (compactRail ? 82 : 98));
+
+    if (currentView == MainView::Faceplate)
     {
-        voiceDrawer.setVisible (false);
-        routingDiagram.setVisible (false);
-        timeline.setVisible (false);
-        tapViewport.setVisible (false);
-        rigFaceplate.setVisible (true);
+        const int eraWidths[4] { compactRail ? 56 : 72, compactRail ? 76 : 88, compactRail ? 56 : 70, compactRail ? 80 : 92 };
+        for (int e = 3; e >= 0; --e)
+        {
+            eraBtns[static_cast<size_t> (e)].setBounds (rail.removeFromRight (eraWidths[e]));
+            if (e > 0) rail.removeFromRight (railGap);
+        }
+    }
+    else if (currentView == MainView::TapsAndTape)
+    {
+        globalInsertsBtn.setBounds (rail.removeFromRight (compactRail ? 56 : 72));
+        rail.removeFromRight (compactRail ? 6 : 10);
+        subSchematicBtn.setBounds (rail.removeFromRight (compactRail ? 68 : 80));
+        rail.removeFromRight (railGap);
+        subTapeLoopBtn.setBounds (rail.removeFromRight (compactRail ? 68 : 80));
+        rail.removeFromRight (railGap);
+        subStripsBtn.setBounds (rail.removeFromRight (compactRail ? 48 : 64));
+    }
+    else if (currentView == MainView::ToneAndMod)
+    {
+        const int tabWidths[4] { compactRail ? 44 : 64, compactRail ? 80 : 96, compactRail ? 76 : 92, compactRail ? 84 : 98 };
+        for (int t = ToneModView::kNumTabs - 1; t >= 0; --t)
+        {
+            toneTabBtns[static_cast<size_t> (t)].setBounds (rail.removeFromRight (tabWidths[t]));
+            if (t > 0) rail.removeFromRight (railGap);
+        }
+    }
+
+    area.removeFromTop (6);
+    if (currentView == MainView::Faceplate)
+    {
         rigFaceplate.setBounds (area);
         return;
     }
 
-    rigFaceplate.setVisible (false);
-    if (routingViewOpen)
+    if (currentView == MainView::ToneAndMod)
     {
-        voiceDrawer.setVisible (false);
-        routingDiagram.setBounds (area);
+        toneModView.setBounds (area);
         return;
     }
 
-    if (voiceDrawerOpen)
+    if (routingViewOpen)
     {
-        voiceDrawer.setVisible (true);
-        voiceDrawer.setBounds (area.removeFromTop (getVoiceDrawerHeight()));
-        area.removeFromTop (8);
-    }
-    else
-    {
-        voiceDrawer.setVisible (false);
+        routingDiagram.setBounds (area);
+        return;
     }
 
     timeline.setBounds (area.removeFromTop (104));
@@ -1169,15 +1364,9 @@ void MegaDelayEditor::timerCallback()
         midiMapBtn.repaint();
     }
 
-    if (voiceDrawerOpen)
-        voiceDrawer.refreshMacroMapState();
-
-    const bool voiceLit = voiceDrawerOpen || proc.hasActiveGlobalZoneBEffects();
-    if (static_cast<bool> (voiceDrawerBtn.getProperties()["chickletLedOn"]) != voiceLit)
-    {
-        voiceDrawerBtn.getProperties().set ("chickletLedOn", voiceLit);
-        voiceDrawerBtn.repaint();
-    }
+    if (currentView == MainView::ToneAndMod)
+        toneModView.refreshLiveState();
+    refreshModeRailState();
 
     const bool prefVertical = proc.getStackVerticalPref();
     if (prefVertical != stackVertical)
@@ -1215,6 +1404,11 @@ void MegaDelayEditor::timerCallback()
     }
 
     limiterLed.updateGainReduction (proc.consumeGainReductionDb());
+    {
+        const auto inPk = proc.consumeInputPeaksLinear();
+        const auto outPk = proc.consumeOutputPeaksLinear();
+        ioMeter.updatePeaks (inPk.first, inPk.second, outPk.first, outPk.second);
+    }
 
     const uint64_t paramIndRev = proc.getParamIndicationRevision();
     const bool hasClapMod = proc.hasAnyActiveModulationOrIndication();
@@ -1225,23 +1419,23 @@ void MegaDelayEditor::timerCallback()
         timeSlider.repaint();
         feedbackSlider.repaint();
         mixSlider.repaint();
-        if (voiceDrawerOpen)
-            voiceDrawer.repaint();
-        if (rigViewOpen)
+        if (currentView == MainView::ToneAndMod)
+            toneModView.repaint();
+        else if (currentView == MainView::Faceplate)
             rigFaceplate.repaint();
         else if (! routingViewOpen)
             tapContainer.repaint();
     }
-    if (rigViewOpen)
+    if (currentView == MainView::Faceplate)
     {
         rigFaceplate.tickAnimation();
     }
-    else if (routingViewOpen)
+    else if (currentView == MainView::TapsAndTape && routingViewOpen)
     {
         const bool animating = routingDiagram.advancePlayhead (1.0f / 30.0f);
         routingDiagram.refreshIfNeeded (animating);
     }
-    else
+    else if (currentView == MainView::TapsAndTape)
     {
         const bool metersMoved = timeline.advanceMeters (1.0f / 30.0f);
         timeline.refreshIfNeeded (metersMoved);
@@ -1381,8 +1575,9 @@ void MegaDelayEditor::refreshAfterPresetLoaded()
 {
     presetBtn.getProperties().set ("chickletLedOn", proc.getCurrentProgram() > 0 || proc.isUserPresetActive() || proc.hasActiveRig());
     presetBtn.repaint();
-    if (voiceDrawerOpen)
-        voiceDrawer.refreshMacroMapState();
+    if (currentView == MainView::ToneAndMod)
+        toneModView.refreshLiveState();
+    refreshModeRailState();
     rigFaceplate.syncFromProcessor();
     const int prevW = getWidth();
     const int prevH = getHeight();
@@ -1459,11 +1654,12 @@ void MegaDelayEditor::showPresetMenu()
             rigMenu.addSubMenu (cat, catMenu);
     }
     menu.addSubMenu ("Pedal Rigs (" + juce::String (totalRigs) + ")", rigMenu);
-    menu.addItem (3500, "Rig View (Stompbox)", true, rigViewOpen);
+    menu.addItem (3500, "Rig View (Stompbox)", true, isRigViewVisible());
     menu.addItem (3503, "Edit Rig Macros...");
     menu.addItem (3501, "Lock Time / Mix / Taps", true, proc.isPresetLockCoreEnabled());
     menu.addItem (3504, "Mutate Current Patch");
     menu.addItem (3505, "Randomize Delay");
+    menu.addItem (3506, "Init (Default)");
 
     juce::PopupMenu viewMenu;
     viewMenu.addSectionHeader ("UI Zoom");
@@ -1474,7 +1670,7 @@ void MegaDelayEditor::showPresetMenu()
     viewMenu.addSeparator();
     viewMenu.addSectionHeader ("Theme");
     viewMenu.addItem (3610, "Dark Studio", true, ! isUiLightTheme());
-    viewMenu.addItem (3611, "Braun Light", true, isUiLightTheme());
+    viewMenu.addItem (3611, "Light Aluminum", true, isUiLightTheme());
     menu.addSubMenu ("View", viewMenu);
 
     menu.addSeparator();
@@ -1509,6 +1705,8 @@ void MegaDelayEditor::showPresetMenu()
     menu.addItem (2003, "Load Preset File...");
     menu.addItem (2004, "Delete Current User Preset", userActive && activeUserFile.existsAsFile());
     menu.addItem (2005, "Reveal Presets Folder");
+    menu.addSeparator();
+    menu.addItem (2006, "About & Licenses...");
 
     juce::Component::SafePointer<MegaDelayEditor> safeEd (this);
     auto opts = juce::PopupMenu::Options().withTargetComponent (&presetBtn);
@@ -1558,6 +1756,17 @@ void MegaDelayEditor::showPresetMenu()
             return;
         }
 
+        if (chosenId == 3506)
+        {
+            safeEd->closeAllHostWindows();
+            safeEd->proc.resetToInitPatch();
+            if (safeEd->isRigViewVisible())
+                safeEd->setRigViewVisible (false);
+            else
+                safeEd->refreshAfterPresetLoaded();
+            return;
+        }
+
         if (chosenId == 3601) { safeEd->applyUiZoom (0.75f, true); return; }
         if (chosenId == 3602) { safeEd->applyUiZoom (1.00f, true); return; }
         if (chosenId == 3603) { safeEd->applyUiZoom (1.25f, true); return; }
@@ -1569,7 +1778,7 @@ void MegaDelayEditor::showPresetMenu()
         {
             safeEd->proc.setCurrentProgram (chosenId - 1);
             safeEd->closeOutOfRangeHostWindows (safeEd->proc.getActiveTapCount());
-            if (safeEd->rigViewOpen)
+            if (safeEd->isRigViewVisible())
                 safeEd->setRigViewVisible (false);
             else
                 safeEd->refreshAfterPresetLoaded();
@@ -1649,6 +1858,12 @@ void MegaDelayEditor::showPresetMenu()
         if (chosenId == 2005)
         {
             safeEd->proc.getUserPresetsDirectory().revealToUser();
+            return;
+        }
+
+        if (chosenId == 2006)
+        {
+            safeEd->showAboutCallout();
         }
     });
 }
@@ -1724,7 +1939,8 @@ void MegaDelayEditor::launchFileChooserForGlobalSlot (int globalSlotIndex)
         {
             safeEd->closeGlobalHostWindow (globalSlotIndex);
             safeEd->proc.loadPluginOnGlobalSlot (globalSlotIndex, *found[0]);
-            safeEd->voiceDrawer.refreshMacroMapState();
+            safeEd->toneModView.refreshLiveState();
+            safeEd->refreshModeRailState();
         }
     });
 }
@@ -1802,11 +2018,46 @@ void MegaDelayEditor::updateFileDropVisual (const juce::StringArray& files, juce
 
     const int activeTaps = proc.getActiveTapCount();
 
-    if (voiceDrawerOpen && voiceDrawer.isVisible() && voiceDrawer.getBounds().contains (pos))
+    if (routingViewOpen && routingDiagram.isVisible() && routingDiagram.getBounds().contains (pos))
+    {
+        const auto ptInDiag = (pos - routingDiagram.getPosition()).toFloat();
+        juce::Rectangle<float> busRect;
+        const int busSlot = routingDiagram.hitTestGlobalBusAt (ptInDiag, &busRect);
+        if (busSlot >= 0)
+        {
+            fileDropKind = FileDropKind::GlobalPlugin;
+            fileDropTargetIndex = busSlot;
+            fileDropHighlightRect = busRect.translated (static_cast<float> (routingDiagram.getX()),
+                                                        static_cast<float> (routingDiagram.getY()))
+                                        .expanded (6.0f).toNearestInt()
+                                        .getIntersection (routingDiagram.getBounds());
+            fileDropLabel = (busSlot == MegaDelayProcessor::kGlobalSlotOdd) ? "Drop plugin -> Odd Bus"
+                                                                            : "Drop plugin -> Even Bus";
+            repaint();
+            return;
+        }
+
+        const int tapHit = routingDiagram.hitTestTapAt (ptInDiag);
+        if (tapHit >= 0 && tapHit < activeTaps)
+        {
+            fileDropKind = FileDropKind::TapPlugin;
+            fileDropTargetIndex = tapHit;
+            fileDropHighlightRect = routingDiagram.getTapNodeBounds (tapHit)
+                                        .translated (static_cast<float> (routingDiagram.getX()),
+                                                     static_cast<float> (routingDiagram.getY()))
+                                        .expanded (4.0f).toNearestInt()
+                                        .getIntersection (routingDiagram.getBounds());
+            fileDropLabel = "Drop plugin -> Tap " + juce::String (tapHit + 1).paddedLeft ('0', 2);
+            repaint();
+            return;
+        }
+    }
+
+    if (currentView == MainView::ToneAndMod && toneModView.isVisible() && toneModView.getBounds().contains (pos))
     {
         fileDropKind = FileDropKind::GlobalPlugin;
         fileDropTargetIndex = MegaDelayProcessor::kGlobalSlotMasterWet;
-        fileDropHighlightRect = voiceDrawer.getBounds().reduced (2);
+        fileDropHighlightRect = toneModView.getBounds().reduced (2);
         fileDropLabel = "Drop plugin -> Master Insert";
         repaint();
         return;
@@ -1865,7 +2116,7 @@ void MegaDelayEditor::updateFileDropVisual (const juce::StringArray& files, juce
     // Default fallback (e.g. Stompbox Rig View or Routing View): load on Tap 01.
     fileDropKind = FileDropKind::TapPlugin;
     fileDropTargetIndex = 0;
-    fileDropHighlightRect = rigViewOpen && rigFaceplate.isVisible()
+    fileDropHighlightRect = isRigViewVisible() && rigFaceplate.isVisible()
                                 ? rigFaceplate.getBounds().reduced (6)
                                 : getLocalBounds().reduced (8);
     fileDropLabel = "Drop plugin -> Tap 01";
@@ -1939,7 +2190,8 @@ bool MegaDelayEditor::processDroppedFiles (const juce::StringArray& files, juce:
             {
                 closeGlobalHostWindow (targetIdx);
                 const bool ok = proc.loadPluginOnGlobalSlot (targetIdx, *found[0]);
-                voiceDrawer.refreshMacroMapState();
+                toneModView.refreshLiveState();
+                refreshModeRailState();
                 return ok;
             }
 
@@ -1983,7 +2235,7 @@ void MegaDelayEditor::paintOverChildren (juce::Graphics& g)
         g.fillRoundedRectangle (pill, 3.0f);
         g.setColour (juce::Colour (kAccentGreen));
         g.drawRoundedRectangle (pill, 3.0f, 1.25f);
-        g.setFont (juce::FontOptions ("Google Sans", 11.5f, juce::Font::bold));
+        g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 11.5f, juce::Font::bold));
         g.setColour (juce::Colour (kVfdAccent));
         g.drawText (fileDropLabel, pill.toNearestInt(), juce::Justification::centred, true);
     }

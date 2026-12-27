@@ -21,6 +21,8 @@ if [[ $# -lt 3 ]]; then
   exit 1
 fi
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 INPUT_SRC="$1"
 VERSION="$2"
 OUTPUT_PKG="$3"
@@ -105,23 +107,44 @@ build_nonreloc_pkg() {
   local identifier="$2"
   local install_loc="$3"
   local out_pkg="$4"
+  local scripts_dir="${5:-}"
   local stage_root="${TMP_DIR}/pkgroot_${identifier}"
   local comp_plist="${TMP_DIR}/comp_${identifier}.plist"
   mkdir -p "${stage_root}"
   cp -R "${bundle_src}" "${stage_root}/"
   pkgbuild --analyze --root "${stage_root}" "${comp_plist}" >/dev/null
   /usr/libexec/PlistBuddy -c "Set :0:BundleIsRelocatable false" "${comp_plist}" >/dev/null 2>&1 || true
-  pkgbuild --root "${stage_root}" \
-    --component-plist "${comp_plist}" \
-    --identifier "${identifier}" \
-    --version "${VERSION}" \
-    --install-location "${install_loc}" \
-    "${out_pkg}"
+  if [[ -n "${scripts_dir}" && -d "${scripts_dir}" ]]; then
+    pkgbuild --root "${stage_root}" \
+      --component-plist "${comp_plist}" \
+      --scripts "${scripts_dir}" \
+      --identifier "${identifier}" \
+      --version "${VERSION}" \
+      --install-location "${install_loc}" \
+      "${out_pkg}"
+  else
+    pkgbuild --root "${stage_root}" \
+      --component-plist "${comp_plist}" \
+      --identifier "${identifier}" \
+      --version "${VERSION}" \
+      --install-location "${install_loc}" \
+      "${out_pkg}"
+  fi
 }
+
+# Flush macOS AudioComponentRegistrar after AU upgrades so Logic/GarageBand see new parameters immediately
+AU_SCRIPTS_DIR="${TMP_DIR}/au_scripts"
+mkdir -p "${AU_SCRIPTS_DIR}"
+cat > "${AU_SCRIPTS_DIR}/postinstall" <<'POSTEOF'
+#!/bin/sh
+killall -9 AudioComponentRegistrar >/dev/null 2>&1 || true
+exit 0
+POSTEOF
+chmod +x "${AU_SCRIPTS_DIR}/postinstall"
 
 echo "==> Building component packages for MegaDelay MD-1 ${VERSION} (${HOST_ARCHS}, CLAP=${HAS_CLAP})..."
 build_nonreloc_pkg "${VST3_SRC}" "com.cwmoriarty.MegaDelay.vst3" "/Library/Audio/Plug-Ins/VST3" "${COMP_DIR}/MegaDelay-VST3.pkg"
-build_nonreloc_pkg "${AU_SRC}" "com.cwmoriarty.MegaDelay.au" "/Library/Audio/Plug-Ins/Components" "${COMP_DIR}/MegaDelay-AU.pkg"
+build_nonreloc_pkg "${AU_SRC}" "com.cwmoriarty.MegaDelay.au" "/Library/Audio/Plug-Ins/Components" "${COMP_DIR}/MegaDelay-AU.pkg" "${AU_SCRIPTS_DIR}"
 
 if [[ "${HAS_CLAP}" -eq 1 ]]; then
   build_nonreloc_pkg "${CLAP_SRC}" "com.cwmoriarty.MegaDelay.clap" "/Library/Audio/Plug-Ins/CLAP" "${COMP_DIR}/MegaDelay-CLAP.pkg"
@@ -138,6 +161,19 @@ if [[ "${HAS_CLAP}" -eq 1 ]]; then
   CLAP_PKGREF="  <pkg-ref id=\"com.cwmoriarty.MegaDelay.clap\" version=\"${VERSION}\">MegaDelay-CLAP.pkg</pkg-ref>"
 fi
 
+RES_DIR="${TMP_DIR}/resources"
+mkdir -p "${RES_DIR}"
+LICENSE_XML=""
+README_XML=""
+if [[ -f "${REPO_ROOT}/LICENSE" ]]; then
+  cp "${REPO_ROOT}/LICENSE" "${RES_DIR}/LICENSE.txt"
+  LICENSE_XML='  <license file="LICENSE.txt" />'
+fi
+if [[ -f "${REPO_ROOT}/THIRD_PARTY_NOTICES.md" ]]; then
+  cp "${REPO_ROOT}/THIRD_PARTY_NOTICES.md" "${RES_DIR}/THIRD_PARTY_NOTICES.txt"
+  README_XML='  <readme file="THIRD_PARTY_NOTICES.txt" />'
+fi
+
 DIST_XML="${TMP_DIR}/distribution.xml"
 cat > "${DIST_XML}" <<EOF
 <?xml version="1.0" encoding="utf-8"?>
@@ -146,6 +182,8 @@ cat > "${DIST_XML}" <<EOF
   <organization>com.cwmoriarty</organization>
   <domains enable_localSystem="true" />
   <options customize="allow" require-scripts="false" hostArchitectures="${HOST_ARCHS}" />
+${README_XML}
+${LICENSE_XML}
   <choices-outline>
     <line choice="choice_vst3" />
     <line choice="choice_au" />
@@ -174,6 +212,7 @@ UNSIGNED_PKG="${TMP_DIR}/MegaDelay-${VERSION}-unsigned.pkg"
 
 productbuild \
   --distribution "${DIST_XML}" \
+  --resources "${RES_DIR}" \
   --package-path "${COMP_DIR}" \
   "${UNSIGNED_PKG}"
 

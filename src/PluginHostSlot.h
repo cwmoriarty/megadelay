@@ -95,6 +95,9 @@ public:
                              const juce::MemoryBlock* initialState = nullptr);
 
     void unload (DeletionPool* deletionPool);
+    void setMissingPlugin (const juce::PluginDescription& desc,
+                           const juce::MemoryBlock* savedState,
+                           DeletionPool* deletionPool);
     void swapWith (HostedSlot& other);
     void prepare (double sampleRate, int blockSize);
     void releaseResources();
@@ -106,6 +109,8 @@ public:
 
     juce::AudioProcessorEditor* createEditor();
     bool hasInstance() const noexcept { return handle.load (std::memory_order_acquire) != nullptr; }
+    bool isMissing() const noexcept { return missingFlag.load (std::memory_order_acquire); }
+    juce::String getMissingPluginName() const;
     uint64_t getInstanceToken() const noexcept { return instanceToken.load (std::memory_order_acquire); }
     int getLatencySamples() const noexcept;
     double getTailLengthSeconds() const noexcept;
@@ -126,6 +131,9 @@ private:
     mutable juce::CriticalSection lifecycleLock;
     mutable juce::CriticalSection metaLock;
     std::optional<juce::PluginDescription> description;
+    std::optional<juce::PluginDescription> missingDescription;
+    juce::MemoryBlock missingStateChunk;
+    std::atomic<bool> missingFlag { false };
 
     void retireHandle (LoadedPluginHandle* oldHandle, DeletionPool* deletionPool);
 

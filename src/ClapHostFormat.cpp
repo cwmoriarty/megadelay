@@ -720,7 +720,7 @@ public:
         rawHostBox->host.name = "MegaDelay";
         rawHostBox->host.vendor = "cwmoriarty";
         rawHostBox->host.url = "https://megadelay.com";
-        rawHostBox->host.version = "1.13.0";
+        rawHostBox->host.version = "2.0.0";
         rawHostBox->host.get_extension = &ClapHostedPluginInstance::hostGetExtension;
         rawHostBox->host.request_restart = &ClapHostedPluginInstance::hostRequestRestart;
         rawHostBox->host.request_process = &ClapHostedPluginInstance::hostRequestProcess;
@@ -2014,7 +2014,7 @@ void ClapHostedEditor::paint (juce::Graphics& g)
 
     g.fillAll (juce::Colour (0xff1a1c1f));
     g.setColour (juce::Colour (0xffe6e8eb));
-    g.setFont (juce::FontOptions ("Google Sans", 12.0f, juce::Font::bold));
+    g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 12.0f, juce::Font::bold));
     g.drawText (owner.getName() + " (Floating CLAP Window)", 12, 12, getWidth() - 24, 24,
                 juce::Justification::centred, true);
 }

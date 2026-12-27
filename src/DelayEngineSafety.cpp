@@ -123,6 +123,8 @@ void Layer4Safety::prepare (double sampleRate, int maxBlock)
     smoothMix.reset (sr, 0.02);
     smoothDryGain.reset (sr, 0.02);
     smoothStereoWidth.reset (sr, 0.02);
+    smoothOutTrimGain.reset (sr, 0.015);
+    smoothOutTrimGain.setCurrentAndTargetValue (1.0f);
 
     reset();
 }
@@ -183,6 +185,9 @@ void Layer4Safety::reset()
     }
     fbOversampler.reset();
     fuzzOversampler.reset();
+    fuzzDryAlignL.fill (0.0f);
+    fuzzDryAlignR.fill (0.0f);
+    fuzzDryAlignWp = 0;
     lastHqFbActive = false;
     lastHqFuzzActive = false;
     fbSideHp.reset();
@@ -218,6 +223,8 @@ void Layer4Safety::reset()
     needsFeedbackSnap = true;
     needsOutputSnap = true;
     panicFlag.store (false, std::memory_order_release);
+    outputPeakLinearL.store (0.0f, std::memory_order_release);
+    outputPeakLinearR.store (0.0f, std::memory_order_release);
     outputPeakLinear.store (0.0f, std::memory_order_release);
     gainReductionDb.store (0.0f, std::memory_order_release);
     duckGainReductionDb.store (0.0f, std::memory_order_release);
@@ -792,6 +799,23 @@ void Layer4Safety::processEchoVerbDiffusion (juce::AudioBuffer<float>& wetBuffer
                                  static_cast<float> (fdnBaseLen[2]), static_cast<float> (fdnBaseLen[3]) };
     const float32x4_t vBase1 = { static_cast<float> (fdnBaseLen[4]), static_cast<float> (fdnBaseLen[5]),
                                  static_cast<float> (fdnBaseLen[6]), static_cast<float> (fdnBaseLen[7]) };
+   #elif MEGADELAY_SSE2
+    __m128 vLp0 = _mm_loadu_ps (fdnLpState.data());
+    __m128 vLp1 = _mm_loadu_ps (fdnLpState.data() + 4);
+    __m128 vHp0 = _mm_loadu_ps (fdnHpState.data());
+    __m128 vHp1 = _mm_loadu_ps (fdnHpState.data() + 4);
+    const __m128 vDampLp = _mm_set1_ps (dampLpC);
+    const __m128 vDampHp = _mm_set1_ps (dampHpC);
+    const __m128 vFdnScale = _mm_set1_ps (kInvSqrt8 * fdnFb);
+    const __m128 vBase0 = _mm_setr_ps (static_cast<float> (fdnBaseLen[0]), static_cast<float> (fdnBaseLen[1]),
+                                       static_cast<float> (fdnBaseLen[2]), static_cast<float> (fdnBaseLen[3]));
+    const __m128 vBase1 = _mm_setr_ps (static_cast<float> (fdnBaseLen[4]), static_cast<float> (fdnBaseLen[5]),
+                                       static_cast<float> (fdnBaseLen[6]), static_cast<float> (fdnBaseLen[7]));
+    const __m128 vSignOdd = _mm_setr_ps (1.0f, -1.0f, 1.0f, -1.0f);
+    const __m128 vSignHi  = _mm_setr_ps (1.0f, 1.0f, -1.0f, -1.0f);
+    const __m128 vOutMaskL  = _mm_setr_ps (0.50f, 0.0f, -0.50f, 0.0f);
+    const __m128 vOutMaskR0 = _mm_setr_ps (0.0f, 0.50f, 0.0f, -0.50f);
+    const __m128 vOutMaskR1 = _mm_setr_ps (0.0f, -0.50f, 0.0f, 0.50f);
    #endif
 
     for (int i = 0; i < numSamples; ++i)
@@ -848,8 +872,6 @@ void Layer4Safety::processEchoVerbDiffusion (juce::AudioBuffer<float>& wetBuffer
         const float32x4_t vTap1 = vsubq_f32 (vLp1, vHp1);
 
         // Unitary 8x8 Walsh-Hadamard butterfly in 4-wide NEON
-        const float32x4_t t01_23 = vtrn1q_f32 (vTap0, vTap0); // unused, use direct pair swap via vrev64q
-        (void) t01_23;
         // Stage A: (0+1, 0-1, 2+3, 2-3) and (4+5, 4-5, 6+7, 6-7)
         const float32x4_t vSignOdd = { 1.0f, -1.0f, 1.0f, -1.0f };
         const float32x4_t vTap0Swap = vrev64q_f32 (vTap0);
@@ -886,6 +908,70 @@ void Layer4Safety::processEchoVerbDiffusion (juce::AudioBuffer<float>& wetBuffer
         const float32x4_t vOutMaskR1 = { 0.0f, -0.50f, 0.0f, 0.50f };
         const float outFdnL = vaddvq_f32 (vmulq_f32 (vaddq_f32 (vTap0, vTap1), vOutMaskL));
         const float outFdnR = vaddvq_f32 (vaddq_f32 (vmulq_f32 (vTap0, vOutMaskR0), vmulq_f32 (vTap1, vOutMaskR1)));
+       #elif MEGADELAY_SSE2
+        const float diagA = 0.70710678f * (sin0 + cos0);
+        const float diagB = 0.70710678f * (sin0 - cos0);
+        const __m128 vSz = _mm_set1_ps (sz);
+        const __m128 vModSpan = _mm_set1_ps (modSpan);
+        const __m128 vMod0 = _mm_setr_ps (sin0, cos0, -sin0, -cos0);
+        const __m128 vMod1 = _mm_setr_ps (diagA, diagB, diagA, diagB);
+        const __m128 vDel0 = _mm_add_ps (_mm_mul_ps (vBase0, vSz), _mm_mul_ps (vMod0, vModSpan));
+        const __m128 vDel1 = _mm_add_ps (_mm_mul_ps (vBase1, vSz), _mm_mul_ps (vMod1, vModSpan));
+        alignas (16) float delArr[8];
+        _mm_store_ps (delArr,     vDel0);
+        _mm_store_ps (delArr + 4, vDel1);
+
+        alignas (16) float yArr[8];
+        for (int ln = 0; ln < 8; ++ln)
+        {
+            const auto lnu = static_cast<size_t> (ln);
+            yArr[ln] = readCubic (fdnLines[ln], fdnAllocMask[lnu], fdnWriteIdx[lnu], delArr[ln]);
+        }
+
+        const __m128 vY0 = _mm_load_ps (yArr);
+        const __m128 vY1 = _mm_load_ps (yArr + 4);
+        vLp0 = _mm_add_ps (vLp0, _mm_mul_ps (vDampLp, _mm_sub_ps (vY0, vLp0)));
+        vLp1 = _mm_add_ps (vLp1, _mm_mul_ps (vDampLp, _mm_sub_ps (vY1, vLp1)));
+        vHp0 = _mm_add_ps (vHp0, _mm_mul_ps (vDampHp, _mm_sub_ps (vLp0, vHp0)));
+        vHp1 = _mm_add_ps (vHp1, _mm_mul_ps (vDampHp, _mm_sub_ps (vLp1, vHp1)));
+        const __m128 vTap0 = _mm_sub_ps (vLp0, vHp0);
+        const __m128 vTap1 = _mm_sub_ps (vLp1, vHp1);
+
+        // Unitary 8x8 Walsh-Hadamard butterfly in 4-wide SSE2
+        const __m128 vTap0Swap = _mm_shuffle_ps (vTap0, vTap0, _MM_SHUFFLE (2, 3, 0, 1));
+        const __m128 vTap1Swap = _mm_shuffle_ps (vTap1, vTap1, _MM_SHUFFLE (2, 3, 0, 1));
+        const __m128 vA0 = _mm_add_ps (_mm_mul_ps (vTap0, vSignOdd), vTap0Swap);
+        const __m128 vA1 = _mm_add_ps (_mm_mul_ps (vTap1, vSignOdd), vTap1Swap);
+        const __m128 vA0HiLo = _mm_shuffle_ps (vA0, vA0, _MM_SHUFFLE (1, 0, 3, 2));
+        const __m128 vA1HiLo = _mm_shuffle_ps (vA1, vA1, _MM_SHUFFLE (1, 0, 3, 2));
+        const __m128 vB0 = _mm_add_ps (vA0HiLo, _mm_mul_ps (vA0, vSignHi));
+        const __m128 vB1 = _mm_add_ps (vA1HiLo, _mm_mul_ps (vA1, vSignHi));
+
+        const float injL = dL * 0.5f;
+        const float injR = dR * 0.5f;
+        const __m128 vIn0 = _mm_setr_ps (+injL, +injR, -injL, -injR);
+        const __m128 vIn1 = _mm_setr_ps (+injL, -injR, -injL, +injR);
+        const __m128 vWr0 = _mm_add_ps (vIn0, _mm_mul_ps (_mm_add_ps (vB0, vB1), vFdnScale));
+        const __m128 vWr1 = _mm_add_ps (vIn1, _mm_mul_ps (_mm_sub_ps (vB0, vB1), vFdnScale));
+
+        alignas (16) float wrArr[8];
+        _mm_store_ps (wrArr,     vWr0);
+        _mm_store_ps (wrArr + 4, vWr1);
+        for (int ln = 0; ln < 8; ++ln)
+        {
+            const auto lnu = static_cast<size_t> (ln);
+            fdnLines[ln][fdnWriteIdx[lnu]] = wrArr[ln];
+            fdnWriteIdx[lnu] = (fdnWriteIdx[lnu] + 1) & fdnAllocMask[lnu];
+        }
+
+        const __m128 vOutL = _mm_mul_ps (_mm_add_ps (vTap0, vTap1), vOutMaskL);
+        const __m128 vOutR = _mm_add_ps (_mm_mul_ps (vTap0, vOutMaskR0), _mm_mul_ps (vTap1, vOutMaskR1));
+        __m128 sL = _mm_add_ps (vOutL, _mm_movehl_ps (vOutL, vOutL));
+        sL = _mm_add_ss (sL, _mm_shuffle_ps (sL, sL, 1));
+        __m128 sR = _mm_add_ps (vOutR, _mm_movehl_ps (vOutR, vOutR));
+        sR = _mm_add_ss (sR, _mm_shuffle_ps (sR, sR, 1));
+        const float outFdnL = _mm_cvtss_f32 (sL);
+        const float outFdnR = _mm_cvtss_f32 (sR);
        #else
         float tap[kNumFdnLines];
         for (int ln = 0; ln < kNumFdnLines; ++ln)
@@ -938,6 +1024,11 @@ void Layer4Safety::processEchoVerbDiffusion (juce::AudioBuffer<float>& wetBuffer
     vst1q_f32 (fdnLpState.data() + 4, vLp1);
     vst1q_f32 (fdnHpState.data(),     vHp0);
     vst1q_f32 (fdnHpState.data() + 4, vHp1);
+   #elif MEGADELAY_SSE2
+    _mm_storeu_ps (fdnLpState.data(),     vLp0);
+    _mm_storeu_ps (fdnLpState.data() + 4, vLp1);
+    _mm_storeu_ps (fdnHpState.data(),     vHp0);
+    _mm_storeu_ps (fdnHpState.data() + 4, vHp1);
    #endif
     sanitizeBlockIfNeeded (wL, wR, numSamples);
 }
@@ -1134,7 +1225,8 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
                                         const juce::AudioBuffer<float>* duckKeyBuffer,
                                         bool hqOversample,
                                         float bassMonoHz,
-                                        bool duckMidFocus)
+                                        bool duckMidFocus,
+                                        float outGainDb)
 {
     if (numSamples <= 0)
         return;
@@ -1144,12 +1236,15 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
     const float safeDuck    = juce::jlimit (0.0f, 1.0f, duckAmount);
     const float targetWidth = juce::jlimit (-1.0f, 2.0f, stereoWidth);
     const float safePanDepth = juce::jlimit (0.0f, 1.0f, autopanDepth);
+    const float safeOutDb   = juce::jlimit (-24.0f, 12.0f, outGainDb);
+    const float targetTrim  = (std::abs (safeOutDb) < 0.01f) ? 1.0f : juce::Decibels::decibelsToGain (safeOutDb);
 
     if (needsOutputSnap)
     {
         smoothMix.setCurrentAndTargetValue (targetMix);
         smoothDryGain.setCurrentAndTargetValue (targetDry);
         smoothStereoWidth.setCurrentAndTargetValue (targetWidth);
+        smoothOutTrimGain.setCurrentAndTargetValue (targetTrim);
         needsOutputSnap = false;
     }
     else
@@ -1157,6 +1252,7 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
         smoothMix.setTargetValue (targetMix);
         smoothDryGain.setTargetValue (targetDry);
         smoothStereoWidth.setTargetValue (targetWidth);
+        smoothOutTrimGain.setTargetValue (targetTrim);
     }
 
     float* outL = outBuffer.getWritePointer (0);
@@ -1196,6 +1292,9 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
     if (useHqFuzz != lastHqFuzzActive)
     {
         fuzzOversampler.reset();
+        fuzzDryAlignL.fill (0.0f);
+        fuzzDryAlignR.fill (0.0f);
+        fuzzDryAlignWp = 0;
         fuzzAdaaMain[0].reset(); fuzzAdaaMain[1].reset();
         fuzzAdaaHarm[0].reset(); fuzzAdaaHarm[1].reset();
         lastHqFuzzActive = useHqFuzz;
@@ -1256,14 +1355,15 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
     const bool isCleanMasterFastPath = (safeDuck <= 0.001f) && ! companderOn && ! useDimWidener
                                     && (safePanDepth <= 0.001f) && ! useWetBassMono && ! useMasterFuzz
                                     && ! smoothMix.isSmoothing() && ! smoothDryGain.isSmoothing()
-                                    && ! smoothStereoWidth.isSmoothing()
+                                    && ! smoothStereoWidth.isSmoothing() && ! smoothOutTrimGain.isSmoothing()
                                     && std::abs (smoothStereoWidth.getCurrentValue() - 1.0f) <= 1.0e-5f;
 
     if (isCleanMasterFastPath)
     {
-        const float dryG = smoothDryGain.getCurrentValue();
-        const float wetGL = smoothMix.getCurrentValue() * wetSignL;
-        const float wetGR = smoothMix.getCurrentValue() * wetSignR;
+        const float trimG = smoothOutTrimGain.getCurrentValue();
+        const float dryG  = smoothDryGain.getCurrentValue() * trimG;
+        const float wetGL = smoothMix.getCurrentValue() * wetSignL * trimG;
+        const float wetGR = smoothMix.getCurrentValue() * wetSignR * trimG;
         const float dcR = dcBlockOut[0].r;
         float x1L = dcBlockOut[0].x1, y1L = dcBlockOut[0].y1;
         float x1R = dcBlockOut[1].x1, y1R = dcBlockOut[1].y1;
@@ -1424,8 +1524,9 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
             }
             else
             {
-                const float dcL = sanitizeSample (dcBlockOut[0].processSample (sanitizeSample (mixedL)));
-                const float dcR = sanitizeSample (dcBlockOut[1].processSample (sanitizeSample (mixedR)));
+                const float trimG = smoothOutTrimGain.getNextValue();
+                const float dcL = sanitizeSample (dcBlockOut[0].processSample (sanitizeSample (mixedL * trimG)));
+                const float dcR = sanitizeSample (dcBlockOut[1].processSample (sanitizeSample (mixedR * trimG)));
                 prePeak = juce::jmax (prePeak, std::abs (dcL), std::abs (dcR));
                 outL[i] = softKneeLimit (dcL);
                 outR[i] = softKneeLimit (dcR);
@@ -1435,13 +1536,46 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
 
     if (useHqFuzz)
     {
+        // Fractional-sample phase alignment of dry mix to match fuzzOversampler's exact polyphase IIR latency (eliminates comb filtering!)
+        const float osLat = juce::jlimit (0.0f, static_cast<float> (kFuzzAlignRingSize - 4), fuzzOversampler.getLatencyInSamples());
+        const int latInt = static_cast<int> (std::floor (osLat));
+        const float latFrac = osLat - static_cast<float> (latInt);
+
         float dryMixCopyL[kMaxInternalChunk];
         float dryMixCopyR[kMaxInternalChunk];
+        int wp = fuzzDryAlignWp;
         for (int i = 0; i < numSamples; ++i)
         {
-            dryMixCopyL[i] = outL[i];
-            dryMixCopyR[i] = outR[i];
+            fuzzDryAlignL[static_cast<size_t> (wp)] = outL[i];
+            fuzzDryAlignR[static_cast<size_t> (wp)] = outR[i];
+            const int i0 = (wp - latInt) & kFuzzAlignRingMask;
+            const int i1 = (wp - latInt - 1) & kFuzzAlignRingMask;
+            if (latInt >= 1 && latFrac > 1.0e-5f)
+            {
+                const int im1 = (wp - latInt + 1) & kFuzzAlignRingMask;
+                const int i2  = (wp - latInt - 2) & kFuzzAlignRingMask;
+                auto lag4 = [latFrac] (float ym1, float y0, float y1, float y2) noexcept -> float
+                {
+                    const float c0 = y0;
+                    const float c1 = y1 - (1.0f / 3.0f) * ym1 - 0.5f * y0 - (1.0f / 6.0f) * y2;
+                    const float c2 = 0.5f * (ym1 + y1) - y0;
+                    const float c3 = (1.0f / 6.0f) * (y2 - ym1) + 0.5f * (y0 - y1);
+                    return ((c3 * latFrac + c2) * latFrac + c1) * latFrac + c0;
+                };
+                dryMixCopyL[i] = lag4 (fuzzDryAlignL[static_cast<size_t> (im1)], fuzzDryAlignL[static_cast<size_t> (i0)],
+                                       fuzzDryAlignL[static_cast<size_t> (i1)],  fuzzDryAlignL[static_cast<size_t> (i2)]);
+                dryMixCopyR[i] = lag4 (fuzzDryAlignR[static_cast<size_t> (im1)], fuzzDryAlignR[static_cast<size_t> (i0)],
+                                       fuzzDryAlignR[static_cast<size_t> (i1)],  fuzzDryAlignR[static_cast<size_t> (i2)]);
+            }
+            else
+            {
+                dryMixCopyL[i] = fuzzDryAlignL[static_cast<size_t> (i0)] * (1.0f - latFrac) + fuzzDryAlignL[static_cast<size_t> (i1)] * latFrac;
+                dryMixCopyR[i] = fuzzDryAlignR[static_cast<size_t> (i0)] * (1.0f - latFrac) + fuzzDryAlignR[static_cast<size_t> (i1)] * latFrac;
+            }
+            wp = (wp + 1) & kFuzzAlignRingMask;
         }
+        fuzzDryAlignWp = wp;
+
         juce::dsp::AudioBlock<float> fzBlk (outBuffer.getArrayOfWritePointers(), 2, static_cast<size_t> (numSamples));
         auto upBlk = fuzzOversampler.processSamplesUp (fzBlk);
         const int upN = static_cast<int> (upBlk.getNumSamples());
@@ -1457,8 +1591,9 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
         fuzzOversampler.processSamplesDown (fzBlk);
         for (int i = 0; i < numSamples; ++i)
         {
-            const float blendedL = dryMixCopyL[i] * (1.0f - fuzzAmt) + outL[i] * fuzzAmt;
-            const float blendedR = dryMixCopyR[i] * (1.0f - fuzzAmt) + outR[i] * fuzzAmt;
+            const float trimG = smoothOutTrimGain.getNextValue();
+            const float blendedL = (dryMixCopyL[i] * (1.0f - fuzzAmt) + outL[i] * fuzzAmt) * trimG;
+            const float blendedR = (dryMixCopyR[i] * (1.0f - fuzzAmt) + outR[i] * fuzzAmt) * trimG;
             const float dcL = sanitizeSample (dcBlockOut[0].processSample (sanitizeSample (blendedL)));
             const float dcR = sanitizeSample (dcBlockOut[1].processSample (sanitizeSample (blendedR)));
             prePeak = juce::jmax (prePeak, std::abs (dcL), std::abs (dcR));
@@ -1480,7 +1615,8 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
     dcBlockOut[1].snapToZero();
 
     // Fast inline zero-latency stereo brickwall peak limiter (transparent unity below -0.3 dBFS, 50 ms release, zero log10/pow)
-    float postPeak = 0.0f;
+    float postPeakL = 0.0f;
+    float postPeakR = 0.0f;
     const float ceilLim = brickwallCeiling;
     const float relC = limRelCoeff;
     float env = limEnv;
@@ -1489,9 +1625,8 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
         env = 0.0f;
         for (int i = 0; i < numSamples; ++i)
         {
-            const float yL = outL[i];
-            const float yR = outR[i];
-            postPeak = juce::jmax (postPeak, std::abs (yL), std::abs (yR));
+            postPeakL = juce::jmax (postPeakL, std::abs (outL[i]));
+            postPeakR = juce::jmax (postPeakR, std::abs (outR[i]));
         }
     }
     else
@@ -1507,12 +1642,14 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
             const float yR = juce::jlimit (-ceilLim, ceilLim, xR * g);
             outL[i] = yL;
             outR[i] = yR;
-            postPeak = juce::jmax (postPeak, std::abs (yL), std::abs (yR));
+            postPeakL = juce::jmax (postPeakL, std::abs (yL));
+            postPeakR = juce::jmax (postPeakR, std::abs (yR));
         }
         if (env < 1.0e-6f)
             env = 0.0f;
     }
     limEnv = env;
+    const float postPeak = juce::jmax (postPeakL, postPeakR);
 
     auto atomicMax = [] (std::atomic<float>& target, float candidate) noexcept
     {
@@ -1525,6 +1662,8 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
     };
 
     atomicMax (outputPeakLinear, postPeak);
+    atomicMax (outputPeakLinearL, postPeakL);
+    atomicMax (outputPeakLinearR, postPeakR);
     if (prePeak > brickwallCeiling && prePeak > postPeak && postPeak > 1.0e-6f)
         atomicMax (gainReductionDb, juce::Decibels::gainToDecibels (prePeak / postPeak));
     if (maxDuckGrDb > 0.05f)

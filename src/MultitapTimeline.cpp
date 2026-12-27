@@ -109,7 +109,7 @@ void MultitapTimeline::beginNameEdit (int tapIndex)
     ed->setPopupMenuEnabled (true);
     ed->setWantsKeyboardFocus (true);
     ed->setInputRestrictions (32);
-    ed->setFont (juce::FontOptions ("Google Sans", 10.0f, juce::Font::bold));
+    ed->setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 10.0f, juce::Font::bold));
     ed->setIndents (4, 1);
     ed->setBorder (juce::BorderSize<int> (1));
     ed->setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff0a0e0c));
@@ -248,6 +248,67 @@ void MultitapTimeline::endActiveGestures() noexcept
     {
         activeFreeFlagGestureParam->endChangeGesture();
         activeFreeFlagGestureParam = nullptr;
+    }
+    for (auto*& bp : brushGestureParams)
+    {
+        if (bp != nullptr)
+        {
+            bp->endChangeGesture();
+            bp = nullptr;
+        }
+    }
+}
+
+void MultitapTimeline::applyCurveBrushSegment (juce::Point<float> p0, juce::Point<float> p1)
+{
+    const auto plot = getPlotBounds();
+    if (plot.getWidth() < 8.0f || plot.getHeight() < 8.0f)
+        return;
+
+    const int active = proc.getActiveTapCount();
+    const float maxMs = juce::jmax (1.0f, getAxisMaxMs());
+    auto& apvts = proc.getAPVTS();
+
+    float taperAmt = 0.0f;
+    if (const auto* taperRaw = apvts.getRawParameterValue ("taper"))
+        taperAmt = taperRaw->load (std::memory_order_relaxed);
+    int accCurve = 0;
+    if (const auto* accRaw = apvts.getRawParameterValue ("accentCurve"))
+        accCurve = juce::roundToInt (accRaw->load (std::memory_order_relaxed));
+    float accDepth = 0.5f;
+    if (const auto* accDRaw = apvts.getRawParameterValue ("accentDepth"))
+        accDepth = accDRaw->load (std::memory_order_relaxed);
+
+    const float xLo = juce::jmin (p0.x, p1.x) - 10.0f;
+    const float xHi = juce::jmax (p0.x, p1.x) + 10.0f;
+    const float dx = p1.x - p0.x;
+
+    for (int i = 0; i < active; ++i)
+    {
+        const float tapMs = juce::jlimit (0.0f, maxMs, proc.getTapEffectiveDelayMs (i));
+        const float tapX = plot.getX() + (tapMs / maxMs) * plot.getWidth();
+        if (tapX < xLo || tapX > xHi)
+            continue;
+
+        const float frac = (std::abs (dx) > 1.0f) ? juce::jlimit (0.0f, 1.0f, (tapX - p0.x) / dx) : 1.0f;
+        const float interpY = p0.y + (p1.y - p0.y) * frac;
+        const float normY = juce::jlimit (0.0f, 1.0f, (plot.getBottom() - interpY) / plot.getHeight());
+
+        const float taperFactor = juce::jmax (0.05f, Layer2Routing::computeTaperGain (taperAmt, i, active)
+                                                     * Layer2Routing::computeAccentGain (accCurve, accDepth, i, active));
+        const float rawGainTarget = juce::jlimit (0.0f, 2.0f, (normY * 2.0f) / taperFactor);
+
+        const auto ui = static_cast<size_t> (i);
+        if (brushGestureParams[ui] == nullptr)
+        {
+            if (auto* gp = apvts.getParameter (tapId (i, "gain")))
+            {
+                gp->beginChangeGesture();
+                brushGestureParams[ui] = gp;
+            }
+        }
+        if (brushGestureParams[ui] != nullptr)
+            brushGestureParams[ui]->setValueNotifyingHost (brushGestureParams[ui]->convertTo0to1 (rawGainTarget));
     }
 }
 
@@ -498,14 +559,14 @@ void MultitapTimeline::paint (juce::Graphics& g)
     for (float dx = plot.getX(); dx < plot.getRight() - 2.0f; dx += 6.0f)
         g.fillRect (dx, std::round (unityY), 3.0f, 1.0f);
 
-    g.setFont (juce::FontOptions ("Google Sans", 9.0f, juce::Font::bold));
+    g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 9.0f, juce::Font::bold));
     g.setColour (juce::Colour (kTlTextMuted));
     g.drawText ("0DB",
                 juce::Rectangle<float> (glass.getX() + 2.0f, unityY - 6.0f, 23.0f, 12.0f),
                 juce::Justification::centredRight,
                 false);
 
-    g.setFont (juce::FontOptions ("Google Sans", 10.0f, juce::Font::plain));
+    g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 10.0f, juce::Font::plain));
     constexpr int kNumTicks = 4;
     for (int t = 0; t <= kNumTicks; ++t)
     {
@@ -533,6 +594,40 @@ void MultitapTimeline::paint (juce::Graphics& g)
                     juce::Rectangle<float> (x - 28.0f, plot.getBottom() + 3.0f, 56.0f, 13.0f),
                     juce::Justification::centred,
                     false);
+    }
+
+    // Live scrolling phosphor input flux ribbon along the bottom of the timeline glass
+    {
+        float fluxBins[MegaDelayProcessor::kTapeVisBins] {};
+        proc.copyTapeSignalHistory (fluxBins, MegaDelayProcessor::kTapeVisBins);
+        float maxFlux = 0.0f;
+        for (float v : fluxBins)
+            maxFlux = juce::jmax (maxFlux, v);
+
+        if (maxFlux > 0.008f)
+        {
+            const float maxH = juce::jmin (22.0f, plot.getHeight() * 0.28f);
+            const float baseY = plot.getBottom() - 0.5f;
+            juce::Path fluxFill;
+            juce::Path fluxTop;
+            fluxFill.startNewSubPath (plot.getX(), baseY);
+            for (int b = 0; b < MegaDelayProcessor::kTapeVisBins; ++b)
+            {
+                const float frac = static_cast<float> (b) / static_cast<float> (MegaDelayProcessor::kTapeVisBins - 1);
+                const float bx = plot.getX() + frac * plot.getWidth();
+                const float amp = std::sqrt (juce::jlimit (0.0f, 1.0f, fluxBins[b]));
+                const float by = baseY - amp * maxH;
+                fluxFill.lineTo (bx, by);
+                if (b == 0) fluxTop.startNewSubPath (bx, by);
+                else        fluxTop.lineTo (bx, by);
+            }
+            fluxFill.lineTo (plot.getRight(), baseY);
+            fluxFill.closeSubPath();
+            g.setColour (juce::Colour (kTlAccentGreen).withAlpha (0.10f));
+            g.fillPath (fluxFill);
+            g.setColour (juce::Colour (kTlAccentGreen).withAlpha (0.34f));
+            g.strokePath (fluxTop, juce::PathStrokeType (1.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
     }
 
     // Faint Feedback Percent visualization behind all taps (recirculation decay envelope + ghost repeat trails)
@@ -838,9 +933,23 @@ void MultitapTimeline::paint (juce::Graphics& g)
             g.drawRoundedRectangle (cap.reduced (0.5f), 1.5f, 1.0f);
         }
 
-        g.setFont (juce::FontOptions ("Google Sans", 10.0f, juce::Font::bold));
+        g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 10.0f, juce::Font::bold));
         g.setColour (audible ? juce::Colour (kTlAccentInk) : juce::Colour (kTlTextSecond));
         g.drawText (juce::String (i + 1).paddedLeft ('0', 2), cap, juce::Justification::centred, false);
+
+        // Compact stereo pan micro-bar directly under cap when panned (shows L/R field at a glance)
+        const float tapPan = panArr[ui];
+        if (std::abs (tapPan) > 0.03f && cap.getBottom() + 4.5f < plot.getBottom())
+        {
+            const float panY = cap.getBottom() + 2.2f;
+            const float halfBar = 8.0f;
+            g.setColour (juce::Colour (kTlBorder).withAlpha (0.75f));
+            g.fillRect (pos.x - halfBar, panY, halfBar * 2.0f, 1.5f);
+            const float fillW = std::abs (tapPan) * halfBar;
+            const float fillX = (tapPan < 0.0f) ? (pos.x - fillW) : pos.x;
+            g.setColour (audible ? juce::Colour (kTlAccentGreen).withAlpha (0.85f) : juce::Colour (kTlTextMuted));
+            g.fillRect (fillX, panY - 0.3f, fillW, 2.1f);
+        }
 
         // Reverse playhead indicator chevron ("◀") next to cap
         if (revOn)
@@ -864,13 +973,28 @@ void MultitapTimeline::paint (juce::Graphics& g)
         {
             const juce::String pStr = (pitchSemi > 0 ? "+" : "") + juce::String (pitchSemi);
             const float tagTop = hasPlug ? (pos.y - 22.5f) : (pos.y - 19.0f);
-            g.setFont (juce::FontOptions ("Google Sans", 8.5f, juce::Font::bold));
+            g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 8.5f, juce::Font::bold));
             g.setColour (audible ? juce::Colour (kTlAccentGreen) : juce::Colour (kTlTextMuted));
             g.drawText (pStr,
                         juce::Rectangle<float> (pos.x - 13.0f, juce::jmax (glass.getY() + 1.0f, tagTop), 26.0f, 10.5f),
                         juce::Justification::centred,
                         false);
         }
+    }
+
+    if (brushPainting)
+    {
+        g.setColour (juce::Colour (kTlAccentGreen).withAlpha (0.85f));
+        g.drawEllipse (brushCurrPt.x - 5.0f, brushCurrPt.y - 5.0f, 10.0f, 10.0f, 1.4f);
+        g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 9.0f, juce::Font::bold));
+        const juce::String bTip = "Curve Brush";
+        const float bw = 72.0f;
+        const auto bRect = juce::Rectangle<float> (brushCurrPt.x - bw * 0.5f, brushCurrPt.y - 22.0f, bw, 15.0f)
+                               .constrainedWithin (glass.reduced (4.0f));
+        g.setColour (juce::Colour (kTlAccentGreen));
+        g.fillRoundedRectangle (bRect, 3.0f);
+        g.setColour (juce::Colour (kTlAccentInk));
+        g.drawText (bTip, bRect, juce::Justification::centred, false);
     }
 
     // Live tooltip pill during horizontal/vertical tap dragging ("Hold Shift to quantize")
@@ -886,7 +1010,7 @@ void MultitapTimeline::paint (juce::Graphics& g)
             tipText = "Quantize: " + juce::String (kSubdivTable[static_cast<size_t> (subdivIdx)].label);
         }
 
-        g.setFont (juce::FontOptions ("Google Sans", 9.5f, juce::Font::bold));
+        g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 9.5f, juce::Font::bold));
         const float pillW = std::ceil (juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), tipText)) + 14.0f;
         const float pillH = 16.0f;
         const float rawY = (pos.y - 26.0f >= glass.getY() + 3.0f) ? (pos.y - 25.0f) : (pos.y + 11.0f);
@@ -917,6 +1041,20 @@ void MultitapTimeline::mouseDown (const juce::MouseEvent& e)
 
     commitNameEdit();
     endActiveGestures();
+
+    if (e.mods.isAltDown())
+    {
+        brushPainting = true;
+        brushPrevPt = e.position;
+        brushCurrPt = e.position;
+        draggedTap = -1;
+        dragThresholdMet = false;
+        applyCurveBrushSegment (e.position, e.position);
+        repaint();
+        return;
+    }
+
+    brushPainting = false;
     draggedTap = hitTestTapHandle (e.position);
     hoveredTap = draggedTap;
     dragThresholdMet = false;
@@ -927,6 +1065,15 @@ void MultitapTimeline::mouseDown (const juce::MouseEvent& e)
 
 void MultitapTimeline::mouseDrag (const juce::MouseEvent& e)
 {
+    if (brushPainting)
+    {
+        applyCurveBrushSegment (brushPrevPt, e.position);
+        brushPrevPt = e.position;
+        brushCurrPt = e.position;
+        repaint();
+        return;
+    }
+
     if (draggedTap < 0 || draggedTap >= proc.getActiveTapCount())
         return;
 
@@ -1021,6 +1168,14 @@ void MultitapTimeline::mouseUp (const juce::MouseEvent& e)
 {
     if (e.mods.isPopupMenu() || e.mods.isRightButtonDown())
         return;
+
+    if (brushPainting)
+    {
+        brushPainting = false;
+        endActiveGestures();
+        repaint();
+        return;
+    }
 
     const bool wasDragged = dragThresholdMet;
     const int releasedTap = draggedTap;

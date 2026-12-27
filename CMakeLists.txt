@@ -1,8 +1,9 @@
 cmake_minimum_required(VERSION 3.22)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 if(CMAKE_HOST_APPLE AND (NOT DEFINED CMAKE_SYSTEM_NAME OR CMAKE_SYSTEM_NAME STREQUAL "Darwin"))
     set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "Minimum macOS deployment target")
 endif()
-project(MegaDelay VERSION 1.13.0 LANGUAGES C CXX)
+project(MegaDelay VERSION 2.0.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -102,12 +103,15 @@ target_sources(MegaDelay PRIVATE
     src/ZoneCLabDsp.cpp
     src/PedalRigs.cpp
     src/PluginProcessor.cpp
+    src/PluginProcessorAudio.cpp
+    src/PluginProcessorAutomation.cpp
     src/PluginProcessorParams.cpp
     src/PluginProcessorPresets.cpp
     src/MultitapTimeline.cpp
     src/RoutingDiagram.cpp
     src/EditorLookAndFeel.cpp
     src/EditorTapStrip.cpp
+    src/EditorToneModView.cpp
     src/EditorCallouts.cpp
     src/EditorMidiMapCallout.cpp
     src/EditorPresetBrowser.cpp
@@ -189,7 +193,12 @@ else()
 endif()
 
 juce_add_console_app(MegaDelayTests PRODUCT_NAME "MegaDelayTests")
-target_sources(MegaDelayTests PRIVATE src/Tests.cpp)
+target_sources(MegaDelayTests PRIVATE
+    src/tests/TestsMain.cpp
+    src/tests/TestsPart1.cpp
+    src/tests/TestsPart2.cpp
+    src/tests/TestsPart3.cpp
+)
 target_include_directories(MegaDelayTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_definitions(MegaDelayTests PRIVATE
     JUCE_PLUGINHOST_VST3=1

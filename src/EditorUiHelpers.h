@@ -47,6 +47,17 @@ bool isUiLightTheme() noexcept;
 void setUiLightTheme (bool light) noexcept;
 void refreshThemeColoursRecursive (juce::Component& root);
 
+// Legal-clean cross-platform native typography (zero proprietary font dependencies)
+inline juce::FontOptions uiFont (float height, bool bold = false)
+{
+    return juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), height, bold ? juce::Font::bold : juce::Font::plain);
+}
+
+inline juce::FontOptions uiMonoFont (float height, bool bold = false)
+{
+    return juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), height, bold ? juce::Font::bold : juce::Font::plain);
+}
+
 #define kBgWindow        (getUiPalette().bgWindow)
 #define kBgSurface       (getUiPalette().bgSurface)
 #define kBgVfdScreen     (getUiPalette().bgVfdScreen)

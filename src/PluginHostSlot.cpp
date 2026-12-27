@@ -306,6 +306,9 @@ bool HostedSlot::loadPluginInstance (std::unique_ptr<juce::AudioPluginInstance> 
             oldHandle = handle.exchange (newHandle.release(), std::memory_order_seq_cst);
             instanceToken.store (newToken, std::memory_order_release);
             description = desc;
+            missingDescription.reset();
+            missingStateChunk.reset();
+            missingFlag.store (false, std::memory_order_release);
         }
     }
 
@@ -329,6 +332,41 @@ void HostedSlot::unload (DeletionPool* deletionPool)
         {
             const juce::ScopedLock sl (metaLock);
             description.reset();
+            missingDescription.reset();
+            missingStateChunk.reset();
+            missingFlag.store (false, std::memory_order_release);
+            oldHandle = handle.exchange (nullptr, std::memory_order_seq_cst);
+            instanceToken.store (0u, std::memory_order_release);
+        }
+        estimatedRamBytes.store (0, std::memory_order_release);
+    }
+
+    if (oldHandle != nullptr)
+        retireHandle (oldHandle, deletionPool);
+
+    if (onLatencyChanged != nullptr)
+        onLatencyChanged();
+}
+
+void HostedSlot::setMissingPlugin (const juce::PluginDescription& desc,
+                                   const juce::MemoryBlock* savedState,
+                                   DeletionPool* deletionPool)
+{
+    if (onPluginReplaced != nullptr && handle.load (std::memory_order_acquire) != nullptr)
+        onPluginReplaced();
+
+    LoadedPluginHandle* oldHandle = nullptr;
+    {
+        const juce::ScopedLock lifeSl (lifecycleLock);
+        {
+            const juce::ScopedLock sl (metaLock);
+            description.reset();
+            missingDescription = desc;
+            if (savedState != nullptr && savedState->getSize() > 0)
+                missingStateChunk = *savedState;
+            else
+                missingStateChunk.reset();
+            missingFlag.store (true, std::memory_order_release);
             oldHandle = handle.exchange (nullptr, std::memory_order_seq_cst);
             instanceToken.store (0u, std::memory_order_release);
         }
@@ -375,6 +413,12 @@ void HostedSlot::swapWith (HostedSlot& other)
             const juce::ScopedLock meta1 (first->metaLock);
             const juce::ScopedLock meta2 (second->metaLock);
             std::swap (description, other.description);
+            std::swap (missingDescription, other.missingDescription);
+            std::swap (missingStateChunk, other.missingStateChunk);
+            const bool mA = missingFlag.load (std::memory_order_relaxed);
+            const bool mB = other.missingFlag.load (std::memory_order_relaxed);
+            missingFlag.store (mB, std::memory_order_release);
+            other.missingFlag.store (mA, std::memory_order_release);
         }
 
         const size_t ramA = estimatedRamBytes.load (std::memory_order_relaxed);
@@ -590,6 +634,12 @@ juce::String HostedSlot::getPluginName() const
     return description.has_value() ? description->name : juce::String();
 }
 
+juce::String HostedSlot::getMissingPluginName() const
+{
+    const juce::ScopedLock sl (metaLock);
+    return missingDescription.has_value() ? missingDescription->name : juce::String();
+}
+
 std::optional<juce::PluginDescription> HostedSlot::getDescription() const
 {
     const juce::ScopedLock sl (metaLock);
@@ -612,6 +662,17 @@ bool HostedSlot::getState (juce::PluginDescription& outDesc, juce::MemoryBlock& 
         }
     }
     activeReaders.fetch_sub (1, std::memory_order_release);
+
+    if (! ok)
+    {
+        const juce::ScopedLock sl (metaLock);
+        if (missingDescription.has_value())
+        {
+            outDesc = *missingDescription;
+            outChunk = missingStateChunk;
+            ok = true;
+        }
+    }
 
     return ok;
 }

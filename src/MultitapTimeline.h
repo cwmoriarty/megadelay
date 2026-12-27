@@ -49,6 +49,7 @@ private:
     void beginNameEdit (int tapIndex);
     void updateNameEditorBounds();
     void endActiveGestures() noexcept;
+    void applyCurveBrushSegment (juce::Point<float> p0, juce::Point<float> p1);
 
     MegaDelayProcessor& proc;
     std::unique_ptr<juce::TextEditor> nameEditor;
@@ -59,6 +60,10 @@ private:
     int draggedTap = -1;
     bool dragThresholdMet = false;
     bool dragQuantizingShift = false;
+    bool brushPainting = false;
+    juce::Point<float> brushPrevPt {};
+    juce::Point<float> brushCurrPt {};
+    std::array<juce::RangedAudioParameter*, kNumTaps> brushGestureParams {};
     juce::Point<float> dragOrigin {};
     float dragLockedAxisMaxMs = 0.0f;
     juce::RangedAudioParameter* activeGainGestureParam = nullptr;

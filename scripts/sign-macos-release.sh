@@ -216,6 +216,11 @@ spctl --assess --type execute --verbose "${APP_BUNDLE}"
 
 mkdir -p "$(dirname "${OUTPUT_ZIP}")"
 rm -f "${OUTPUT_ZIP}"
+for doc in LICENSE THIRD_PARTY_NOTICES.md; do
+  if [[ -f "${REPO_ROOT}/${doc}" ]]; then
+    cp "${REPO_ROOT}/${doc}" "${STAGE_DIR}/"
+  fi
+done
 /usr/bin/ditto --norsrc -c -k "${STAGE_DIR}" "${OUTPUT_ZIP}"
 
 echo "==> Signed & notarized archive ready: ${OUTPUT_ZIP}"

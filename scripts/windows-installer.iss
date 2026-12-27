@@ -3,7 +3,7 @@
 ;   iscc /DAppVersion=1.8.2 /DStageDir=stage_win /DOutputDir=. scripts/windows-installer.iss
 
 #ifndef AppVersion
-  #define AppVersion "1.13.0"
+  #define AppVersion "2.0.0"
 #endif
 #ifndef StageDir
   #define StageDir "stage_win"
@@ -30,6 +30,8 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 WizardStyle=modern
 PrivilegesRequired=admin
+LicenseFile=..\LICENSE
+UninstallDisplayIcon={app}\MegaDelay MD-1.exe
 
 [Types]
 #if DirExists(StageDir + "\\CLAP")
@@ -57,6 +59,8 @@ Source: "{#StageDir}\VST3\*"; DestDir: "{commoncf64}\VST3"; Components: vst3; Fl
 Source: "{#StageDir}\CLAP\*"; DestDir: "{commoncf64}\CLAP"; Components: clap; Flags: ignoreversion recursesubdirs createallsubdirs
 #endif
 Source: "{#StageDir}\Standalone\*"; DestDir: "{app}"; Components: standalone; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\MegaDelay MD-1"; Filename: "{app}\MegaDelay MD-1.exe"; Components: standalone
