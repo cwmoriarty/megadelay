@@ -29,23 +29,29 @@ public:
         // CLAP_USE_JUCE_PARAMETER_RANGES is OFF ([0, 1] normalized CLAP range),
         // so CLAP_EVENT_PARAM_MOD carries normalized delta in [-1, 1].
         const float clamped = std::isfinite (amount)
-                                  ? juce::jlimit (-1.0f, 1.0f, static_cast<float> (amount))
+                                  ? static_cast<float> (juce::jlimit (-1.0, 1.0, amount))
                                   : 0.0f;
-        modOffsetNorm.store (clamped, std::memory_order_relaxed);
+        updateModOffset (clamped);
     }
    #endif
+
+    void bindModTracker (std::atomic<uint64_t>* revCounter, std::atomic<int>* activeCounter) noexcept
+    {
+        modRevPtr = revCounter;
+        activeModCountPtr = activeCounter;
+    }
 
     void setModulationOffsetForTest (float normalizedOffset) noexcept
     {
         const float clamped = std::isfinite (normalizedOffset)
                                   ? juce::jlimit (-1.0f, 1.0f, normalizedOffset)
                                   : 0.0f;
-        modOffsetNorm.store (clamped, std::memory_order_relaxed);
+        updateModOffset (clamped);
     }
 
     void resetModulation() noexcept
     {
-        modOffsetNorm.store (0.0f, std::memory_order_relaxed);
+        updateModOffset (0.0f);
     }
 
     float getModulationOffsetNormalized() const noexcept
@@ -68,5 +74,26 @@ public:
     }
 
 private:
+    void updateModOffset (float next) noexcept
+    {
+        const float prev = modOffsetNorm.exchange (next, std::memory_order_relaxed);
+        if (std::abs (prev - next) > 1.0e-7f)
+        {
+            if (activeModCountPtr != nullptr)
+            {
+                const bool wasActive = std::abs (prev) > 1.0e-5f;
+                const bool nowActive = std::abs (next) > 1.0e-5f;
+                if (nowActive && ! wasActive)
+                    activeModCountPtr->fetch_add (1, std::memory_order_relaxed);
+                else if (! nowActive && wasActive)
+                    activeModCountPtr->fetch_sub (1, std::memory_order_relaxed);
+            }
+            if (modRevPtr != nullptr)
+                modRevPtr->fetch_add (1, std::memory_order_release);
+        }
+    }
+
     std::atomic<float> modOffsetNorm { 0.0f };
+    std::atomic<uint64_t>* modRevPtr = nullptr;
+    std::atomic<int>* activeModCountPtr = nullptr;
 };

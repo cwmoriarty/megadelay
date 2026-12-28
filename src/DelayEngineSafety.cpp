@@ -60,8 +60,8 @@ void Layer4Safety::prepare (double sampleRate, int maxBlock)
 
     // Pre-allocate 2-stage stereo input diffuser + 8-line Hadamard FDN EchoVerb at 2.15x for diffSize (0.25..2.0)
     static constexpr std::array<std::array<int, kNumDiffStages>, 2> kDiffBasePrimes {{
-        {{ 137, 251, 431, 677 }},
-        {{ 163, 283, 463, 719 }}
+        {{ 137, 251 }},
+        {{ 163, 283 }}
     }};
     const double srScale = juce::jlimit (0.5, 4.0, sr / 48000.0);
     int maxDiffSamples = 64;
@@ -135,7 +135,7 @@ void Layer4Safety::reset()
     {
         dcBlockFb[ch].reset();
         dcBlockOut[ch].reset();
-        echoDiffWriteIdx[ch] = { 0, 0, 0, 0 };
+        echoDiffWriteIdx[ch].fill (0);
     }
     limEnv = 0.0f;
     wetPeakEq.reset(); wetTiltLo.reset(); wetTiltHi.reset();
@@ -268,15 +268,17 @@ void Layer4Safety::processWetToneAndOctaves (juce::AudioBuffer<float>& wetBuffer
 
         if (! anyOct)
         {
-            const int mask = octBufMask;
-            int wp = octWritePos;
-            for (int i = 0; i < numSamples; ++i)
+            const int wp = octWritePos;
+            const int first = juce::jmin (numSamples, octBufLen - wp);
+            std::memcpy (gL + wp, wL, static_cast<size_t> (first) * sizeof (float));
+            std::memcpy (gR + wp, wR, static_cast<size_t> (first) * sizeof (float));
+            const int rem = numSamples - first;
+            if (rem > 0)
             {
-                gL[wp] = wL[i];
-                gR[wp] = wR[i];
-                wp = (wp + 1) & mask;
+                std::memcpy (gL, wL + first, static_cast<size_t> (rem) * sizeof (float));
+                std::memcpy (gR, wR + first, static_cast<size_t> (rem) * sizeof (float));
             }
-            octWritePos = wp;
+            octWritePos = (wp + numSamples) & octBufMask;
             octWsolaInit = false;
             octWasActive = false;
         }
@@ -284,10 +286,12 @@ void Layer4Safety::processWetToneAndOctaves (juce::AudioBuffer<float>& wetBuffer
         {
             if (! octWasActive)
             {
-                octUp1Buf.copyFrom (0, 0, octGrainBuf, 0, 0, octBufLen);
-                octUp1Buf.copyFrom (1, 0, octGrainBuf, 1, 0, octBufLen);
-                octUp2Buf.copyFrom (0, 0, octGrainBuf, 0, 0, octBufLen);
-                octUp2Buf.copyFrom (1, 0, octGrainBuf, 1, 0, octBufLen);
+                // Avoid a 1 MB synchronous copy stall on the audio thread: seed only active up-octave ring(s)
+                // by clearing the recent read window behind octWritePos (zero audio-thread spikes).
+                if (up1M > 0.001f) octUp1Buf.clear();
+                if (up2M > 0.001f) octUp2Buf.clear();
+                octAaUp1.reset();
+                octAaUp2.reset();
                 octWasActive = true;
             }
             const int bLen = octBufLen;
@@ -404,30 +408,36 @@ void Layer4Safety::processWetToneAndOctaves (juce::AudioBuffer<float>& wetBuffer
 
             const float normGain = 1.0f / (1.0f + 0.45f * (subM + up1M + up2M));
 
+            const bool needUp1 = (up1M > 0.001f);
+            const bool needUp2 = (up2M > 0.001f);
             int off = 0;
             float aa1L[kMaxInternalChunk], aa1R[kMaxInternalChunk];
             float aa2L[kMaxInternalChunk], aa2R[kMaxInternalChunk];
             while (off < numSamples)
             {
                 const int chunk = juce::jmin (kMaxInternalChunk, numSamples - off);
-                for (int k = 0; k < chunk; ++k)
+                sanitizeBlockIfNeeded (wL + off, wR + off, chunk);
+                if (needUp1)
                 {
-                    const float xL = sanitizeSample (wL[off + k]);
-                    const float xR = sanitizeSample (wR[off + k]);
-                    aa1L[k] = xL; aa1R[k] = xR;
-                    aa2L[k] = xL; aa2R[k] = xR;
+                    std::memcpy (aa1L, wL + off, static_cast<size_t> (chunk) * sizeof (float));
+                    std::memcpy (aa1R, wR + off, static_cast<size_t> (chunk) * sizeof (float));
+                    octAaUp1.processLowpass (aa1L, aa1R, chunk, true);
                 }
-                if (up1M > 0.001f) octAaUp1.processLowpass (aa1L, aa1R, chunk);
-                if (up2M > 0.001f) octAaUp2.processLowpass (aa2L, aa2R, chunk);
+                if (needUp2)
+                {
+                    std::memcpy (aa2L, wL + off, static_cast<size_t> (chunk) * sizeof (float));
+                    std::memcpy (aa2R, wR + off, static_cast<size_t> (chunk) * sizeof (float));
+                    octAaUp2.processLowpass (aa2L, aa2R, chunk, true);
+                }
 
                 for (int k = 0; k < chunk; ++k)
                 {
                     const int i = off + k;
-                    const float inL = sanitizeSample (wL[i]);
-                    const float inR = sanitizeSample (wR[i]);
-                    gL[octWritePos]  = inL;     gR[octWritePos]  = inR;
-                    u1L[octWritePos] = aa1L[k]; u1R[octWritePos] = aa1R[k];
-                    u2L[octWritePos] = aa2L[k]; u2R[octWritePos] = aa2R[k];
+                    const float inL = wL[i];
+                    const float inR = wR[i];
+                    gL[octWritePos] = inL; gR[octWritePos] = inR;
+                    if (needUp1) { u1L[octWritePos] = aa1L[k]; u1R[octWritePos] = aa1R[k]; }
+                    if (needUp2) { u2L[octWritePos] = aa2L[k]; u2R[octWritePos] = aa2R[k]; }
 
                     float addL = 0.0f;
                     float addR = 0.0f;
@@ -438,14 +448,14 @@ void Layer4Safety::processWetToneAndOctaves (juce::AudioBuffer<float>& wetBuffer
                         addL += sL * subM;
                         addR += sR * subM;
                     }
-                    if (up1M > 0.001f)
+                    if (needUp1)
                     {
                         float sL, sR;
                         stepOctWsola (u1L, u1R, octWritePos, octPhaseUp1, octUp1DA, octUp1DB, 2.0, sL, sR);
                         addL += sL * up1M;
                         addR += sR * up1M;
                     }
-                    if (up2M > 0.001f)
+                    if (needUp2)
                     {
                         float sL, sR;
                         stepOctWsola (u2L, u2R, octWritePos, octPhaseUp2, octUp2DA, octUp2DB, 4.0, sL, sR);
@@ -578,32 +588,47 @@ void Layer4Safety::processWetToneAndOctaves (juce::AudioBuffer<float>& wetBuffer
             return ring[i0] * (1.0f - f) + ring[i1] * f;
         };
 
+        float sA = static_cast<float> (std::sin (slurmPhaseA));
+        float cA = static_cast<float> (std::cos (slurmPhaseA));
+        const float incSA = static_cast<float> (std::sin (incA));
+        const float incCA = static_cast<float> (std::cos (incA));
+        float sB = static_cast<float> (std::sin (slurmPhaseB));
+        float cB = static_cast<float> (std::cos (slurmPhaseB));
+        const float incSB = static_cast<float> (std::sin (incB));
+        const float incCB = static_cast<float> (std::cos (incB));
+        slurmPhaseA += incA * static_cast<double> (numSamples);
+        slurmPhaseA -= std::floor (slurmPhaseA / juce::MathConstants<double>::twoPi) * juce::MathConstants<double>::twoPi;
+        slurmPhaseB += incB * static_cast<double> (numSamples);
+        slurmPhaseB -= std::floor (slurmPhaseB / juce::MathConstants<double>::twoPi) * juce::MathConstants<double>::twoPi;
+
+        sanitizeBlockIfNeeded (wL, wR, numSamples);
         for (int i = 0; i < numSamples; ++i)
         {
-            slurmPhaseA += incA;
-            if (slurmPhaseA >= juce::MathConstants<double>::twoPi) slurmPhaseA -= juce::MathConstants<double>::twoPi;
-            slurmPhaseB += incB;
-            if (slurmPhaseB >= juce::MathConstants<double>::twoPi) slurmPhaseB -= juce::MathConstants<double>::twoPi;
+            const float nSA = sA * incCA + cA * incSA;
+            const float nCA = cA * incCA - sA * incSA;
+            sA = nSA; cA = nCA;
+            const float nSB = sB * incCB + cB * incSB;
+            const float nCB = cB * incCB - sB * incSB;
+            sB = nSB; cB = nCB;
 
-            const float mA = static_cast<float> (std::sin (slurmPhaseA));
-            const float mB = static_cast<float> (std::sin (slurmPhaseB));
-            const float inL = sanitizeSample (wL[i]);
-            const float inR = sanitizeSample (wR[i]);
+            const float inL = wL[i];
+            const float inR = wR[i];
 
             sBufL[slurmWritePos] = inL;
             sBufR[slurmWritePos] = inR;
 
-            const float smL = 0.55f * readLin (sBufL, slurmWritePos, baseA + depthA * mA)
-                            + 0.45f * readLin (sBufR, slurmWritePos, baseB - depthB * mB);
-            const float smR = 0.55f * readLin (sBufR, slurmWritePos, baseA - depthA * mA)
-                            + 0.45f * readLin (sBufL, slurmWritePos, baseB + depthB * mB);
+            const float smL = 0.55f * readLin (sBufL, slurmWritePos, baseA + depthA * sA)
+                            + 0.45f * readLin (sBufR, slurmWritePos, baseB - depthB * sB);
+            const float smR = 0.55f * readLin (sBufR, slurmWritePos, baseA - depthA * sA)
+                            + 0.45f * readLin (sBufL, slurmWritePos, baseB + depthB * sB);
 
-            wL[i] = sanitizeSample (inL * (1.0f - 0.55f * slurm) + smL * (0.72f * slurm));
-            wR[i] = sanitizeSample (inR * (1.0f - 0.55f * slurm) + smR * (0.72f * slurm));
+            wL[i] = inL * (1.0f - 0.55f * slurm) + smL * (0.72f * slurm);
+            wR[i] = inR * (1.0f - 0.55f * slurm) + smR * (0.72f * slurm);
 
             if (++slurmWritePos >= sLen)
                 slurmWritePos = 0;
         }
+        sanitizeBlockIfNeeded (wL, wR, numSamples);
     }
 }
 
@@ -745,21 +770,60 @@ void Layer4Safety::processEchoVerbDiffusion (juce::AudioBuffer<float>& wetBuffer
     const float dampLpC = cachedFdnDampLp;
     const float dampHpC = cachedFdnDampHp;
 
-    // Zero-branch power-of-2 masked 4-point cubic Lagrange reader for modulated FDN & input allpass lines
+    // Zero-branch power-of-2 masked 4-point cubic Lagrange reader with contiguous SIMD load fast path
     auto readCubic = [] (const float* line, int allocMask, int wIdx, float delaySamp) noexcept -> float
     {
         const float clamped = juce::jlimit (2.0f, static_cast<float> (allocMask - 4), delaySamp);
         const int dInt = static_cast<int> (clamped);
         const float f = 1.0f - (clamped - static_cast<float> (dInt));
         const int i0  = (wIdx - dInt - 1) & allocMask;
-        const int im1 = (i0 - 1) & allocMask;
-        const int i1  = (i0 + 1) & allocMask;
-        const int i2  = (i0 + 2) & allocMask;
-        const float xm1 = line[im1], x0 = line[i0], x1 = line[i1], x2 = line[i2];
+        float xm1, x0, x1, x2;
+        if (i0 >= 1 && i0 + 2 <= allocMask)
+        {
+            const float* p = line + (i0 - 1);
+            xm1 = p[0]; x0 = p[1]; x1 = p[2]; x2 = p[3];
+        }
+        else
+        {
+            xm1 = line[(i0 - 1) & allocMask];
+            x0  = line[i0];
+            x1  = line[(i0 + 1) & allocMask];
+            x2  = line[(i0 + 2) & allocMask];
+        }
         const float c1 = x1 - (1.0f / 3.0f) * xm1 - 0.5f * x0 - (1.0f / 6.0f) * x2;
         const float c2 = 0.5f * (xm1 + x1) - x0;
         const float c3 = (1.0f / 6.0f) * (x2 - xm1) + 0.5f * (x0 - x1);
         return ((c3 * f + c2) * f + c1) * f + x0;
+    };
+
+    struct ConstCubicSpec { int dOff = 2; float w0 = 0.0f, w1 = 1.0f, w2 = 0.0f, w3 = 0.0f; };
+    auto makeConstCubic = [] (int allocMask, float delaySamp) noexcept -> ConstCubicSpec
+    {
+        const float clamped = juce::jlimit (2.0f, static_cast<float> (allocMask - 4), delaySamp);
+        const int dInt = static_cast<int> (clamped);
+        const float f = 1.0f - (clamped - static_cast<float> (dInt));
+        const float f2 = f * f;
+        const float f3 = f2 * f;
+        ConstCubicSpec sp;
+        sp.dOff = dInt + 1;
+        sp.w0 = (-1.0f / 3.0f) * f + 0.5f * f2 - (1.0f / 6.0f) * f3;
+        sp.w1 = 1.0f - 0.5f * f - f2 + 0.5f * f3;
+        sp.w2 = f + 0.5f * f2 - 0.5f * f3;
+        sp.w3 = (-1.0f / 6.0f) * f + (1.0f / 6.0f) * f3;
+        return sp;
+    };
+    auto readConstCubic = [] (const float* line, int allocMask, int wIdx, const ConstCubicSpec& sp) noexcept -> float
+    {
+        const int i0 = (wIdx - sp.dOff) & allocMask;
+        if (i0 >= 1 && i0 + 2 <= allocMask)
+        {
+            const float* p = line + (i0 - 1);
+            return p[0] * sp.w0 + p[1] * sp.w1 + p[2] * sp.w2 + p[3] * sp.w3;
+        }
+        return line[(i0 - 1) & allocMask] * sp.w0
+             + line[i0] * sp.w1
+             + line[(i0 + 1) & allocMask] * sp.w2
+             + line[(i0 + 2) & allocMask] * sp.w3;
     };
 
     auto runInputAp = [&readCubic] (float inSig, float* base, int offset, int allocMask, int& wIdx, float delaySamp, float g) noexcept -> float
@@ -777,13 +841,31 @@ void Layer4Safety::processEchoVerbDiffusion (juce::AudioBuffer<float>& wetBuffer
         fdnLines[ln] = fdnBuffer.getWritePointer (ln);
 
     constexpr float kInvSqrt8 = 0.35355339059f;
-    // Quadrature oscillator (eliminates per-sample std::sin + std::cos)
-    float oscSin = static_cast<float> (std::sin (echoDiffModPhase));
-    float oscCos = static_cast<float> (std::cos (echoDiffModPhase));
-    const float incSin = static_cast<float> (std::sin (modInc));
-    const float incCos = static_cast<float> (std::cos (modInc));
-    echoDiffModPhase += modInc * static_cast<double> (numSamples);
-    echoDiffModPhase -= std::floor (echoDiffModPhase / juce::MathConstants<double>::twoPi) * juce::MathConstants<double>::twoPi;
+    const bool isStaticFdn = (safeModDepth <= 0.001f) && ! smoothDiffSize.isSmoothing();
+    float oscSin = isStaticFdn ? 0.0f : static_cast<float> (std::sin (echoDiffModPhase));
+    float oscCos = isStaticFdn ? 1.0f : static_cast<float> (std::cos (echoDiffModPhase));
+    const float incSin = isStaticFdn ? 0.0f : static_cast<float> (std::sin (modInc));
+    const float incCos = isStaticFdn ? 1.0f : static_cast<float> (std::cos (modInc));
+    if (! isStaticFdn)
+    {
+        echoDiffModPhase += modInc * static_cast<double> (numSamples);
+        echoDiffModPhase -= std::floor (echoDiffModPhase / juce::MathConstants<double>::twoPi) * juce::MathConstants<double>::twoPi;
+    }
+
+    ConstCubicSpec staticApSpec[2][2];
+    ConstCubicSpec staticFdnSpec[kNumFdnLines];
+    if (isStaticFdn)
+    {
+        const float szConst = smoothDiffSize.getCurrentValue();
+        smoothDiffSize.skip (numSamples);
+        for (int ch = 0; ch < 2; ++ch)
+            for (int st = 0; st < 2; ++st)
+                staticApSpec[ch][st] = makeConstCubic (echoDiffAllocMask[static_cast<size_t> (ch)][static_cast<size_t> (st)],
+                                                       static_cast<float> (echoDiffBaseLen[static_cast<size_t> (ch)][static_cast<size_t> (st)]) * szConst);
+        for (int ln = 0; ln < kNumFdnLines; ++ln)
+            staticFdnSpec[ln] = makeConstCubic (fdnAllocMask[static_cast<size_t> (ln)],
+                                                static_cast<float> (fdnBaseLen[static_cast<size_t> (ln)]) * szConst);
+    }
 
     sanitizeBlockIfNeeded (wL, wR, numSamples);
 
@@ -820,46 +902,76 @@ void Layer4Safety::processEchoVerbDiffusion (juce::AudioBuffer<float>& wetBuffer
 
     for (int i = 0; i < numSamples; ++i)
     {
-        const float nextSin = oscSin * incCos + oscCos * incSin;
-        const float nextCos = oscCos * incCos - oscSin * incSin;
-        oscSin = nextSin;
-        oscCos = nextCos;
-
-        const float sz = smoothDiffSize.getNextValue();
-        const float sin0 = oscSin;
-        const float cos0 = oscCos;
-        const float modSpan = safeModDepth * 14.0f;
-
+        float sz = 1.0f, sin0 = 0.0f, cos0 = 1.0f, modSpan = 0.0f;
         const float inL = wL[i];
         const float inR = wR[i];
 
-        // Stage 1: 2-stage stereo input all-pass smear (breaks up sharp click transients)
-        float dL = runInputAp (inL, bufL, echoDiffOffset[0][0], echoDiffAllocMask[0][0], echoDiffWriteIdx[0][0],
-                               static_cast<float> (echoDiffBaseLen[0][0]) * sz, inApG);
-        float dR = runInputAp (inR, bufR, echoDiffOffset[1][0], echoDiffAllocMask[1][0], echoDiffWriteIdx[1][0],
-                               static_cast<float> (echoDiffBaseLen[1][0]) * sz, inApG);
-        dL = runInputAp (dL, bufL, echoDiffOffset[0][1], echoDiffAllocMask[0][1], echoDiffWriteIdx[0][1],
-                         static_cast<float> (echoDiffBaseLen[0][1]) * sz + sin0 * modSpan * 0.45f, inApG);
-        dR = runInputAp (dR, bufR, echoDiffOffset[1][1], echoDiffAllocMask[1][1], echoDiffWriteIdx[1][1],
-                         static_cast<float> (echoDiffBaseLen[1][1]) * sz - sin0 * modSpan * 0.45f, inApG);
+        float dL, dR;
+        if (isStaticFdn)
+        {
+            auto runStaticAp = [&readConstCubic] (float inSig, float* base, int offset, int allocMask, int& wIdx, const ConstCubicSpec& sp, float g) noexcept -> float
+            {
+                float* line = base + offset;
+                const float delayed = readConstCubic (line, allocMask, wIdx, sp);
+                const float v = inSig - g * delayed;
+                line[wIdx] = v;
+                wIdx = (wIdx + 1) & allocMask;
+                return delayed + g * v;
+            };
+            dL = runStaticAp (inL, bufL, echoDiffOffset[0][0], echoDiffAllocMask[0][0], echoDiffWriteIdx[0][0], staticApSpec[0][0], inApG);
+            dR = runStaticAp (inR, bufR, echoDiffOffset[1][0], echoDiffAllocMask[1][0], echoDiffWriteIdx[1][0], staticApSpec[1][0], inApG);
+            dL = runStaticAp (dL,  bufL, echoDiffOffset[0][1], echoDiffAllocMask[0][1], echoDiffWriteIdx[0][1], staticApSpec[0][1], inApG);
+            dR = runStaticAp (dR,  bufR, echoDiffOffset[1][1], echoDiffAllocMask[1][1], echoDiffWriteIdx[1][1], staticApSpec[1][1], inApG);
+        }
+        else
+        {
+            const float nextSin = oscSin * incCos + oscCos * incSin;
+            const float nextCos = oscCos * incCos - oscSin * incSin;
+            oscSin = nextSin;
+            oscCos = nextCos;
+            sz = smoothDiffSize.getNextValue();
+            sin0 = oscSin;
+            cos0 = oscCos;
+            modSpan = safeModDepth * 14.0f;
+
+            // Stage 1: 2-stage stereo input all-pass smear (breaks up sharp click transients)
+            dL = runInputAp (inL, bufL, echoDiffOffset[0][0], echoDiffAllocMask[0][0], echoDiffWriteIdx[0][0],
+                             static_cast<float> (echoDiffBaseLen[0][0]) * sz, inApG);
+            dR = runInputAp (inR, bufR, echoDiffOffset[1][0], echoDiffAllocMask[1][0], echoDiffWriteIdx[1][0],
+                             static_cast<float> (echoDiffBaseLen[1][0]) * sz, inApG);
+            dL = runInputAp (dL, bufL, echoDiffOffset[0][1], echoDiffAllocMask[0][1], echoDiffWriteIdx[0][1],
+                             static_cast<float> (echoDiffBaseLen[0][1]) * sz + sin0 * modSpan * 0.45f, inApG);
+            dR = runInputAp (dR, bufR, echoDiffOffset[1][1], echoDiffAllocMask[1][1], echoDiffWriteIdx[1][1],
+                             static_cast<float> (echoDiffBaseLen[1][1]) * sz - sin0 * modSpan * 0.45f, inApG);
+        }
 
         // Stage 2: 8-Line Modulated Hadamard FDN with per-line HF/LF damping shelves
        #if MEGADELAY_NEON
-        const float diagA = 0.70710678f * (sin0 + cos0);
-        const float diagB = 0.70710678f * (sin0 - cos0);
-        const float32x4_t vMod0 = { sin0, cos0, -sin0, -cos0 };
-        const float32x4_t vMod1 = { diagA, diagB, diagA, diagB };
-        const float32x4_t vDel0 = vfmaq_n_f32 (vmulq_n_f32 (vBase0, sz), vMod0, modSpan);
-        const float32x4_t vDel1 = vfmaq_n_f32 (vmulq_n_f32 (vBase1, sz), vMod1, modSpan);
-        alignas (16) float delArr[8];
-        vst1q_f32 (delArr,     vDel0);
-        vst1q_f32 (delArr + 4, vDel1);
-
         alignas (16) float yArr[8];
-        for (int ln = 0; ln < 8; ++ln)
+        if (isStaticFdn)
         {
-            const auto lnu = static_cast<size_t> (ln);
-            yArr[ln] = readCubic (fdnLines[ln], fdnAllocMask[lnu], fdnWriteIdx[lnu], delArr[ln]);
+            for (int ln = 0; ln < 8; ++ln)
+            {
+                const auto lnu = static_cast<size_t> (ln);
+                yArr[ln] = readConstCubic (fdnLines[ln], fdnAllocMask[lnu], fdnWriteIdx[lnu], staticFdnSpec[ln]);
+            }
+        }
+        else
+        {
+            const float diagA = 0.70710678f * (sin0 + cos0);
+            const float diagB = 0.70710678f * (sin0 - cos0);
+            const float32x4_t vMod0 = { sin0, cos0, -sin0, -cos0 };
+            const float32x4_t vMod1 = { diagA, diagB, diagA, diagB };
+            const float32x4_t vDel0 = vfmaq_n_f32 (vmulq_n_f32 (vBase0, sz), vMod0, modSpan);
+            const float32x4_t vDel1 = vfmaq_n_f32 (vmulq_n_f32 (vBase1, sz), vMod1, modSpan);
+            alignas (16) float delArr[8];
+            vst1q_f32 (delArr,     vDel0);
+            vst1q_f32 (delArr + 4, vDel1);
+            for (int ln = 0; ln < 8; ++ln)
+            {
+                const auto lnu = static_cast<size_t> (ln);
+                yArr[ln] = readCubic (fdnLines[ln], fdnAllocMask[lnu], fdnWriteIdx[lnu], delArr[ln]);
+            }
         }
 
         const float32x4_t vY0 = vld1q_f32 (yArr);
@@ -909,23 +1021,33 @@ void Layer4Safety::processEchoVerbDiffusion (juce::AudioBuffer<float>& wetBuffer
         const float outFdnL = vaddvq_f32 (vmulq_f32 (vaddq_f32 (vTap0, vTap1), vOutMaskL));
         const float outFdnR = vaddvq_f32 (vaddq_f32 (vmulq_f32 (vTap0, vOutMaskR0), vmulq_f32 (vTap1, vOutMaskR1)));
        #elif MEGADELAY_SSE2
-        const float diagA = 0.70710678f * (sin0 + cos0);
-        const float diagB = 0.70710678f * (sin0 - cos0);
-        const __m128 vSz = _mm_set1_ps (sz);
-        const __m128 vModSpan = _mm_set1_ps (modSpan);
-        const __m128 vMod0 = _mm_setr_ps (sin0, cos0, -sin0, -cos0);
-        const __m128 vMod1 = _mm_setr_ps (diagA, diagB, diagA, diagB);
-        const __m128 vDel0 = _mm_add_ps (_mm_mul_ps (vBase0, vSz), _mm_mul_ps (vMod0, vModSpan));
-        const __m128 vDel1 = _mm_add_ps (_mm_mul_ps (vBase1, vSz), _mm_mul_ps (vMod1, vModSpan));
-        alignas (16) float delArr[8];
-        _mm_store_ps (delArr,     vDel0);
-        _mm_store_ps (delArr + 4, vDel1);
-
         alignas (16) float yArr[8];
-        for (int ln = 0; ln < 8; ++ln)
+        if (isStaticFdn)
         {
-            const auto lnu = static_cast<size_t> (ln);
-            yArr[ln] = readCubic (fdnLines[ln], fdnAllocMask[lnu], fdnWriteIdx[lnu], delArr[ln]);
+            for (int ln = 0; ln < 8; ++ln)
+            {
+                const auto lnu = static_cast<size_t> (ln);
+                yArr[ln] = readConstCubic (fdnLines[ln], fdnAllocMask[lnu], fdnWriteIdx[lnu], staticFdnSpec[ln]);
+            }
+        }
+        else
+        {
+            const float diagA = 0.70710678f * (sin0 + cos0);
+            const float diagB = 0.70710678f * (sin0 - cos0);
+            const __m128 vSz = _mm_set1_ps (sz);
+            const __m128 vModSpan = _mm_set1_ps (modSpan);
+            const __m128 vMod0 = _mm_setr_ps (sin0, cos0, -sin0, -cos0);
+            const __m128 vMod1 = _mm_setr_ps (diagA, diagB, diagA, diagB);
+            const __m128 vDel0 = _mm_add_ps (_mm_mul_ps (vBase0, vSz), _mm_mul_ps (vMod0, vModSpan));
+            const __m128 vDel1 = _mm_add_ps (_mm_mul_ps (vBase1, vSz), _mm_mul_ps (vMod1, vModSpan));
+            alignas (16) float delArr[8];
+            _mm_store_ps (delArr,     vDel0);
+            _mm_store_ps (delArr + 4, vDel1);
+            for (int ln = 0; ln < 8; ++ln)
+            {
+                const auto lnu = static_cast<size_t> (ln);
+                yArr[ln] = readCubic (fdnLines[ln], fdnAllocMask[lnu], fdnWriteIdx[lnu], delArr[ln]);
+            }
         }
 
         const __m128 vY0 = _mm_load_ps (yArr);
@@ -1286,7 +1408,8 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
     const float fuzzAmt = useMasterFuzz ? juce::jlimit (0.0f, 1.0f, masterFuzz) : 0.0f;
     const float fuzzDrive = useMasterFuzz ? (1.0f + fuzzAmt * fuzzAmt * 18.0f) : 1.0f;
     const float fuzzComp = useMasterFuzz ? (1.0f / (1.0f + 0.34f * std::sqrt (fuzzDrive - 1.0f))) : 1.0f;
-    static const float fuzzBiasRef = std::tanh (0.14f) - 0.14f * std::tanh (0.14f * 2.4f);
+    // Compile-time constant = tanh(0.14) - 0.14 * tanh(0.14 * 2.4); avoids function-local static guard on audio thread.
+    constexpr float fuzzBiasRef = 0.09379759f;
 
     const bool useHqFuzz = useMasterFuzz && hqOversample && (numSamples <= kMaxInternalChunk);
     if (useHqFuzz != lastHqFuzzActive)
@@ -1370,8 +1493,15 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
 
         for (int i = 0; i < numSamples; ++i)
         {
-            const float mL = dryL[i] * dryG + wetL[i] * wetGL;
-            const float mR = dryR[i] * dryG + wetR[i] * wetGR;
+            const float dL = dryL[i];
+            const float dR = dryR[i];
+            const float wL = wetL[i];
+            const float wR = wetR[i];
+            float mL = dL * dryG + wL * wetGL;
+            float mR = dR * dryG + wR * wetGR;
+            // IEEE-754 branch: !(abs <= 16) catches NaN, Inf, and huge spikes without extra memory passes.
+            if (! (std::abs (mL) <= 16.0f)) mL = sanitizeSample (dL) * dryG + sanitizeSample (wL) * wetGL;
+            if (! (std::abs (mR) <= 16.0f)) mR = sanitizeSample (dR) * dryG + sanitizeSample (wR) * wetGR;
             const float dcL = mL - x1L + dcR * y1L;
             x1L = mL; y1L = dcL;
             const float dcRVal = mR - x1R + dcR * y1R;
@@ -1382,6 +1512,8 @@ void Layer4Safety::processMasterOutput (juce::AudioBuffer<float>& outBuffer,
         }
         dcBlockOut[0].x1 = x1L; dcBlockOut[0].y1 = y1L;
         dcBlockOut[1].x1 = x1R; dcBlockOut[1].y1 = y1R;
+        dcBlockOut[0].snapToZero();
+        dcBlockOut[1].snapToZero();
         sanitizeBlockIfNeeded (outL, outR, numSamples);
     }
     else
@@ -1686,33 +1818,15 @@ void Layer4Safety::processSpectralFx (juce::AudioBuffer<float>& wetBuffer,
     const double shiftHz = juce::jlimit (-2000.0, 2000.0, static_cast<double> (cfg.freqShiftHz));
     const float shiftMix = juce::jlimit (0.0f, 1.0f, cfg.freqShiftMix);
     if (cfg.freqShiftMode == 0 && std::abs (shiftHz) > 0.01 && shiftMix > 0.0005f)
-    {
-        for (int i = 0; i < numSamples; ++i)
-        {
-            const float inL = sanitizeSample (wL[i]);
-            const float inR = sanitizeSample (wR[i]);
-            const float shL = wetHilbert.processSample (0, inL, shiftHz, sr);
-            const float shR = wetHilbert.processSample (1, inR, shiftHz, sr);
-            wL[i] = sanitizeSample (inL * (1.0f - shiftMix) + shL * shiftMix);
-            wR[i] = sanitizeSample (inR * (1.0f - shiftMix) + shR * shiftMix);
-        }
-    }
+        wetHilbert.processStereoBlock (wL, wR, numSamples, shiftHz, shiftHz, sr, 1.0f - shiftMix, shiftMix);
 
     // 2. Valhalla Ghost Diffusion: opposite-sign L/R linear Hz detune blended with wet path
     const float ghostAmt = juce::jlimit (0.0f, 1.0f, cfg.ghostAmt);
     const double ghostHz = juce::jlimit (0.1, 40.0, static_cast<double> (cfg.ghostDetuneHz));
     if (ghostAmt > 0.0005f)
     {
-        for (int i = 0; i < numSamples; ++i)
-        {
-            const float inL = sanitizeSample (wL[i]);
-            const float inR = sanitizeSample (wR[i]);
-            const float gL = ghostHilbert.processSample (0, inL, +ghostHz, sr);
-            const float gR = ghostHilbert.processSample (1, inR, -ghostHz, sr);
-            const float mixG = ghostAmt * 0.65f;
-            wL[i] = sanitizeSample (inL * (1.0f - mixG * 0.45f) + gL * mixG);
-            wR[i] = sanitizeSample (inR * (1.0f - mixG * 0.45f) + gR * mixG);
-        }
+        const float mixG = ghostAmt * 0.65f;
+        ghostHilbert.processStereoBlock (wL, wR, numSamples, +ghostHz, -ghostHz, sr, 1.0f - mixG * 0.45f, mixG);
     }
 
     // 3. Barberpole Phaser / Dynamic Flanger / Through-Zero Flanger / Dynacord Vertical BBD Flange
@@ -1794,17 +1908,27 @@ void Layer4Safety::processSpectralFx (juce::AudioBuffer<float>& wetBuffer,
             return buf[i0] * (1.0f - frac) + buf[i1] * frac;
         };
 
+        const double radInc = twoPi * inc;
+        float flSin = static_cast<float> (std::sin (twoPi * spectralModPhase));
+        float flCos = static_cast<float> (std::cos (twoPi * spectralModPhase));
+        const float flIncS = static_cast<float> (std::sin (radInc));
+        const float flIncC = static_cast<float> (std::cos (radInc));
+        spectralModPhase += inc * static_cast<double> (numSamples);
+        spectralModPhase -= std::floor (spectralModPhase);
+        sanitizeBlockIfNeeded (wL, wR, numSamples);
+
         for (int i = 0; i < numSamples; ++i)
         {
-            const float inL = sanitizeSample (wL[i]);
-            const float inR = sanitizeSample (wR[i]);
-            spectralModPhase += inc;
-            spectralModPhase -= std::floor (spectralModPhase);
-            const float lfoL = static_cast<float> (std::sin (twoPi * spectralModPhase));
+            const float inL = wL[i];
+            const float inR = wR[i];
+            const float nS = flSin * flIncC + flCos * flIncS;
+            const float nC = flCos * flIncC - flSin * flIncS;
+            flSin = nS; flCos = nC;
+            const float lfoL = flSin;
+            const float lfoR = flCos; // +90 deg quadrature!
 
             if (mode == 2) // Envelope-Triggered Dynamic Flanger
             {
-                const float lfoR = static_cast<float> (std::sin (twoPi * (spectralModPhase + 0.25)));
                 const float pk = juce::jmax (std::abs (inL), std::abs (inR));
                 dynFlangeEnv = (pk > dynFlangeEnv) ? (envAtt * dynFlangeEnv + (1.0f - envAtt) * pk)
                                                    : (envRel * dynFlangeEnv + (1.0f - envRel) * pk);
@@ -1816,8 +1940,8 @@ void Layer4Safety::processSpectralFx (juce::AudioBuffer<float>& wetBuffer,
                 const float rL = readFrac (fBufL, flangeWritePos, dL);
                 const float rR = readFrac (fBufR, flangeWritePos, dR);
                 flangeFbPrev = { rL, rR };
-                wL[i] = sanitizeSample (inL * (1.0f - 0.45f * depth) + rL * 0.55f * depth);
-                wR[i] = sanitizeSample (inR * (1.0f - 0.45f * depth) + rR * 0.55f * depth);
+                wL[i] = inL * (1.0f - 0.45f * depth) + rL * 0.55f * depth;
+                wR[i] = inR * (1.0f - 0.45f * depth) + rR * 0.55f * depth;
             }
             else if (mode == 3) // Marshall 5002 Through-Zero Flanger (genuine zero-crossing cancellation)
             {
@@ -1833,12 +1957,11 @@ void Layer4Safety::processSpectralFx (juce::AudioBuffer<float>& wetBuffer,
                 const float tzL = 0.5f * (refL + pol * varL);
                 const float tzR = 0.5f * (refR + pol * varR);
                 flangeFbPrev = { varL, varR };
-                wL[i] = sanitizeSample (inL * (1.0f - depth) + tzL * depth);
-                wR[i] = sanitizeSample (inR * (1.0f - depth) + tzR * depth);
+                wL[i] = inL * (1.0f - depth) + tzL * depth;
+                wR[i] = inR * (1.0f - depth) + tzR * depth;
             }
             else // mode == 4: Dynacord VRS23 / TAM21 Vertical Matrix BBD Short-Delay Resonance
             {
-                const float lfoR = static_cast<float> (std::sin (twoPi * (spectralModPhase + 0.25)));
                 const float dL = static_cast<float> (sr * (0.0014 + 0.0042 * depth * (0.5f + 0.5f * lfoL)));
                 const float dR = static_cast<float> (sr * (0.0019 + 0.0042 * depth * (0.5f + 0.5f * lfoR)));
                 // Cross-coupled vertical feedback matrix (L<->R resonant comb)
@@ -1849,13 +1972,14 @@ void Layer4Safety::processSpectralFx (juce::AudioBuffer<float>& wetBuffer,
                 const float rL = readFrac (fBufL, flangeWritePos, dL);
                 const float rR = readFrac (fBufR, flangeWritePos, dR);
                 flangeFbPrev = { rL, rR };
-                wL[i] = sanitizeSample (inL * (1.0f - 0.45f * depth) + rL * 0.58f * depth);
-                wR[i] = sanitizeSample (inR * (1.0f - 0.45f * depth) + rR * 0.58f * depth);
+                wL[i] = inL * (1.0f - 0.45f * depth) + rL * 0.58f * depth;
+                wR[i] = inR * (1.0f - 0.45f * depth) + rR * 0.58f * depth;
             }
 
             if (++flangeWritePos >= bLen)
                 flangeWritePos = 0;
         }
+        sanitizeBlockIfNeeded (wL, wR, numSamples);
     }
 
     // 4. EQD Rainbow Machine "Magic" micro-pitch oscillating feedback halo
@@ -1943,13 +2067,5 @@ void Layer4Safety::processFeedbackSpectralFx (juce::AudioBuffer<float>& fbBuffer
 
     float* fL = fbBuffer.getWritePointer (0);
     float* fR = fbBuffer.getWritePointer (1);
-    for (int i = 0; i < numSamples; ++i)
-    {
-        const float inL = sanitizeSample (fL[i]);
-        const float inR = sanitizeSample (fR[i]);
-        const float shL = fbHilbert.processSample (0, inL, shiftHz, sr);
-        const float shR = fbHilbert.processSample (1, inR, shiftHz, sr);
-        fL[i] = sanitizeSample (inL * (1.0f - shiftMix) + shL * shiftMix);
-        fR[i] = sanitizeSample (inR * (1.0f - shiftMix) + shR * shiftMix);
-    }
+    fbHilbert.processStereoBlock (fL, fR, numSamples, shiftHz, shiftHz, sr, 1.0f - shiftMix, shiftMix);
 }

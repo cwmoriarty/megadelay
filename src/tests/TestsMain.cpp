@@ -942,6 +942,9 @@ MD_TEST_NOINLINE static void runBenchCpuCommand()
             const int blocks = 480000 / blkSize; // 10.0 seconds @ 48kHz
             const double budgetUs = (static_cast<double> (blkSize) / 48000.0) * 1.0e6;
             double maxBlockUs = 0.0;
+            int maxBlockIdx = -1;
+            std::vector<double> blockUs;
+            blockUs.reserve (static_cast<size_t> (blocks));
             const auto t0 = std::chrono::steady_clock::now();
             for (int b = 0; b < blocks; ++b)
             {
@@ -954,12 +957,15 @@ MD_TEST_NOINLINE static void runBenchCpuCommand()
                 const auto b0 = std::chrono::steady_clock::now();
                 p.processBlock (buf, midi);
                 const double us = std::chrono::duration<double, std::micro> (std::chrono::steady_clock::now() - b0).count();
-                if (us > maxBlockUs) maxBlockUs = us;
+                blockUs.push_back (us);
+                if (us > maxBlockUs) { maxBlockUs = us; maxBlockIdx = b; }
             }
             const double totalMs = std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - t0).count();
             const double cpuPct = (totalMs / 10000.0) * 100.0;
-            std::printf ("%-36s [%3d] | total=%7.1f ms / 10000 ms | CPU=%5.2f%% | maxBlock=%6.1f us (budget %4.0f us)\n",
-                         label, blkSize, totalMs, cpuPct, maxBlockUs, budgetUs);
+            std::sort (blockUs.begin(), blockUs.end());
+            const double p99 = blockUs.empty() ? 0.0 : blockUs[static_cast<size_t> (0.99 * static_cast<double> (blockUs.size() - 1))];
+            std::printf ("%-36s [%3d] | total=%7.1f ms / 10000 ms | CPU=%5.2f%% | p99=%6.1f us | maxBlock=%6.1f us @%d (budget %4.0f us)\n",
+                         label, blkSize, totalMs, cpuPct, p99, maxBlockUs, maxBlockIdx, budgetUs);
         };
 
         auto setupClean = [] (MegaDelayProcessor& p) {
@@ -1626,7 +1632,8 @@ int main (int argc, char** argv)
         { "testV113SonicFidelityUpgrades", testV113SonicFidelityUpgrades },
         { "testOddEvenGlobalVstChannels", testOddEvenGlobalVstChannels },
         { "testV114ProductionReadinessAndDspPolish", testV114ProductionReadinessAndDspPolish },
-        { "testCurated64EraRigsAndLazyBuffersAndThreeViews", testCurated64EraRigsAndLazyBuffersAndThreeViews }
+        { "testCurated64EraRigsAndLazyBuffersAndThreeViews", testCurated64EraRigsAndLazyBuffersAndThreeViews },
+        { "testV201AuditHardening", testV201AuditHardening }
     };
     for (const auto& t : kTests)
         invokeRegisteredTest (t.name, t.fn);

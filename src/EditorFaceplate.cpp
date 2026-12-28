@@ -84,8 +84,9 @@ MegaDelayEditor::RigFaceplateView::RigFaceplateView (MegaDelayEditor& ownerEdito
         {
             const auto key = "rig:" + proc.getPedalRigName (idx);
             proc.togglePresetFavorite (key);
+            favStarInitialized = false;
             syncFromProcessor();
-            repaint();
+            favStarBtn.repaint();
         }
     };
     addAndMakeVisible (favStarBtn);
@@ -364,39 +365,53 @@ void MegaDelayEditor::RigFaceplateView::syncFromProcessor()
         }
     }
 
-    const int routeMode = proc.getRigQuickRoutingMode();
-    auto setLed = [] (juce::TextButton& b, bool on)
+    const uint64_t curStateRev = proc.getStateRevision();
+    if (! favStarInitialized || curStateRev != lastSyncedStateRev || rigVer != syncedRigVersion)
     {
-        if (static_cast<bool> (b.getProperties()["chickletLedOn"]) != on)
-        {
-            b.getProperties().set ("chickletLedOn", on);
-            b.repaint();
-        }
-    };
-    setLed (routeParBtn,  routeMode == 0);
-    setLed (routePingBtn, routeMode == 1);
-    setLed (routeSerBtn,  routeMode == 2);
-    setLed (lockCoreBtn,  proc.isPresetLockCoreEnabled());
+        lastSyncedStateRev = curStateRev;
 
-    const int curRig = proc.getActiveRigIndex();
-    const bool isFav = (curRig >= 0 && curRig < proc.getNumPedalRigs())
-                           && proc.isPresetFavorite ("rig:" + proc.getPedalRigName (curRig));
-    favStarBtn.setButtonText (isFav ? juce::String::fromUTF8 ("\xe2\x98\x85") : juce::String::fromUTF8 ("\xe2\x98\x86"));
-    favStarBtn.setColour (juce::TextButton::textColourOffId,
-                          juce::Colour (isFav ? kSoloAmber : kTextMuted));
+        const int routeMode = proc.getRigQuickRoutingMode();
+        auto setLed = [] (juce::TextButton& b, bool on)
+        {
+            if (static_cast<bool> (b.getProperties()["chickletLedOn"]) != on)
+            {
+                b.getProperties().set ("chickletLedOn", on);
+                b.repaint();
+            }
+        };
+        setLed (routeParBtn,  routeMode == 0);
+        setLed (routePingBtn, routeMode == 1);
+        setLed (routeSerBtn,  routeMode == 2);
+        setLed (lockCoreBtn,  proc.isPresetLockCoreEnabled());
+
+        const int curRig = proc.getActiveRigIndex();
+        const bool isFav = (curRig >= 0 && curRig < proc.getNumPedalRigs())
+                               && proc.isPresetFavorite ("rig:" + proc.getPedalRigName (curRig));
+        if (! favStarInitialized || isFav != lastFavStarState)
+        {
+            favStarInitialized = true;
+            lastFavStarState = isFav;
+            favStarBtn.setButtonText (isFav ? juce::String::fromUTF8 ("\xe2\x98\x85") : juce::String::fromUTF8 ("\xe2\x98\x86"));
+            favStarBtn.setColour (juce::TextButton::textColourOffId,
+                                  juce::Colour (isFav ? kSoloAmber : kTextMuted));
+        }
+    }
 }
 
 void MegaDelayEditor::RigFaceplateView::tickAnimation()
 {
     syncFromProcessor();
 
-    bool needRepaint = false;
+    bool ledChanged = false;
+    bool vfdChanged = false;
+    bool fullChanged = false;
+
     if (tapFlashEnv > 0.01f)
     {
         tapFlashEnv *= 0.80f;
         if (tapFlashEnv < 0.01f)
             tapFlashEnv = 0.0f;
-        needRepaint = true;
+        ledChanged = true;
     }
 
     // Gentle hardware tempo pulse on TAP LED (clamped to 140..2000 ms visual period, 30 Hz tick)
@@ -408,7 +423,7 @@ void MegaDelayEditor::RigFaceplateView::tickAnimation()
     if (std::abs (nextBeat - beatPulseLevel) > 0.01f)
     {
         beatPulseLevel = nextBeat;
-        needRepaint = true;
+        ledChanged = true;
     }
 
     // Keep live VFD tape-flux ribbon animating while signal is present
@@ -419,7 +434,7 @@ void MegaDelayEditor::RigFaceplateView::tickAnimation()
         {
             if (v > 0.01f)
             {
-                needRepaint = true;
+                vfdChanged = true;
                 break;
             }
         }
@@ -446,11 +461,20 @@ void MegaDelayEditor::RigFaceplateView::tickAnimation()
     if (fp != lastStatusFingerprint)
     {
         lastStatusFingerprint = fp;
-        needRepaint = true;
+        fullChanged = true;
     }
 
-    if (needRepaint)
+    if (fullChanged)
+    {
         repaint();
+    }
+    else
+    {
+        if (vfdChanged && ! vfdRect.isEmpty())
+            repaint (vfdRect.expanded (2.0f).toNearestInt());
+        if (ledChanged)
+            repaint (tapTempoBtn.getBounds().getCentreX() - 12, tapTempoBtn.getY() - 22, 24, 24);
+    }
 }
 
 juce::Rectangle<float> MegaDelayEditor::RigFaceplateView::getEnclosureBounds() const noexcept
@@ -568,7 +592,7 @@ void MegaDelayEditor::RigFaceplateView::paint (juce::Graphics& g)
                                  ? juce::roundToInt (apvts.getRawParameterValue ("clockModStereoPhase")->load ()) : 0;
         const int rMode = proc.getRigQuickRoutingMode();
 
-        const juce::String eraTag = proc.getActiveRigDefinition().category.toUpperCase();
+        const juce::String eraTag = proc.getActiveRigCategory().toUpperCase();
         const juce::String status = (eraTag.isNotEmpty() ? (eraTag + "   |   ") : juce::String{})
                                   + juce::String (baseMs, baseMs >= 1000.0f ? 0 : 1) + " MS   |   "
                                   + juce::String (bpm, 1) + " BPM   |   "

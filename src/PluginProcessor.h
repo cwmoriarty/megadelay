@@ -90,6 +90,12 @@ public:
 
     ParamVisualIndication getParamVisualIndication (const juce::String& paramId) const noexcept;
     bool hasAnyActiveModulationOrIndication() const noexcept;
+    bool hasAnyClapVisualState() const noexcept
+    {
+        return activeClapModCount.load (std::memory_order_acquire) > 0
+            || cachedAnyIndication.load (std::memory_order_acquire);
+    }
+    uint64_t getClapModRevision() const noexcept { return clapModRevision.load (std::memory_order_acquire); }
     uint64_t getParamIndicationRevision() const noexcept { return paramIndicationRevision.load (std::memory_order_acquire); }
     void resetAllClapModulation() noexcept;
 
@@ -99,7 +105,6 @@ public:
     juce::AudioProcessorValueTreeState& getAPVTS() noexcept { return apvts; }
     juce::AudioPluginFormatManager& getFormatManager() noexcept;
     juce::KnownPluginList& getKnownPlugins() noexcept;
-    juce::PropertiesFile* getScannerProperties() noexcept;
     juce::File getDeadMansPedalFile() const;
     juce::File getLoadCrashPedalFile() const;
     void setLoadCrashPedalOverrideForTest (const juce::File& file);
@@ -176,9 +181,7 @@ public:
     void setMomentaryWarp (bool held) noexcept   { momentaryWarp.store (held, std::memory_order_relaxed); }
     void setMomentaryFsrDrop (bool held) noexcept { momentaryFsrDrop.store (held, std::memory_order_relaxed); }
     bool isMomentaryRubber() const noexcept { return momentaryRubber.load (std::memory_order_relaxed); }
-    bool isMomentaryBrake() const noexcept  { return momentaryBrake.load (std::memory_order_relaxed); }
     bool isMomentaryWarp() const noexcept   { return momentaryWarp.load (std::memory_order_relaxed); }
-    bool isMomentaryFsrDrop() const noexcept { return momentaryFsrDrop.load (std::memory_order_relaxed); }
 
     void applyVstMacroEscalation (float macroNormalized);
     void pollVstMacroAutomation();
@@ -206,7 +209,6 @@ public:
     int getRollingMemoryValidSamples() const noexcept { return rollingMemory.getValidSamples(); }
     void setRollingMemoryMaxSecondsForTest (float seconds) noexcept { rollingMemory.setMaxSeconds (seconds); }
     int getBufferJumpCount() const noexcept { return clock.getBufferJumpCount(); }
-    int getAdtLookaheadSamples() const noexcept { return adtSteed.getLookaheadSamples(); }
     int getTapScannerCurrentTap() const noexcept { return microSlicer.getScannerCurrentTap(); }
 
     void syncReportedLatencyOnMessageThread();
@@ -255,14 +257,12 @@ public:
         return st == static_cast<int> (StrumState::ArmRequested)
             || st == static_cast<int> (StrumState::Armed);
     }
-    int getStrumCapturedCount() const noexcept { return strumCount.load (std::memory_order_acquire); }
     bool commitPendingStrumCapture();
 
     // Tapographic Velocity-Sensitive Tap Entry & 4 Morphable Banks (#26)
     static constexpr int kNumTapoBanks = 4;
     void clearTapographicSession() noexcept;
     int recordTapographicHit (float velocity01, double timestampSec);
-    int getTapographicHitCount() const noexcept;
     void storeTapographicBank (int bankIndex);
     bool recallTapographicBank (int bankIndex);
     bool hasTapographicBank (int bankIndex) const;
@@ -296,8 +296,8 @@ public:
     static constexpr int kNumRigMacros = 4;
     int getNumPedalRigs() const noexcept { return PedalRigs::getBuiltInRigCount(); }
     juce::String getPedalRigName (int rigIndex) const;
-    juce::String getPedalRigSubtitle (int rigIndex) const;
     juce::String getPedalRigCategory (int rigIndex) const;
+    juce::String getActiveRigCategory() const;
     RigDefinition getPedalRigDefinition (int rigIndex) const;
     RigDefinition getActiveRigDefinition() const;
     int getActiveRigIndex() const noexcept { return activeRigIndex.load (std::memory_order_acquire); }
@@ -323,7 +323,6 @@ public:
     int getActiveCompareSlot() const noexcept { return activeCompareSlot.load (std::memory_order_acquire); }
     void switchCompareSlot (int slotIndex);
     void copyCompareSlotToOther();
-    bool hasCompareSlotStored (int slotIndex) const;
 
     // Undo / Redo history (coalesced message-thread state snapshots, max 64 entries)
     bool canUndo() const;
@@ -382,7 +381,6 @@ public:
     // Persistent favorites for Preset & Rig Browser
     bool isPresetFavorite (const juce::String& presetKey) const;
     void togglePresetFavorite (const juce::String& presetKey);
-    juce::StringArray getFavoritePresetKeys() const;
 
     bool getStackVerticalPref() const noexcept { return stackVerticalPref.load (std::memory_order_acquire); }
     void setStackVerticalPref (bool vertical) noexcept { stackVerticalPref.store (vertical, std::memory_order_release); }
@@ -404,7 +402,6 @@ public:
     void resetTapStrip (int tapIndex);
 
     double getPreparedSampleRate() const noexcept { return preparedSampleRate.load (std::memory_order_acquire); }
-    int getPreparedBlockSize() const noexcept { return preparedBlockSize.load (std::memory_order_acquire); }
     bool isTapUsingFreeTime (int index) const noexcept;
     void setTapFreeDelayMs (int index, float delayMs);
     void clearTapFreeTime (int index, bool wrapGesture = true);
@@ -742,7 +739,156 @@ private:
         ClapModAudioParameterFloat* modVstMix = nullptr;
     };
 
-    struct BlockParamsSnapshot;
+    struct BlockParamsSnapshot
+    {
+        float baseTimeMs = 500.0f;
+        float masterTimeMs = 500.0f;
+        float baseFeedback = 0.0f;
+        float mixAmt = 0.5f;
+        bool killDry = false;
+        bool fbAllTaps = false;
+        int spacingMode = 0;
+        float taperAmt = 0.0f;
+        float baseDragAmt = 0.0f;
+        float dragAmt = 0.0f;
+        int preampModel = 0;
+        float preampDrive = 0.0f;
+        float inputSwell = 0.0f;
+        int dacModel = 0;
+        int clockMult = 0;
+        float duckAmt = 0.0f;
+        bool fbComp = false;
+        bool freezeEnabled = false;
+        bool delayOff = false;
+        int xoverMode = 0;
+        float xoverFreqHz = 350.0f;
+        int stereoMode = 0;
+        float stereoWidth = 1.0f;
+        float grooveSwing = 0.0f;
+        float grooveFeel = 0.0f;
+        float tapSpread = 1.0f;
+        float tapSkew = 0.0f;
+        float tapRandom = 0.0f;
+        int freezeMode = 0;
+        bool loopHalfSpeed = false;
+        bool loopReverse = false;
+        int eraMode = 0;
+        float baseDensity = 0.0f;
+
+        bool tempoSync = false;
+        int accentCurve = 0;
+        float accentDepth = 0.5f;
+        float delaySlewMs = 50.0f;
+        float rubberSlewMs = 140.0f;
+        float mashAmt = 0.0f;
+        int scaleMode = 0;
+        int scaleRoot = 0;
+        float octSubMix = 0.0f;
+        float octUp1Mix = 0.0f;
+        float octUp2Mix = 0.0f;
+        float fbEqFreq = 1000.0f;
+        float fbEqQ = 1.0f;
+        float fbEqGainDb = 0.0f;
+        float tiltEqDb = 0.0f;
+        float sweepRateHz = 0.8f;
+        float baseSweepD = 0.0f;
+        float autopanRateHz = 0.6f;
+        float autopanDepth = 0.0f;
+        float diffSize = 1.0f;
+        float diffModRate = 0.51f;
+        float diffModDepth = 0.25f;
+        float slurmAmt = 0.0f;
+        float recPanAmt = 0.0f;
+        float stereoRatio = 1.0f;
+        float stereoSpread = 0.0f;
+        int wetPhaseMode = 0;
+        int psModMode = 0;
+        float psModRateHz = 0.4f;
+        float psModDepth = 0.0f;
+        bool directLoopTopo = false;
+        float shThreshold = 0.15f;
+        bool looperPostFx = false;
+        float tapeAge = 0.0f;
+        float driveNoise = 0.0f;
+        bool companderOn = false;
+        int envTarget = 0;
+        float envDepth = 0.0f;
+        float fbPolarity = 1.0f;
+        float crossFb = 0.0f;
+        float leftClkRate = 1.0f;
+        float rightClkRate = 1.0f;
+        bool fadeTimeMode = false;
+
+        double effectiveBpm = 120.0;
+        bool useHostSync = false;
+
+        Layer1Clock::ClockModConfig clockModCfg;
+        Layer1Clock::DegradeConfig degradeCfg;
+        Layer4Safety::SpectralFxConfig spectralCfg;
+        float runawayBoost = 0.0f;
+        float netWarpAmt = 0.0f;
+        float echorecSwellAmt = 0.0f;
+        float brokenTapAmt = 0.0f;
+        float masterFuzz = 0.0f;
+
+        CombBbdSpringConfig combCfg;
+        CircuitBentReelConfig bentCfg;
+        MicroLoopSlicerConfig microCfg;
+
+        int tapPitchResMode = 0;
+        float tapPitchResMix = 0.0f;
+        std::array<int, kNumPortals> pSrc {}, pDst {};
+        std::array<float, kNumPortals> pLvl {};
+        bool anyPortalActive = false;
+        float fbGateThreshDb = -72.0f;
+        float fbGateHoldMs = 45.0f;
+        float fbGateRelMs = 120.0f;
+        float fbReturnDelayMs = 0.0f;
+        float fbReturnFeel = 0.0f;
+
+        int playheadPitchMode = 0;
+        int cooperMode = 0;
+        float cooperMix = 0.0f;
+        bool adtEnable = false;
+        float adtOffsetMs = 0.0f;
+        float adtRateHz = 0.45f;
+        float adtDepth = 0.35f;
+        float steedEqAmt = 0.0f;
+        int satinIps = 0;
+        float satinAzimuthMs = 0.0f;
+        float satinCrosstalk = 0.0f;
+        bool satinDolbyA = false;
+        bool memScanEnable = false;
+        float memScanPos = 0.25f;
+        float memScanWander = 0.0f;
+        float memScanMix = 0.0f;
+        bool midiPitchEnable = false;
+        int apvtsMidiNote = 60;
+        int midiPitchRoot = 60;
+        Layer1Clock::LoopMemoryConfig loopMemCfg;
+
+        int activeTaps = kDefaultTaps;
+        bool anySolo = false;
+        bool anyRobotUsesEnv = false;
+
+        bool fbInsertBypass = false;
+        float fbInsertMix = 1.0f;
+        bool fbInsertSleep = true;
+        bool masterWetBypass = false;
+        float masterWetMix = 1.0f;
+        bool masterWetSleep = true;
+        bool oddInsertBypass = false;
+        float oddInsertMix = 1.0f;
+        bool oddInsertSleep = true;
+        bool evenInsertBypass = false;
+        float evenInsertMix = 1.0f;
+        bool evenInsertSleep = true;
+
+        bool hqMode = false;
+        float bassMonoHz = 0.0f;
+        bool duckMidFocus = false;
+        float outGainDb = 0.0f;
+    };
     struct PendingTapRestore
     {
         bool hasPlugin = false;
@@ -768,8 +914,10 @@ private:
     void applyFactoryPresetParamsOnly (int idx, bool preserveLockedCore = false);
     std::vector<std::pair<juce::String, float>> buildFactoryPresetSnapshotValues (int idx) const;
     void resetModulatorRuntimeTracking() noexcept;
+    void requestModulatorRuntimeReset() noexcept;
     void applyTapRestores (std::array<PendingTapRestore, kNumTaps> restores,
-                           std::array<PendingTapRestore, kNumGlobalSlots> globalRestores);
+                           std::array<PendingTapRestore, kNumGlobalSlots> globalRestores,
+                           uint64_t expectedGen = 0u);
     std::unique_ptr<juce::XmlElement> createStateXml (const juce::String& presetNameAttr = {}) const;
     bool loadStateFromXml (const juce::XmlElement& root, bool preserveLockedCore = false);
     void bumpStateRevision() noexcept { stateRevision.fetch_add (1u, std::memory_order_release); }
@@ -788,6 +936,11 @@ private:
     std::vector<std::unique_ptr<AtomicParamIndication>> paramIndications;
     std::vector<ClapModAudioParameterFloat*> allClapModParams;
     std::atomic<uint64_t> paramIndicationRevision { 0u };
+    std::atomic<uint64_t> clapModRevision { 0u };
+    std::atomic<int> activeClapModCount { 0 };
+    std::atomic<bool> cachedAnyIndication { false };
+    std::atomic<bool> modulatorResetPending { false };
+    std::atomic<int> suppressParamSync { 0 };
 
     struct AsyncLifeGate
     {
@@ -802,6 +955,10 @@ private:
     };
     std::shared_ptr<AsyncLifeGate> asyncLifeGate = std::make_shared<AsyncLifeGate>();
     std::atomic<uint64_t> tapRestoreGen { 0u };
+    mutable juce::CriticalSection pendingRestoreLock;
+    uint64_t pendingAsyncRestoreGen = 0u;
+    std::array<PendingTapRestore, kNumTaps> pendingAsyncTapRestores;
+    std::array<PendingTapRestore, kNumGlobalSlots> pendingAsyncGlobalRestores;
 
     class AutomationPoller;
     std::unique_ptr<AutomationPoller> automationPoller;
@@ -911,6 +1068,7 @@ private:
     std::atomic<int> strumState { static_cast<int> (StrumState::Idle) };
     std::atomic<int> strumCount { 0 };
     int64_t strumSampleCounter = 0;
+    int64_t strumFirstHitSample = -1;
     int64_t strumLastHitSample = -1000000;
     float strumSlowEnv = 0.0f;
     std::array<float, kMaxTaps + 1> strumHitTimeMs {};
@@ -935,6 +1093,16 @@ private:
 
     juce::SmoothedValue<float> inputSendSmoother;
     bool inputSendNeedsSnap = true;
+    std::array<juce::SmoothedValue<float>, kNumGlobalSlots> globalSlotMixSmoothers;
+    std::array<bool, kNumGlobalSlots> globalSlotMixNeedsSnap { true, true, true, true };
+    std::array<juce::SmoothedValue<float>, kNumPortals> portalLvlSmoothers;
+    std::array<bool, kNumPortals> portalLvlNeedsSnap { true, true, true };
+    juce::SmoothedValue<float> brokenTapSmoother;
+    bool brokenTapNeedsSnap = true;
+    BlockParamsSnapshot cachedBlockParams;
+    uint64_t cachedBpStateRev = 0u;
+    uint64_t cachedBpClapRev = 0u;
+    bool cachedBpValid = false;
     bool wasBypassedLastBlock = false;
 
     int allocatedBlockSize = 0;
@@ -944,7 +1112,7 @@ private:
     std::atomic<int> currentProgramIndex { 0 };
     std::atomic<int> activeRigIndex { -1 };
     mutable juce::CriticalSection rigLock;
-    bool hasCustomRigProfile = false;
+    std::atomic<bool> hasCustomRigProfile { false };
     RigDefinition activeRigProfile;
     std::array<std::atomic<float>, 4> lastAppliedRigMacros {};
     std::atomic<int> suppressRigMacroPoll { 0 };
@@ -960,7 +1128,8 @@ private:
     std::array<std::atomic<int>, kNumGlobalSlots> globalSlotMacroParamIndices {};
     std::array<std::atomic<float>, kNumGlobalSlots> globalSlotCpuPct {};
     std::array<float, kNumGlobalSlots> globalSlotCpuSmoothed {};
-    std::array<int, kNumGlobalSlots> globalSlotSilenceSamples {};
+    std::array<uint64_t, kNumGlobalSlots> globalSlotSeenTokens {};
+    std::array<std::atomic<int>, kNumGlobalSlots> globalSlotSilenceSamples {};
     std::array<std::atomic<bool>, kNumGlobalSlots> globalSlotSleeping {};
 
     struct MorphSnapshot
@@ -1010,7 +1179,7 @@ private:
         juce::MemoryBlock pluginState;
     };
 
-    TapStripClipboard captureTapStripData (int tapIndex) const;
+    TapStripClipboard captureTapStripData (int tapIndex, bool capturePluginState = true) const;
     void applyTapStripData (int tapIndex, const TapStripClipboard& data, bool includePlugin, bool includeMacroIndex = false);
 
     mutable juce::CriticalSection tapClipboardLock;
@@ -1023,6 +1192,7 @@ private:
     {
         bool valid = false;
         juce::ValueTree params;
+        int compareSlot = 0;
         int programIndex = 0;
         int rigIndex = -1;
         bool hasCustomRig = false;
@@ -1049,7 +1219,6 @@ private:
     static constexpr size_t kMaxUndoSnapshots = 64;
     std::vector<QuickStateSnapshot> undoStack;
     int undoCursor = -1;
-    QuickStateSnapshot pendingUndoCandidate;
     int undoQuietTicks = 0;
     uint64_t lastUndoObservedRevision = 0;
     uint64_t lastUndoCommittedRevision = 0;
@@ -1093,6 +1262,7 @@ private:
     std::atomic<bool> midiTapTriggerHigh { false };
     mutable juce::CriticalSection midiMapLock;
     std::vector<MidiCcMapping> midiMappings;
+    std::atomic<bool> midiLearnActive { false };
     juce::String midiLearnTargetId;
     uint32_t midiLearnStartCounter = 0;
 

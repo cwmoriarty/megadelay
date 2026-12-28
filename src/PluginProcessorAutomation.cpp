@@ -13,16 +13,6 @@ uint32_t packMomentaryCcSpec (const MegaDelayProcessor::MidiCcMapping& m) noexce
     const uint32_t maxQ = static_cast<uint32_t> (juce::jlimit (0, 255, juce::roundToInt (m.maxVal * 255.0f)));
     return cc | (ch << 7) | (1u << 14) | (inv << 15) | (minQ << 16) | (maxQ << 24);
 }
-
-static inline float readModParam (const std::atomic<float>* raw,
-                                  const ClapModAudioParameterFloat* modParam,
-                                  float fallback) noexcept
-{
-    if (modParam != nullptr)
-        return modParam->getEffectivePlain();
-    return raw != nullptr ? raw->load (std::memory_order_relaxed) : fallback;
-}
-
 } // namespace
 
 void MegaDelayProcessor::applyVstMacroEscalation (float macroNormalized)
@@ -184,6 +174,9 @@ void MegaDelayProcessor::armStrumCapture (bool armed) noexcept
 
 bool MegaDelayProcessor::commitPendingStrumCapture()
 {
+    if (strumState.load (std::memory_order_relaxed) != static_cast<int> (StrumState::ReadyToCommit))
+        return false;
+
     int expected = static_cast<int> (StrumState::ReadyToCommit);
     if (! strumState.compare_exchange_strong (expected, static_cast<int> (StrumState::Committing), std::memory_order_acq_rel))
         return false;
@@ -238,12 +231,6 @@ void MegaDelayProcessor::clearTapographicSession() noexcept
 {
     const juce::ScopedLock sl (tapoLock);
     tapoSessionCount = 0;
-}
-
-int MegaDelayProcessor::getTapographicHitCount() const noexcept
-{
-    const juce::ScopedLock sl (tapoLock);
-    return tapoSessionCount;
 }
 
 int MegaDelayProcessor::recordTapographicHit (float velocity01, double timestampSec)
@@ -445,13 +432,6 @@ void MegaDelayProcessor::applyTapPolarityPreset (int presetIndex)
 
 namespace
 {
-bool isMorphExcludedParamId (const juce::String& id)
-{
-    return id == "abMorph" || id == "metaScan" || id == "numTaps" || id == "killDry" || id == "trails" || id == "freeze"
-        || id == "seqMode" || id == "seqRateHz" || id == "seqSmooth" || id == "presetLockCore" || id == "hqMode"
-        || id.startsWith ("robot") || id.startsWith ("rigMacro");
-}
-
 void applyBlendedParamValue (juce::RangedAudioParameter* ranged, float v0, float v1, float clampedT)
 {
     if (ranged == nullptr)
@@ -463,7 +443,9 @@ void applyBlendedParamValue (juce::RangedAudioParameter* ranged, float v0, float
     const float targetPlain = (dynamic_cast<juce::AudioParameterFloat*> (ranged) != nullptr)
                                   ? juce::jlimit (r.start, r.end, s0 + clampedT * (s1 - s0))
                                   : ((clampedT < 0.5f) ? s0 : s1);
-    ranged->setValueNotifyingHost (juce::jlimit (0.0f, 1.0f, ranged->convertTo0to1 (targetPlain)));
+    const float targetNorm = juce::jlimit (0.0f, 1.0f, ranged->convertTo0to1 (targetPlain));
+    if (std::abs (targetNorm - ranged->getValue()) > 1.0e-6f)
+        ranged->setValueNotifyingHost (targetNorm);
 }
 
 void blendSnapshotPairsById (juce::AudioProcessorValueTreeState& apvts,
@@ -505,7 +487,19 @@ void blendSnapshotPairsById (juce::AudioProcessorValueTreeState& apvts,
             const float v0 = kv.second;
             const auto it = bMap.find (kv.first.toStdString());
             const float v1 = (it != bMap.end()) ? it->second : v0;
+            if (it != bMap.end())
+                bMap.erase (it);
             applyBlendedParamValue (ranged, v0, v1, clampedT);
+        }
+    }
+
+    // Also blend any keys present only in B against their default plain value.
+    for (const auto& kv : bMap)
+    {
+        if (auto* ranged = apvts.getParameter (kv.first))
+        {
+            const float defPlain = ranged->convertFrom0to1 (ranged->getDefaultValue());
+            applyBlendedParamValue (ranged, defPlain, kv.second, clampedT);
         }
     }
 }
@@ -577,12 +571,18 @@ void MegaDelayProcessor::applyMorphPosition (float morphNormalized)
     if (! snapA.valid || ! snapB.valid || snapA.values.empty() || snapB.values.empty())
         return;
 
-    const ScopedPollSuppress rigGuard (suppressRigMacroPoll);
-    blendSnapshotPairsById (apvts, snapA.values, snapB.values, t);
-    for (int m = 0; m < kNumRigMacros; ++m)
-        if (auto* raw = rawGlobal.rigMacros[static_cast<size_t> (m)])
-            lastAppliedRigMacros[static_cast<size_t> (m)].store (raw->load (std::memory_order_relaxed), std::memory_order_relaxed);
+    {
+        const ScopedPollSuppress paramSyncGuard (suppressParamSync);
+        const ScopedPollSuppress rigGuard (suppressRigMacroPoll);
+        blendSnapshotPairsById (apvts, snapA.values, snapB.values, t);
+        for (int m = 0; m < kNumRigMacros; ++m)
+            if (auto* raw = rawGlobal.rigMacros[static_cast<size_t> (m)])
+                lastAppliedRigMacros[static_cast<size_t> (m)].store (raw->load (std::memory_order_relaxed), std::memory_order_relaxed);
+    }
 
+    ensureActiveLazyBuffersOffThread();
+    if (latencySyncNeeded.load (std::memory_order_acquire))
+        syncReportedLatencyOnMessageThread();
     if (rawGlobal.vstMacro != nullptr)
         applyVstMacroEscalation (rawGlobal.vstMacro->load (std::memory_order_relaxed));
 }
@@ -678,13 +678,19 @@ void MegaDelayProcessor::applyMetaScanPosition (float scanNormalized)
     const auto& s0 = activeSnaps[i0];
     const auto& s1 = activeSnaps[i1];
 
-    const ScopedPollSuppress morphGuard (suppressMorphPoll);
-    const ScopedPollSuppress rigGuard (suppressRigMacroPoll);
-    blendSnapshotPairsById (apvts, s0.values, s1.values, localT);
-    for (int m = 0; m < kNumRigMacros; ++m)
-        if (auto* raw = rawGlobal.rigMacros[static_cast<size_t> (m)])
-            lastAppliedRigMacros[static_cast<size_t> (m)].store (raw->load (std::memory_order_relaxed), std::memory_order_relaxed);
+    {
+        const ScopedPollSuppress paramSyncGuard (suppressParamSync);
+        const ScopedPollSuppress morphGuard (suppressMorphPoll);
+        const ScopedPollSuppress rigGuard (suppressRigMacroPoll);
+        blendSnapshotPairsById (apvts, s0.values, s1.values, localT);
+        for (int m = 0; m < kNumRigMacros; ++m)
+            if (auto* raw = rawGlobal.rigMacros[static_cast<size_t> (m)])
+                lastAppliedRigMacros[static_cast<size_t> (m)].store (raw->load (std::memory_order_relaxed), std::memory_order_relaxed);
+    }
 
+    ensureActiveLazyBuffersOffThread();
+    if (latencySyncNeeded.load (std::memory_order_acquire))
+        syncReportedLatencyOnMessageThread();
     if (rawGlobal.vstMacro != nullptr)
         applyVstMacroEscalation (rawGlobal.vstMacro->load (std::memory_order_relaxed));
 }
@@ -701,6 +707,11 @@ void MegaDelayProcessor::pollMetaScanAutomation()
         for (int s = 0; s < kNumMetaSlots; ++s)
             if (hasMetaSnapshot (s))
                 ++validCount;
+        if (validCount < 2 && val > 1.0e-4f)
+        {
+            populateDefaultMetaSnapshots();
+            validCount = kNumMetaSlots;
+        }
         if (validCount >= 2)
             applyMetaScanPosition (val);
         else
@@ -754,24 +765,32 @@ void MegaDelayProcessor::recallSeqSnapshot (int slotIndex)
         return;
 
     seqCurrentStep.store (slotIndex, std::memory_order_release);
-    const ScopedPollSuppress morphGuard (suppressMorphPoll);
-    const ScopedPollSuppress metaGuard (suppressMetaPoll);
-    const ScopedPollSuppress rigGuard (suppressRigMacroPoll);
-    for (const auto& kv : snap.values)
     {
-        if (auto* ranged = apvts.getParameter (kv.first))
+        const ScopedPollSuppress paramSyncGuard (suppressParamSync);
+        const ScopedPollSuppress morphGuard (suppressMorphPoll);
+        const ScopedPollSuppress metaGuard (suppressMetaPoll);
+        const ScopedPollSuppress rigGuard (suppressRigMacroPoll);
+        for (const auto& kv : snap.values)
         {
-            if (std::isfinite (kv.second))
+            if (auto* ranged = apvts.getParameter (kv.first))
             {
-                const auto& r = ranged->getNormalisableRange();
-                const float clamped = juce::jlimit (r.start, r.end, kv.second);
-                ranged->setValueNotifyingHost (juce::jlimit (0.0f, 1.0f, ranged->convertTo0to1 (clamped)));
+                if (std::isfinite (kv.second))
+                {
+                    const auto& r = ranged->getNormalisableRange();
+                    const float clamped = juce::jlimit (r.start, r.end, kv.second);
+                    const float targetNorm = juce::jlimit (0.0f, 1.0f, ranged->convertTo0to1 (clamped));
+                    if (std::abs (targetNorm - ranged->getValue()) > 1.0e-6f)
+                        ranged->setValueNotifyingHost (targetNorm);
+                }
             }
         }
+        for (int m = 0; m < kNumRigMacros; ++m)
+            if (auto* raw = rawGlobal.rigMacros[static_cast<size_t> (m)])
+                lastAppliedRigMacros[static_cast<size_t> (m)].store (raw->load (std::memory_order_relaxed), std::memory_order_relaxed);
     }
-    for (int m = 0; m < kNumRigMacros; ++m)
-        if (auto* raw = rawGlobal.rigMacros[static_cast<size_t> (m)])
-            lastAppliedRigMacros[static_cast<size_t> (m)].store (raw->load (std::memory_order_relaxed), std::memory_order_relaxed);
+    ensureActiveLazyBuffersOffThread();
+    if (latencySyncNeeded.load (std::memory_order_acquire))
+        syncReportedLatencyOnMessageThread();
 }
 
 void MegaDelayProcessor::populateDefaultSeqSnapshots()
@@ -911,6 +930,9 @@ juce::String MegaDelayProcessor::getRobotCustomParamId (int slotIndex) const
 
 void MegaDelayProcessor::pollSequencerAndRobots (double dtSec)
 {
+    if (modulatorResetPending.exchange (false, std::memory_order_acq_rel))
+        resetModulatorRuntimeTracking();
+
     const double safeDt = juce::jlimit (0.001, 0.25, dtSec);
 
     // 1. Clocked 8-Snapshot Sequencer
@@ -939,6 +961,7 @@ void MegaDelayProcessor::pollSequencerAndRobots (double dtSec)
             }
             if (sPrev.valid && sCur.valid && ! sPrev.values.empty() && ! sCur.values.empty())
             {
+                const ScopedPollSuppress paramSyncGuard (suppressParamSync);
                 const ScopedPollSuppress morphGuard (suppressMorphPoll);
                 const ScopedPollSuppress metaGuard (suppressMetaPoll);
                 const ScopedPollSuppress rigGuard (suppressRigMacroPoll);
@@ -957,11 +980,20 @@ void MegaDelayProcessor::pollSequencerAndRobots (double dtSec)
     {
         const auto idx = static_cast<size_t> (r);
         const int targetChoice = rawGlobal.robotTarget[idx] != nullptr ? juce::roundToInt (rawGlobal.robotTarget[idx]->load (std::memory_order_relaxed)) : 0;
-        const int waveMode     = rawGlobal.robotWave[idx] != nullptr ? juce::jlimit (0, 3, juce::roundToInt (rawGlobal.robotWave[idx]->load (std::memory_order_relaxed))) : 0;
-        const double rateHz    = rawGlobal.robotRate[idx] != nullptr ? juce::jlimit (0.05, 10.0, static_cast<double> (rawGlobal.robotRate[idx]->load (std::memory_order_relaxed))) : 0.75;
         const float depth      = rawGlobal.robotDepth[idx] != nullptr ? juce::jlimit (-1.0f, 1.0f, rawGlobal.robotDepth[idx]->load (std::memory_order_relaxed)) : 0.0f;
+        const bool hasCustom   = robotHasCustomTarget[idx].load (std::memory_order_acquire);
+        if ((targetChoice == 0 && ! hasCustom) || std::abs (depth) <= 0.002f)
+        {
+            robotActiveParamId[idx].clear();
+            robotLastWrittenNorm[idx] = -1.0f;
+            continue;
+        }
+
+        const int waveMode  = rawGlobal.robotWave[idx] != nullptr ? juce::jlimit (0, 3, juce::roundToInt (rawGlobal.robotWave[idx]->load (std::memory_order_relaxed))) : 0;
+        const double rateHz = rawGlobal.robotRate[idx] != nullptr ? juce::jlimit (0.05, 10.0, static_cast<double> (rawGlobal.robotRate[idx]->load (std::memory_order_relaxed))) : 0.75;
 
         juce::String customId;
+        if (hasCustom)
         {
             const juce::ScopedLock sl (morphLock);
             customId = robotCustomParamId[idx];
@@ -1071,9 +1103,12 @@ void MegaDelayProcessor::syncMomentaryMidiCcAtomics()
             if (m.targetId == "__brake")  bSpec = packMomentaryCcSpec (m);
         }
     }
-    midiWarpCc.store (wSpec, std::memory_order_relaxed);
-    midiRubberCc.store (rSpec, std::memory_order_relaxed);
-    midiBrakeCc.store (bSpec, std::memory_order_relaxed);
+    const uint32_t prevW = midiWarpCc.exchange (wSpec, std::memory_order_relaxed);
+    const uint32_t prevR = midiRubberCc.exchange (rSpec, std::memory_order_relaxed);
+    const uint32_t prevB = midiBrakeCc.exchange (bSpec, std::memory_order_relaxed);
+    if (prevW != 0u && wSpec == 0u) momentaryWarp.store (false, std::memory_order_relaxed);
+    if (prevR != 0u && rSpec == 0u) momentaryRubber.store (false, std::memory_order_relaxed);
+    if (prevB != 0u && bSpec == 0u) momentaryBrake.store (false, std::memory_order_relaxed);
     midiAbTriggerHigh.store (false, std::memory_order_relaxed);
     midiTapTriggerHigh.store (false, std::memory_order_relaxed);
     bumpMidiMapVersion();
@@ -1151,6 +1186,7 @@ void MegaDelayProcessor::clearMidiMappings()
         const juce::ScopedLock sl (midiMapLock);
         midiMappings.clear();
         midiLearnTargetId.clear();
+        midiLearnActive.store (false, std::memory_order_release);
     }
     syncMomentaryMidiCcAtomics();
 }
@@ -1167,6 +1203,7 @@ void MegaDelayProcessor::startMidiLearn (const juce::String& targetId)
         const juce::ScopedLock sl (midiMapLock);
         midiLearnTargetId = targetId.trim();
         midiLearnStartCounter = lastMidiCcCounter.load (std::memory_order_acquire);
+        midiLearnActive.store (midiLearnTargetId.isNotEmpty(), std::memory_order_release);
     }
     bumpMidiMapVersion();
 }
@@ -1176,14 +1213,14 @@ void MegaDelayProcessor::cancelMidiLearn()
     {
         const juce::ScopedLock sl (midiMapLock);
         midiLearnTargetId.clear();
+        midiLearnActive.store (false, std::memory_order_release);
     }
     bumpMidiMapVersion();
 }
 
 bool MegaDelayProcessor::isMidiLearning() const
 {
-    const juce::ScopedLock sl (midiMapLock);
-    return midiLearnTargetId.isNotEmpty();
+    return midiLearnActive.load (std::memory_order_acquire);
 }
 
 juce::String MegaDelayProcessor::getMidiLearnTargetId() const
@@ -1194,9 +1231,14 @@ juce::String MegaDelayProcessor::getMidiLearnTargetId() const
 
 void MegaDelayProcessor::pollMidiMappings()
 {
+    const bool learning = midiLearnActive.load (std::memory_order_acquire);
+    if (! learning && midiCcDirtyChMask.load (std::memory_order_acquire) == 0u)
+        return;
+
     // 1. Check pending MIDI Learn capture
     juce::String learnedTarget;
     int learnedCc = -1;
+    if (learning)
     {
         const juce::ScopedLock sl (midiMapLock);
         if (midiLearnTargetId.isNotEmpty())
@@ -1207,7 +1249,12 @@ void MegaDelayProcessor::pollMidiMappings()
                 learnedCc = lastMidiCcNumber.load (std::memory_order_relaxed);
                 learnedTarget = midiLearnTargetId;
                 midiLearnTargetId.clear();
+                midiLearnActive.store (false, std::memory_order_release);
             }
+        }
+        else
+        {
+            midiLearnActive.store (false, std::memory_order_release);
         }
     }
     if (learnedTarget.isNotEmpty() && learnedCc >= 0 && learnedCc < 120)
@@ -1223,6 +1270,10 @@ void MegaDelayProcessor::pollMidiMappings()
     }
 
     // 2. Apply any changed CC values to mapped APVTS targets
+    const uint32_t dirtyMask = midiCcDirtyChMask.exchange (0u, std::memory_order_acq_rel);
+    if (dirtyMask == 0u)
+        return;
+
     std::vector<MidiCcMapping> snapshot;
     {
         const juce::ScopedLock sl (midiMapLock);
@@ -1230,10 +1281,6 @@ void MegaDelayProcessor::pollMidiMappings()
             return;
         snapshot = midiMappings;
     }
-
-    const uint32_t dirtyMask = midiCcDirtyChMask.exchange (0u, std::memory_order_acq_rel);
-    if (dirtyMask == 0u)
-        return;
 
     for (size_t chIdx = 0; chIdx < 16; ++chIdx)
     {

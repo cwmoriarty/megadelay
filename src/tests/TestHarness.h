@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "ProcessorHelpers.h"
 #include "MultitapTimeline.h"
 #include "RoutingDiagram.h"
 #include "PluginEditor.h"
@@ -307,3 +308,4 @@ void testV113SonicFidelityUpgrades();
 void testOddEvenGlobalVstChannels();
 void testV114ProductionReadinessAndDspPolish();
 void testCurated64EraRigsAndLazyBuffersAndThreeViews();
+void testV201AuditHardening();

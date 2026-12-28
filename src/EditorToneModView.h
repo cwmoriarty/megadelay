@@ -25,6 +25,7 @@ public:
     int getActiveTab() const noexcept { return activeTab; }
 
     void refreshLiveState();
+    void refreshThemeColours();
     void releaseMomentarySwitches();
 
     bool isTabActiveInDsp (int tabIndex) const noexcept;
@@ -58,6 +59,13 @@ private:
     std::function<void()> releaseMomentaryFn;
     std::function<void (float)> updateDuckGrFn;
     float lastDuckGrDb = 0.0f;
+    uint64_t lastLiveStateRev = 0;
+    int lastLiveTab = -1;
+    bool liveBtnsInitialized = false;
+    bool lastMacroLed = false;
+    bool lastSnapALed = false;
+    bool lastSnapBLed = false;
+    bool lastGlobalInsLed = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ToneModView)
 };

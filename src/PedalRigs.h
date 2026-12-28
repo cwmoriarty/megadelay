@@ -50,6 +50,7 @@ namespace PedalRigs
 {
     int getBuiltInRigCount() noexcept;
     const std::vector<RigDefinition>& getBuiltInRigs();
+    const RigDefinition& getBuiltInRigRef (int index);
     RigDefinition getBuiltInRig (int index);
     juce::StringArray getCategoryOrder();
 }

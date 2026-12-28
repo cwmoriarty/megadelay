@@ -57,6 +57,9 @@ public:
     static bool isClapParamModulatable (const juce::AudioProcessorParameter* param) noexcept;
     static bool tryApplyClapParamModulation (juce::AudioProcessorParameter* param, float modOffsetNormalized) noexcept;
 
+    // Route CLAP host->request_restart() through HostedSlot::prepare() under lifecycleLock.
+    static void setRestartCallback (juce::AudioPluginInstance* instance, std::function<void()> callback);
+
 protected:
     void createPluginInstance (const juce::PluginDescription& description,
                                double initialSampleRate,

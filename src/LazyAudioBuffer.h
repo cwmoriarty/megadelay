@@ -32,13 +32,14 @@ public:
 
     void setSpec (int numChannels, int numSamples, double sampleRate) noexcept
     {
+        const juce::ScopedLock sl (allocLock);
         specChannels.store (numChannels, std::memory_order_relaxed);
         specSamples.store (numSamples, std::memory_order_relaxed);
         specSampleRate.store (sampleRate, std::memory_order_relaxed);
 
         if (auto* cur = activePtr.load (std::memory_order_acquire))
         {
-            if (cur->channels != numChannels || cur->samples != numSamples || std::abs (cur->sampleRate - sampleRate) > 0.5)
+            if (cur->channels != numChannels || cur->samples != numSamples)
                 allocRequested.store (true, std::memory_order_release);
         }
     }
@@ -90,22 +91,36 @@ public:
     {
         const int ch = specChannels.load (std::memory_order_relaxed);
         const int sz = specSamples.load (std::memory_order_relaxed);
-        const double sr = specSampleRate.load (std::memory_order_relaxed);
         if (ch <= 0 || sz <= 0)
             return false;
 
-        const juce::ScopedLock sl (allocLock);
-        if (owned != nullptr && owned->channels == ch && owned->samples == sz && std::abs (owned->sampleRate - sr) <= 0.5)
+        // Lock-free fast path when active storage already matches requested dimensions.
+        if (auto* cur = activePtr.load (std::memory_order_acquire);
+            cur != nullptr && cur->channels == ch && cur->samples == sz)
         {
             allocRequested.store (false, std::memory_order_release);
             return true;
         }
 
+        const juce::ScopedLock sl (allocLock);
+        const int curCh = specChannels.load (std::memory_order_relaxed);
+        const int curSz = specSamples.load (std::memory_order_relaxed);
+        const double curSr = specSampleRate.load (std::memory_order_relaxed);
+        if (curCh <= 0 || curSz <= 0)
+            return false;
+
+        if (owned != nullptr && owned->channels == curCh && owned->samples == curSz)
+        {
+            owned->sampleRate = curSr;
+            allocRequested.store (false, std::memory_order_release);
+            return true;
+        }
+
         auto fresh = std::make_shared<Storage>();
-        fresh->channels = ch;
-        fresh->samples = sz;
-        fresh->sampleRate = sr;
-        fresh->audio.setSize (ch, sz, false, true, false);
+        fresh->channels = curCh;
+        fresh->samples = curSz;
+        fresh->sampleRate = curSr;
+        fresh->audio.setSize (curCh, curSz, false, true, false);
         fresh->audio.clear();
 
         if (owned != nullptr)

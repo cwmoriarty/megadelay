@@ -935,11 +935,8 @@ void RoutingDiagram::updateTimeEditorBounds()
     if (timeEditor == nullptr || editingTimeTap < 0 || editingTimeTap >= proc.getActiveTapCount())
         return;
 
-    std::array<TapLayoutInfo, kNumTaps> layout {};
-    int active = 0, chains = 0;
-    float maxMs = 500.0f;
-    computeLayout (layout, active, chains, maxMs);
-    if (editingTimeTap >= active)
+    const auto& layout = ensureLayoutCache();
+    if (editingTimeTap >= cachedActiveCount)
         return;
 
     const auto& info = layout[static_cast<size_t> (editingTimeTap)];
@@ -1063,27 +1060,34 @@ void RoutingDiagram::setCircularMode (bool circular) noexcept
 
 bool RoutingDiagram::advancePlayhead (float deltaSeconds) noexcept
 {
-    std::array<TapLayoutInfo, kNumTaps> layout {};
-    int active = 0, chains = 0;
-    float maxMs = 500.0f;
-    computeLayout (layout, active, chains, maxMs);
+    const int active = proc.getActiveTapCount();
+    bool anySolo = false;
+    for (int i = 0; i < active; ++i)
+    {
+        if (const auto* sPtr = tapRaw[static_cast<size_t> (i)].solo)
+            if (sPtr->load (std::memory_order_relaxed) > 0.5f) { anySolo = true; break; }
+    }
 
-    const float loopSec = juce::jmax (0.25f, maxMs * 0.001f);
-
-    // Update lock-free real-time per-tap playback pulse envelope (~110 ms smooth release)
+    // Update lock-free real-time per-tap playback pulse envelope (~110 ms smooth release) without running layout when silent.
     const float releaseDecay = std::exp (-juce::jmax (0.001f, deltaSeconds) * 9.0f);
     bool anyLit = false;
     for (int i = 0; i < kNumTaps; ++i)
     {
+        const auto ui = static_cast<size_t> (i);
         const float peak = proc.getTap (i).consumeOutputPeak();
         float targetPulse = 0.0f;
-        if (i < active && layout[static_cast<size_t> (i)].audible && peak > 0.004f)
+        if (i < active && peak > 0.004f)
         {
-            const float db = juce::Decibels::gainToDecibels (peak, -48.0f);
-            targetPulse = juce::jlimit (0.0f, 1.0f, (db + 48.0f) / 42.0f);
+            const bool muted = tapRaw[ui].mute != nullptr && tapRaw[ui].mute->load (std::memory_order_relaxed) > 0.5f;
+            const bool soloed = tapRaw[ui].solo != nullptr && tapRaw[ui].solo->load (std::memory_order_relaxed) > 0.5f;
+            if (! muted && (! anySolo || soloed) && ! proc.getTap (i).isSleeping())
+            {
+                const float db = juce::Decibels::gainToDecibels (peak, -48.0f);
+                targetPulse = juce::jlimit (0.0f, 1.0f, (db + 48.0f) / 42.0f);
+            }
         }
 
-        auto& env = tapPulseEnv[static_cast<size_t> (i)];
+        auto& env = tapPulseEnv[ui];
         env = juce::jmax (targetPulse, env * releaseDecay);
         if (env < 0.005f)
             env = 0.0f;
@@ -1094,6 +1098,8 @@ bool RoutingDiagram::advancePlayhead (float deltaSeconds) noexcept
     // The playhead only moves while audio is flowing, so a silent diagram stays still.
     if (anyLit)
     {
+        const float maxMs = layoutCacheValid ? cachedMaxDelayMs : juce::jmax (20.0f, proc.getEffectiveBaseTimeMs());
+        const float loopSec = juce::jmax (0.25f, maxMs * 0.001f);
         playheadPhase = std::fmod (playheadPhase + (deltaSeconds / loopSec), 1.0f);
         if (playheadPhase < 0.0f)
             playheadPhase += 1.0f;
@@ -1125,10 +1131,7 @@ juce::Rectangle<float> RoutingDiagram::getTapNodeBounds (int tapIndex) const noe
     if (tapIndex < 0 || tapIndex >= proc.getActiveTapCount())
         return {};
 
-    std::array<TapLayoutInfo, kNumTaps> layout {};
-    int active = 0, chains = 0;
-    float maxMs = 500.0f;
-    computeLayout (layout, active, chains, maxMs);
+    const auto& layout = ensureLayoutCache();
     return layout[static_cast<size_t> (tapIndex)].box;
 }
 
@@ -1137,21 +1140,14 @@ juce::Point<float> RoutingDiagram::getTapHeadPosition (int tapIndex) const noexc
     if (tapIndex < 0 || tapIndex >= proc.getActiveTapCount())
         return {};
 
-    std::array<TapLayoutInfo, kNumTaps> layout {};
-    int active = 0, chains = 0;
-    float maxMs = 500.0f;
-    computeLayout (layout, active, chains, maxMs);
+    const auto& layout = ensureLayoutCache();
     return layout[static_cast<size_t> (tapIndex)].headTapePt;
 }
 
 int RoutingDiagram::hitTestTapNode (juce::Point<float> pt) const noexcept
 {
-    std::array<TapLayoutInfo, kNumTaps> layout {};
-    int active = 0, chains = 0;
-    float maxMs = 500.0f;
-    computeLayout (layout, active, chains, maxMs);
-
-    for (int i = active - 1; i >= 0; --i)
+    const auto& layout = ensureLayoutCache();
+    for (int i = cachedActiveCount - 1; i >= 0; --i)
     {
         const auto& info = layout[static_cast<size_t> (i)];
         if (info.box.expanded (2.0f).contains (pt))
@@ -1165,14 +1161,10 @@ int RoutingDiagram::hitTestTapeHead (juce::Point<float> pt) const noexcept
     if (! circularMode)
         return -1;
 
-    std::array<TapLayoutInfo, kNumTaps> layout {};
-    int active = 0, chains = 0;
-    float maxMs = 500.0f;
-    computeLayout (layout, active, chains, maxMs);
-
+    const auto& layout = ensureLayoutCache();
     int bestTap = -1;
     float bestScore = 1.0e9f;
-    for (int i = 0; i < active; ++i)
+    for (int i = 0; i < cachedActiveCount; ++i)
     {
         const auto& info = layout[static_cast<size_t> (i)];
         // Tactile carriage box covering tape contact lip + sliding block body
@@ -1200,11 +1192,8 @@ void RoutingDiagram::updateHeadDragTime (juce::Point<float> pt, bool quantizeToS
     if (draggingHeadTap < 0 || draggingHeadTap >= proc.getActiveTapCount())
         return;
 
-    std::array<TapLayoutInfo, kNumTaps> layout {};
-    int active = 0, chains = 0;
-    float maxMs = 500.0f;
-    TapeLoopMetrics loop {};
-    computeLayout (layout, active, chains, maxMs, nullptr, &loop);
+    (void) ensureLayoutCache();
+    const auto& loop = cachedLoop;
 
     const float effectiveX = pt.x + dragHeadGrabOffsetX;
     const float railSpan = juce::jmax (24.0f, loop.headRailEndX - loop.headRailStartX);
@@ -1264,6 +1253,29 @@ juce::String RoutingDiagram::getTooltip()
         return "Click to rename";
 
     return circularMode ? "Drag heads for time" : "Drag taps for level";
+}
+
+const std::array<RoutingDiagram::TapLayoutInfo, kNumTaps>& RoutingDiagram::ensureLayoutCache() const noexcept
+{
+    const auto curBounds = getLocalBounds();
+    const uint64_t curHash = proc.getVisualStateHash (true);
+    if (layoutCacheValid
+        && curHash == cachedLayoutHash
+        && curBounds == cachedLayoutBounds
+        && circularMode == cachedLayoutCircular
+        && draggingHeadTap == cachedLayoutDragHead
+        && std::abs (dragLockedLoopMaxMs - cachedLayoutDragMaxMs) < 1.0e-3f)
+    {
+        for (int i = 0; i < cachedActiveCount; ++i)
+            cachedLayout[static_cast<size_t> (i)].pulse = tapPulseEnv[static_cast<size_t> (i)];
+        return cachedLayout;
+    }
+
+    std::array<TapLayoutInfo, kNumTaps> tmpLayout {};
+    int active = 0, chains = 0;
+    float maxMs = 500.0f;
+    computeLayout (tmpLayout, active, chains, maxMs);
+    return cachedLayout;
 }
 
 void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayout,
@@ -1328,6 +1340,9 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
         info.sleeping = proc.getTap (i).isSleeping();
         info.audible = ! info.muted && (! anySolo || info.soloed) && ! info.sleeping;
         info.hasPlugin = proc.getSlot (i).hasInstance();
+        const auto custom = proc.getTapCustomName (i);
+        const auto plug = info.hasPlugin ? proc.getSlot (i).getPluginName() : juce::String();
+        cachedTapTitles[ui] = custom.isNotEmpty() ? custom : (plug.isNotEmpty() ? plug : ("Tap " + juce::String (i + 1).paddedLeft ('0', 2)));
         info.isSerial = (i > 0) && (proc.getTapSerialBlend (i) >= 0.5f);
 
         if (i == 0 || ! info.isSerial || chains.empty())
@@ -1679,6 +1694,18 @@ void RoutingDiagram::computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayo
             outLayout[static_cast<size_t> (rowTaps[static_cast<size_t> (k)])].box = { xs[static_cast<size_t> (k)], rowY, cardW, cardH };
     }
 
+    cachedTapePath.clear();
+    constexpr int kTapeSteps = 200;
+    for (int k = 0; k <= kTapeSteps; ++k)
+    {
+        const auto pt = copicatLoopPoint (leftCx, rightCx, cy, endR, static_cast<float> (k) / static_cast<float> (kTapeSteps));
+        if (k == 0)
+            cachedTapePath.startNewSubPath (pt);
+        else
+            cachedTapePath.lineTo (pt);
+    }
+    cachedTapePath.closeSubPath();
+
     cachedLayout = outLayout;
     cachedActiveCount = outActiveCount;
     cachedChainCount = outChainCount;
@@ -1718,18 +1745,12 @@ void RoutingDiagram::paint (juce::Graphics& g)
     numPillHits = 0;
     numBusPillHits = 0;
 
-    std::array<TapLayoutInfo, kNumTaps> layout {};
-    int activeCount = 0;
-    int chainCount = 0;
-    float maxDelayMs = 500.0f;
-    SchematicMetrics schem {};
-    TapeLoopMetrics loop {};
-    computeLayout (layout, activeCount, chainCount, maxDelayMs, &schem, &loop);
+    const auto& layout = ensureLayoutCache();
 
     if (circularMode)
-        paintCircular (g, layout, activeCount, maxDelayMs, loop);
+        paintCircular (g, layout, cachedActiveCount, cachedMaxDelayMs, cachedLoop);
     else
-        paintSchematic (g, layout, activeCount, schem);
+        paintSchematic (g, layout, cachedActiveCount, cachedSchem);
 }
 
 void RoutingDiagram::paintSchematic (juce::Graphics& g,
@@ -1885,11 +1906,7 @@ void RoutingDiagram::paintSchematic (juce::Graphics& g,
             g.fillEllipse (busOutX - 2.5f, cy - 2.5f, 5.0f, 5.0f);
         }
 
-        const auto custom = proc.getTapCustomName (i);
-        const auto plug = proc.getSlot (i).getPluginName();
-        const auto title = custom.isNotEmpty() ? custom : (plug.isNotEmpty() ? plug : ("Tap " + juce::String (i + 1).paddedLeft ('0', 2)));
-
-        drawTapBlockCard (g, info.box, i, title, info.gainLinear,
+        drawTapBlockCard (g, info.box, i, cachedTapTitles[static_cast<size_t> (i)], info.gainLinear,
                           info.cpuPercent, info.ramBytes, info.pulse, true,
                           info.isSerial, info.audible, info.muted, info.soloed, info.hasPlugin,
                           (hoveredTap == i || activeTap == i));
@@ -2107,22 +2124,11 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
         g.drawVerticalLine (juce::roundToInt (tx), tapeBotY + 2.0f, tapeBotY + (showSnapGuides ? 7.5f : 5.0f));
     }
 
-    // 4. Endless magnetic tape ribbon + counter-clockwise oxide motion marks
-    juce::Path tapePath;
-    constexpr int kTapeSteps = 200;
-    for (int k = 0; k <= kTapeSteps; ++k)
-    {
-        const auto pt = copicatLoopPoint (leftCx, rightCx, cy, endR, static_cast<float> (k) / static_cast<float> (kTapeSteps));
-        if (k == 0)
-            tapePath.startNewSubPath (pt);
-        else
-            tapePath.lineTo (pt);
-    }
-    tapePath.closeSubPath();
+    // 4. Endless magnetic tape ribbon (precomputed in computeLayout) + counter-clockwise oxide motion marks
     g.setColour (juce::Colour (lt ? 0xff222925 : 0xff070c0a));
-    g.strokePath (tapePath, juce::PathStrokeType (6.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.strokePath (cachedTapePath, juce::PathStrokeType (6.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     g.setColour (juce::Colour (kRdAccentGreen).withAlpha (lt ? 0.92f : 0.82f));
-    g.strokePath (tapePath, juce::PathStrokeType (2.3f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.strokePath (cachedTapePath, juce::PathStrokeType (2.3f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
     constexpr int kTapeMarks = 42;
     for (int m = 0; m < kTapeMarks; ++m)
@@ -2585,11 +2591,7 @@ void RoutingDiagram::paintCircular (juce::Graphics& g,
         g.drawFittedText (msStr, tabRect.reduced (2.0f, 0.0f).toNearestInt(), juce::Justification::centred, 1, 1.0f);
         addPill (tabRect, i, 0.0f, info.delayMs);
 
-        const auto custom = proc.getTapCustomName (i);
-        const auto plug = proc.getSlot (i).getPluginName();
-        const auto title = custom.isNotEmpty() ? custom : (plug.isNotEmpty() ? plug : ("Tap " + juce::String (i + 1).paddedLeft ('0', 2)));
-
-        drawTapBlockCard (g, info.box, i, title, info.gainLinear,
+        drawTapBlockCard (g, info.box, i, cachedTapTitles[static_cast<size_t> (i)], info.gainLinear,
                           info.cpuPercent, info.ramBytes, info.pulse, true,
                           info.isSerial, info.audible, info.muted, info.soloed, info.hasPlugin,
                           cardHot);

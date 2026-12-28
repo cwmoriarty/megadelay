@@ -455,34 +455,37 @@ void MegaDelayEditor::MegaDelayLookAndFeel::drawButtonText (juce::Graphics& g, j
 
         if (iconType == "sleep")
         {
-            // Clean crescent moon sleep icon with clearance below top chicklet LED
-            constexpr float kOuterR = 3.9f;
-            constexpr float kInnerR = 3.3f;
-            constexpr float kOffsetD = 2.2f;
-            constexpr float kTheta1 = 1.007f;
-            constexpr float kTheta2 = 1.607f;
-
-            juce::Path moon;
-            constexpr int kSegs = 20;
-            for (int s = 0; s <= kSegs; ++s)
+            // Cached crescent moon sleep icon with clearance below top chicklet LED
+            static const juce::Path kUnitMoon = []
             {
-                const float a = kTheta1 + (juce::MathConstants<float>::twoPi - 2.0f * kTheta1) * (static_cast<float> (s) / static_cast<float> (kSegs));
-                const float px = std::cos (a) * kOuterR;
-                const float py = std::sin (a) * kOuterR;
-                if (s == 0) moon.startNewSubPath (px, py);
-                else        moon.lineTo (px, py);
-            }
-            for (int s = 0; s <= kSegs; ++s)
-            {
-                const float a = -kTheta2 - (juce::MathConstants<float>::twoPi - 2.0f * kTheta2) * (static_cast<float> (s) / static_cast<float> (kSegs));
-                const float px = kOffsetD + std::cos (a) * kInnerR;
-                const float py = std::sin (a) * kInnerR;
-                moon.lineTo (px, py);
-            }
-            moon.closeSubPath();
-            moon.applyTransform (juce::AffineTransform::rotation (-0.55f).translated (cx - 0.2f, cy + 1.2f));
+                constexpr float kOuterR = 3.9f;
+                constexpr float kInnerR = 3.3f;
+                constexpr float kOffsetD = 2.2f;
+                constexpr float kTheta1 = 1.007f;
+                constexpr float kTheta2 = 1.607f;
+                juce::Path moon;
+                constexpr int kSegs = 20;
+                for (int s = 0; s <= kSegs; ++s)
+                {
+                    const float a = kTheta1 + (juce::MathConstants<float>::twoPi - 2.0f * kTheta1) * (static_cast<float> (s) / static_cast<float> (kSegs));
+                    const float px = std::cos (a) * kOuterR;
+                    const float py = std::sin (a) * kOuterR;
+                    if (s == 0) moon.startNewSubPath (px, py);
+                    else        moon.lineTo (px, py);
+                }
+                for (int s = 0; s <= kSegs; ++s)
+                {
+                    const float a = -kTheta2 - (juce::MathConstants<float>::twoPi - 2.0f * kTheta2) * (static_cast<float> (s) / static_cast<float> (kSegs));
+                    const float px = kOffsetD + std::cos (a) * kInnerR;
+                    const float py = std::sin (a) * kInnerR;
+                    moon.lineTo (px, py);
+                }
+                moon.closeSubPath();
+                moon.applyTransform (juce::AffineTransform::rotation (-0.55f));
+                return moon;
+            }();
             g.setColour (ledOn ? juce::Colour (kAccentGreen) : textCol);
-            g.fillPath (moon);
+            g.fillPath (kUnitMoon, juce::AffineTransform::translation (cx - 0.2f, cy + 1.2f));
             return;
         }
 
@@ -575,7 +578,7 @@ void MegaDelayEditor::MegaDelayLookAndFeel::drawLinearSlider (juce::Graphics& g,
 
         const float cy = juce::jlimit (topY, botY, sliderPos);
         MegaDelayProcessor::ParamVisualIndication ind;
-        if (procPtr != nullptr && slider.getProperties().contains ("clapParamId"))
+        if (procPtr != nullptr && procPtr->hasAnyClapVisualState() && slider.getProperties().contains ("clapParamId"))
             ind = procPtr->getParamVisualIndication (slider.getProperties()["clapParamId"].toString());
         if (std::abs (ind.modOffsetNorm) > 0.002f)
         {
@@ -649,7 +652,7 @@ void MegaDelayEditor::MegaDelayLookAndFeel::drawLinearSlider (juce::Graphics& g,
 
     const float cx = juce::jlimit (leftX, rightX, sliderPos);
     MegaDelayProcessor::ParamVisualIndication ind;
-    if (procPtr != nullptr && slider.getProperties().contains ("clapParamId"))
+    if (procPtr != nullptr && procPtr->hasAnyClapVisualState() && slider.getProperties().contains ("clapParamId"))
         ind = procPtr->getParamVisualIndication (slider.getProperties()["clapParamId"].toString());
     if (std::abs (ind.modOffsetNorm) > 0.002f)
     {
@@ -743,7 +746,7 @@ void MegaDelayEditor::MegaDelayLookAndFeel::drawRotarySlider (juce::Graphics& g,
     }
 
     MegaDelayProcessor::ParamVisualIndication ind;
-    if (procPtr != nullptr && slider.getProperties().contains ("clapParamId"))
+    if (procPtr != nullptr && procPtr->hasAnyClapVisualState() && slider.getProperties().contains ("clapParamId"))
         ind = procPtr->getParamVisualIndication (slider.getProperties()["clapParamId"].toString());
     if (std::abs (ind.modOffsetNorm) > 0.002f)
     {
@@ -1353,7 +1356,7 @@ void MegaDelayEditor::MomentaryChickletButton::mouseUp (const juce::MouseEvent& 
 
 void MegaDelayEditor::MomentaryChickletButton::visibilityChanged()
 {
-    if (! isVisible())
+    if (! isShowing())
         setHeld (false);
 }
 

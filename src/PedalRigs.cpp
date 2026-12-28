@@ -198,9 +198,9 @@ std::vector<RigDefinition> buildAllRigs()
             { "tap0subdiv", 5.0f }, { "tap1subdiv", 8.0f },
             { "tap0pan", -0.62f }, { "tap1pan", 0.62f }, { "tap*loCut", 80.0f }
         },
-        { "Sat", "%", 0.46f, { { "preampDrive", 0.05f, 0.85f, 1.0f, false }, { "satinCrosstalk", 0.0f, 0.45f, 1.1f, false } } },
+        { "Sat", "%", 0.46f, { { "preampDrive", 0.05f, 0.85f, 1.0f, false }, { "satinCrosstalk", 0.0f, 0.35f, 1.1f, false } } },
         { "Wobble", "%", 0.34f, { { "adtDepth", 0.0f, 0.80f, 1.1f, false }, { "clockModDepth", 0.0f, 0.48f, 1.2f, false } } },
-        { "Lag", "%", 0.32f, { { "adtOffsetMs", 2.0f, 45.0f, 1.3f, false }, { "stereoSpreadMs", 0.0f, 22.0f, 1.0f, false } } },
+        { "Lag", "%", 0.32f, { { "adtOffsetMs", 2.0f, 24.0f, 1.3f, false }, { "stereoSpreadMs", 0.0f, 22.0f, 1.0f, false } } },
         { "Tone", "%", 0.56f, { { "tap*hiCut", 1800.0f, 14500.0f, 1.8f, false }, { "tapeAge", 0.0f, 0.65f, 1.0f, false } } }
     ));
 
@@ -596,7 +596,7 @@ std::vector<RigDefinition> buildAllRigs()
             { "tap0subdiv", 8.0f }, { "tap1subdiv", 8.0f },
             { "tap0pan", -0.18f }, { "tap1pan", 0.18f }, { "tap*loCut", 85.0f }
         },
-        { "Hold", "%", 0.22f, { { "microLoopMix", 0.0f, 0.78f, 1.1f, false }, { "microLoopMs", 28.0f, 240.0f, 1.3f, false } } },
+        { "Hold", "%", 0.22f, { { "microLoopMix", 0.0f, 0.78f, 1.1f, false }, { "microLoopMs", 28.0f, 150.0f, 1.3f, false } } },
         { "Tone", "%", 0.64f, { { "tap*hiCut", 2400.0f, 15500.0f, 1.8f, false } } },
         { "Bit12", "%", 0.30f, { { "bitCrushBits", 16.0f, 10.0f, 1.0f, false }, { "degradeAmt", 0.0f, 0.42f, 1.2f, false } } },
         { "Spread", "%", 0.22f, { { "tap*panAlt", 0.0f, 0.75f, 1.0f, false }, { "stereoSpreadMs", 0.0f, 12.0f, 1.0f, false } } }
@@ -1227,12 +1227,18 @@ int getBuiltInRigCount() noexcept
     return static_cast<int> (getBuiltInRigs().size());
 }
 
-RigDefinition getBuiltInRig (int index)
+const RigDefinition& getBuiltInRigRef (int index)
 {
     const auto& rigs = getBuiltInRigs();
+    static const RigDefinition kEmpty {};
     if (rigs.empty())
-        return {};
+        return kEmpty;
     return rigs[static_cast<size_t> (juce::jlimit (0, static_cast<int> (rigs.size()) - 1, index))];
+}
+
+RigDefinition getBuiltInRig (int index)
+{
+    return getBuiltInRigRef (index);
 }
 
 juce::StringArray getCategoryOrder()

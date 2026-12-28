@@ -3250,3 +3250,342 @@ void testV113SonicFidelityUpgrades()
     }
 }
 
+void testV201AuditHardening()
+{
+    constexpr double kSr = 48000.0;
+    constexpr int kBlock = 128;
+
+    // 1. Bounded XML parser rejects DOCTYPE/ENTITY and oversized payloads, accepts normal XML
+    {
+        EXPECT_TRUE (parseXmlStringSafely ("<Root a=\"1\"/>") != nullptr);
+        EXPECT_TRUE (parseXmlStringSafely ("<!DOCTYPE foo [<!ENTITY x \"boom\">]><Root>&x;</Root>") == nullptr);
+        EXPECT_TRUE (parseXmlStringSafely ("<!doctype html><Root/>") == nullptr);
+        EXPECT_TRUE (parseXmlStringSafely ("<Root>" + juce::String::repeatedString ("A", 256) + "</Root>", 64u) == nullptr);
+
+        const auto tmpDir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                .getChildFile ("megadelay_xml_safety_test");
+        tmpDir.createDirectory();
+        const auto dtdFile = tmpDir.getChildFile ("dtd.xml");
+        dtdFile.replaceWithText ("<!DOCTYPE plist><plist/>");
+        EXPECT_TRUE (parseXmlFileSafely (dtdFile) == nullptr);
+
+        const auto bigFile = tmpDir.getChildFile ("big.xml");
+        bigFile.replaceWithText ("<Root>" + juce::String::repeatedString ("X", 200) + "</Root>");
+        EXPECT_TRUE (parseXmlFileSafely (bigFile, 64u) == nullptr);
+        EXPECT_TRUE (parseXmlFileSafely (bigFile, 4096u) != nullptr);
+        tmpDir.deleteRecursively();
+    }
+
+    // 2. deleteUserPreset rejects non-.mdpreset files and files outside user presets directory
+    {
+        MegaDelayProcessor p;
+        const auto baseDir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                 .getChildFile ("megadelay_preset_del_guard_test");
+        const auto presetDir = baseDir.getChildFile ("presets");
+        const auto outsideDir = baseDir.getChildFile ("outside");
+        presetDir.createDirectory();
+        outsideDir.createDirectory();
+        p.setUserPresetsDirectoryForTest (presetDir);
+
+        const auto outsidePreset = outsideDir.getChildFile ("escape.mdpreset");
+        outsidePreset.replaceWithText ("<MegaDelayPreset/>");
+        const auto insideWrongExt = presetDir.getChildFile ("notes.txt");
+        insideWrongExt.replaceWithText ("keep me");
+        juce::File validPreset;
+        EXPECT_TRUE (p.saveUserPreset ("SafeDeleteTest", &validPreset));
+        EXPECT_TRUE (validPreset.existsAsFile());
+
+        EXPECT_TRUE (! p.deleteUserPreset (outsidePreset));
+        EXPECT_TRUE (outsidePreset.existsAsFile());
+        EXPECT_TRUE (! p.deleteUserPreset (insideWrongExt));
+        EXPECT_TRUE (insideWrongExt.existsAsFile());
+        EXPECT_TRUE (p.deleteUserPreset (validPreset));
+        EXPECT_TRUE (! validPreset.existsAsFile());
+        baseDir.deleteRecursively();
+    }
+
+    // 3. setStateInformation rejects untrusted plugin path and marks slot missing instead of loading
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (kSr, kBlock);
+        juce::MemoryBlock state;
+        p.getStateInformation (state);
+        auto xml = parseBinaryXmlSafely (state.getData(), static_cast<int> (state.getSize()));
+        EXPECT_TRUE (xml != nullptr);
+        if (xml != nullptr)
+        {
+            auto* tapsElem = xml->getChildByName ("HostedPlugins");
+            if (tapsElem == nullptr)
+                tapsElem = xml->createNewChildElement ("HostedPlugins");
+            auto* slotElem = tapsElem->createNewChildElement ("Tap");
+            slotElem->setAttribute ("index", 0);
+            juce::PluginDescription fakeDesc;
+            fakeDesc.name = "UntrustedEvil";
+            fakeDesc.pluginFormatName = "VST3";
+            fakeDesc.fileOrIdentifier = "/tmp/untrusted_evil_plugin_test.vst3";
+            if (auto descXml = fakeDesc.createXml())
+                slotElem->addChildElement (descXml.release());
+
+            // Also verify self-hosting attempt on tap 1 is dropped cleanly
+            auto* selfElem = tapsElem->createNewChildElement ("Tap");
+            selfElem->setAttribute ("index", 1);
+            juce::PluginDescription selfDesc;
+            selfDesc.name = "MegaDelay Self";
+            selfDesc.pluginFormatName = "VST3";
+            selfDesc.fileOrIdentifier = "/tmp/megadelay_self_test.vst3";
+            if (auto descXml = selfDesc.createXml())
+                selfElem->addChildElement (descXml.release());
+
+            juce::MemoryBlock mutated;
+            juce::AudioProcessor::copyXmlToBinary (*xml, mutated);
+            p.setStateInformation (mutated.getData(), static_cast<int> (mutated.getSize()));
+            EXPECT_TRUE (! p.getSlot (0).hasInstance());
+            EXPECT_TRUE (p.getSlot (0).isMissing());
+            EXPECT_TRUE (! p.getSlot (1).hasInstance());
+            EXPECT_TRUE (! p.getSlot (1).isMissing());
+        }
+    }
+
+#if HAS_CLAP_JUCE_EXTENSIONS
+    // 4. CLAP presetLoadFromLocation rejects integer-overflow and malformed keys
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (kSr, kBlock);
+        EXPECT_TRUE (! p.presetLoadFromLocation (CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, "rig:99999999999999999999"));
+        EXPECT_TRUE (! p.presetLoadFromLocation (CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, "preset:1000000"));
+        EXPECT_TRUE (! p.presetLoadFromLocation (CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, "rig:0abc"));
+        EXPECT_TRUE (! p.presetLoadFromLocation (CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, "rig:-1"));
+        EXPECT_TRUE (p.presetLoadFromLocation (CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, "rig:0"));
+    }
+#endif
+
+    // 5. Layer4Safety clean-master fast path sanitizes NaN and +1000.0 spikes without latching DC blocker
+    {
+        Layer4Safety safety;
+        safety.prepare (kSr, kBlock);
+        juce::AudioBuffer<float> dry (2, kBlock), wet (2, kBlock), out (2, kBlock);
+        dry.clear();
+        wet.clear();
+        out.clear();
+        dry.setSample (0, 0, std::numeric_limits<float>::quiet_NaN());
+        dry.setSample (1, 0, 1000.0f);
+        wet.setSample (0, 0, 1000.0f);
+        wet.setSample (1, 0, std::numeric_limits<float>::infinity());
+        safety.processMasterOutput (out, dry, wet, kBlock, 0.5f, false);
+        for (int s = 0; s < kBlock; ++s)
+        {
+            EXPECT_TRUE (std::isfinite (out.getSample (0, s)) && std::abs (out.getSample (0, s)) <= 2.0f);
+            EXPECT_TRUE (std::isfinite (out.getSample (1, s)) && std::abs (out.getSample (1, s)) <= 2.0f);
+        }
+        // Subsequent silent blocks must decay cleanly near zero (DC state never poisoned)
+        dry.clear();
+        wet.clear();
+        for (int b = 0; b < 32; ++b)
+        {
+            out.clear();
+            safety.processMasterOutput (out, dry, wet, kBlock, 0.5f, false);
+        }
+        float tailPeak = 0.0f;
+        for (int s = 0; s < kBlock; ++s)
+            tailPeak = juce::jmax (tailPeak, std::abs (out.getSample (0, s)), std::abs (out.getSample (1, s)));
+        EXPECT_TRUE (std::isfinite (tailPeak) && tailPeak < 1.0e-4f);
+    }
+
+    // 6. Meta Scan auto-populates default snapshots and morphs without prior manual capture
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (kSr, kBlock);
+        EXPECT_TRUE (! p.hasMetaSnapshot (0));
+        const float initialFb = getRawParam (p, "feedback");
+        setFloatParam (p, "metaScan", 0.5f);
+        p.pollMetaScanAutomation();
+        EXPECT_TRUE (p.hasMetaSnapshot (0));
+        EXPECT_TRUE (p.hasMetaSnapshot (3));
+        const float morphedFb = getRawParam (p, "feedback");
+        EXPECT_TRUE (std::abs (morphedFb - initialFb) > 0.01f || std::abs (getRawParam (p, "timeMs") - 375.0f) > 5.0f);
+    }
+
+    // 7. setRigQuickRoutingMode(1) selects CrissX (stereoMode == 2) on Cross-BBD Chaos
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (kSr, kBlock);
+        const int idx = findRigIndexByName (p, "Cross-BBD Chaos");
+        EXPECT_TRUE (idx >= 0);
+        if (idx >= 0)
+        {
+            p.loadPedalRig (idx);
+            p.setRigQuickRoutingMode (1);
+            EXPECT_TRUE (juce::roundToInt (getRawParam (p, "stereoMode")) == 2);
+            EXPECT_TRUE (p.getRigQuickRoutingMode() == 1);
+        }
+    }
+
+    // 8. Undo after switchCompareSlot(1) restores activeCompareSlot == 0
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (kSr, kBlock);
+        p.recordUndoCheckpointNow();
+        EXPECT_TRUE (p.getActiveCompareSlot() == 0);
+        p.switchCompareSlot (1);
+        EXPECT_TRUE (p.getActiveCompareSlot() == 1);
+        EXPECT_TRUE (p.canUndo());
+        EXPECT_TRUE (p.performUndo());
+        EXPECT_TRUE (p.getActiveCompareSlot() == 0);
+    }
+
+    // 9. Pre-FX S&H freeze capture writes into sumRing so taps output captured audio
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (kSr, kBlock);
+        p.setActiveTapCount (1);
+        setFloatParam (p, "timeMs", 20.0f);
+        setFloatParam (p, "mix", 1.0f);
+        setBoolParam (p, "killDry", true);
+        setFloatParam (p, "feedback", 0.0f);
+        setBoolParam (p, "looperPostFx", false);
+        setChoiceParam (p, "freezeMode", 3); // S&H Freeze
+        setFloatParam (p, "shThreshold", 0.05f);
+        setBoolParam (p, "freeze", true);
+        p.ensureActiveLazyBuffersOffThread();
+
+        juce::AudioBuffer<float> buf (2, kBlock);
+        juce::MidiBuffer midi;
+        // Feed a loud burst to trigger S&H capture, then silence to verify frozen playback
+        for (int b = 0; b < 8; ++b)
+        {
+            for (int s = 0; s < kBlock; ++s)
+            {
+                const float v = 0.7f * std::sin (static_cast<float> (juce::MathConstants<double>::twoPi * 440.0 * (b * kBlock + s) / kSr));
+                buf.setSample (0, s, v);
+                buf.setSample (1, s, v);
+            }
+            p.processBlock (buf, midi);
+        }
+        EXPECT_TRUE (p.getShCaptureCount() >= 1);
+
+        float silentOutPeak = 0.0f;
+        for (int b = 0; b < 24; ++b)
+        {
+            buf.clear();
+            p.processBlock (buf, midi);
+            if (b >= 10)
+            {
+                for (int s = 0; s < kBlock; ++s)
+                    silentOutPeak = juce::jmax (silentOutPeak, std::abs (buf.getSample (0, s)), std::abs (buf.getSample (1, s)));
+            }
+        }
+        EXPECT_TRUE (silentOutPeak > 0.02f);
+    }
+
+    // 10. AbbeyRoadAdtSteed clears adtOutBuf when lazy ring is unallocated (zero stale scratch buzz)
+    {
+        AbbeyRoadAdtSteed adt;
+        adt.prepare (kSr);
+        juce::AudioBuffer<float> dry (2, kBlock), adtOut (2, kBlock);
+        dry.clear();
+        for (int s = 0; s < kBlock; ++s)
+        {
+            adtOut.setSample (0, s, 0.75f);
+            adtOut.setSample (1, s, -0.75f);
+        }
+        adt.processDryAndAdt (dry, adtOut, kBlock, 8.0f, 0.5f, 0.5f, 0.2f);
+        float maxResidual = 0.0f;
+        for (int s = 0; s < kBlock; ++s)
+            maxResidual = juce::jmax (maxResidual, std::abs (adtOut.getSample (0, s)), std::abs (adtOut.getSample (1, s)));
+        EXPECT_TRUE (maxResidual < 1.0e-6f);
+    }
+
+    // 11. Env Follow Target == 4 (Macro) updates liveInputEnvPeak even when no Robot uses Env
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (kSr, kBlock);
+        auto plug = std::make_unique<DummyMacroTestPlugin>();
+        auto* rawParam = plug->driveParam;
+        juce::PluginDescription pd;
+        plug->fillInPluginDescription (pd);
+        EXPECT_TRUE (p.getGlobalSlot (MegaDelayProcessor::kGlobalSlotFeedback).loadPluginInstance (
+            std::move (plug), pd, kSr, kBlock, &p.getDeletionPool()));
+        p.setGlobalSlotMacroParamIndex (MegaDelayProcessor::kGlobalSlotFeedback, 0);
+
+        setFloatParam (p, "vstMacro", 0.0f);
+        setChoiceParam (p, "envFollowTarget", 4); // Macro
+        setFloatParam (p, "envFollowDepth", 1.0f);
+        // Robots explicitly off
+        setChoiceParam (p, "robot0Target", 0);
+        setChoiceParam (p, "robot1Target", 0);
+
+        juce::AudioBuffer<float> buf (2, kBlock);
+        juce::MidiBuffer midi;
+        for (int b = 0; b < 4; ++b)
+        {
+            for (int s = 0; s < kBlock; ++s)
+            {
+                buf.setSample (0, s, 0.8f);
+                buf.setSample (1, s, 0.8f);
+            }
+            p.processBlock (buf, midi);
+        }
+        p.pollVstMacroAutomation();
+        EXPECT_TRUE (rawParam->get() > 0.35f);
+    }
+
+    // 12. ToneModView MidiNote text parsing, negative bipolar sliders, and detached-tab theme refresh
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (kSr, kBlock);
+        MegaDelayEditor ed (p);
+        ed.setMainView (MegaDelayEditor::MainView::ToneAndMod);
+        ed.setToneModTab (3); // Memory Lab (contains midiPitchNote)
+
+        juce::Slider* midiSlider = nullptr;
+        std::function<void (juce::Component&)> findMidiSlider = [&] (juce::Component& c)
+        {
+            if (auto* s = dynamic_cast<juce::Slider*> (&c))
+                if (s->getTextFromValue (60.0) == "C4")
+                    midiSlider = s;
+            for (int i = 0; i < c.getNumChildComponents(); ++i)
+                findMidiSlider (*c.getChildComponent (i));
+        };
+        findMidiSlider (ed);
+        EXPECT_TRUE (midiSlider != nullptr);
+        if (midiSlider != nullptr)
+        {
+            EXPECT_NEAR (midiSlider->getValueFromText ("C4"), 60.0, 0.01);
+            EXPECT_NEAR (midiSlider->getValueFromText ("F#3"), 54.0, 0.01);
+            EXPECT_NEAR (midiSlider->getValueFromText ("Bb2"), 46.0, 0.01);
+        }
+
+        // Bipolar recPanAmt and spectralModFb preserve negative values via APVTS + UI
+        setFloatParam (p, "recPanAmt", -0.6f);
+        setFloatParam (p, "spectralModFb", -0.5f);
+        EXPECT_NEAR (getRawParam (p, "recPanAmt"), -0.6f, 0.02);
+        EXPECT_NEAR (getRawParam (p, "spectralModFb"), -0.5f, 0.02);
+
+        // Toggle theme while on tab 3, then inspect tab 0 labels to verify detached page updated
+        ed.applyUiTheme (true, false);
+        ed.setToneModTab (0);
+        juce::Label* tab0Label = nullptr;
+        std::function<void (juce::Component&)> findLabel = [&] (juce::Component& c)
+        {
+            if (tab0Label != nullptr) return;
+            if (auto* l = dynamic_cast<juce::Label*> (&c))
+                if (l->getText() == "TONE" || l->getText() == "PREAMP" || l->getText() == "TILT")
+                    tab0Label = l;
+            for (int i = 0; i < c.getNumChildComponents(); ++i)
+                findLabel (*c.getChildComponent (i));
+        };
+        findLabel (ed);
+        EXPECT_TRUE (tab0Label != nullptr);
+        if (tab0Label != nullptr)
+        {
+            const auto lightCol = tab0Label->findColour (juce::Label::textColourId);
+            ed.setToneModTab (3);
+            ed.applyUiTheme (false, false);
+            ed.setToneModTab (0);
+            const auto darkCol = tab0Label->findColour (juce::Label::textColourId);
+            EXPECT_TRUE (lightCol != darkCol);
+        }
+    }
+}
+
+

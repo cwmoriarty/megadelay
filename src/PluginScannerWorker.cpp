@@ -1,4 +1,5 @@
 #include <juce_audio_utils/juce_audio_utils.h>
+#include "ProcessorHelpers.h"
 #if HAS_CLAP_JUCE_EXTENSIONS
  #include "ClapHostFormat.h"
 #endif
@@ -18,21 +19,20 @@ namespace
 {
 bool isDisallowedMegaDelay (const juce::String& text)
 {
-    return text.containsIgnoreCase ("MegaDelay")
-        || text.containsIgnoreCase ("Mdly,Cwma");
+    return isMegaDelayPluginIdentifier (text);
 }
 
 bool isDisallowedDescription (const juce::PluginDescription& d)
 {
-    return isDisallowedMegaDelay (d.name)
-        || isDisallowedMegaDelay (d.descriptiveName)
-        || isDisallowedMegaDelay (d.fileOrIdentifier)
-        || (d.manufacturerName.equalsIgnoreCase ("CWMFX") && d.name.containsIgnoreCase ("MegaDelay"));
+    return isMegaDelayPluginDescription (d);
 }
 
 bool writeResultsXml (const juce::File& outFile,
                       const juce::OwnedArray<juce::PluginDescription>& results)
 {
+    if (outFile == juce::File())
+        return false;
+
     juce::XmlElement root ("MegaDelayScanResult");
     root.setAttribute ("status", "ok");
     root.setAttribute ("count", results.size());
@@ -46,15 +46,6 @@ bool writeResultsXml (const juce::File& outFile,
     }
 
     const auto xmlText = root.toString();
-    if (outFile == juce::File())
-    {
-        std::cout << "\n<<<MEGADELAY_SCAN_XML_BEGIN>>>\n"
-                  << xmlText.toStdString()
-                  << "\n<<<MEGADELAY_SCAN_XML_END>>>\n"
-                  << std::flush;
-        return true;
-    }
-
     outFile.getParentDirectory().createDirectory();
     return outFile.replaceWithText (xmlText);
 }

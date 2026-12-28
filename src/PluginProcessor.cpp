@@ -61,7 +61,7 @@ struct SharedPluginEnvironment : private juce::ChangeListener
 
             if (knownPluginsXmlFile.existsAsFile())
             {
-                if (auto xml = juce::parseXML (knownPluginsXmlFile))
+                if (auto xml = parseXmlFileSafely (knownPluginsXmlFile))
                     knownPlugins.recreateFromXml (*xml);
             }
 
@@ -80,11 +80,12 @@ struct SharedPluginEnvironment : private juce::ChangeListener
             appDataDir.createDirectory();
 
         juce::InterProcessLock ipLock ("MegaDelaySettingsLock");
-        const bool gotLock = ipLock.enter (250);
+        const bool gotLock = ipLock.enter (500);
+        if (! gotLock)
+            return;
         if (auto xml = knownPlugins.createXml())
             xml->writeTo (knownPluginsXmlFile);
-        if (gotLock)
-            ipLock.exit();
+        ipLock.exit();
     }
 
     void changeListenerCallback (juce::ChangeBroadcaster* source) override
@@ -221,7 +222,7 @@ private:
         }
 
         const auto nextFile = scanner->getNextPluginFileThatWillBeScanned();
-        if (nextFile.containsIgnoreCase ("MegaDelay") || nextFile.containsIgnoreCase ("Mdly,Cwma"))
+        if (isMegaDelayPluginIdentifier (nextFile))
         {
             scanner->skipNextFile();
             return;
@@ -304,8 +305,8 @@ bool isLazyBufferParamId (const juce::String& id) noexcept
         || id == "microLoopMix" || id == "stretchWeaveAmt"
         || id == "combEnable"
         || id == "springMode" || id == "springAmt" || id == "tubeEnsembleAmt"
-        || id == "cdSkipAmt" || id == "cmosBendAmt" || id == "reelSplices"
-        || id == "geneSlide" || id == "sparScatter" || id == "ramMode"
+        || id == "cdSkipAmt" || id == "reelSplices"
+        || id == "geneSlide" || id == "sparScatter"
         || id == "ramScrub" || id == "halfSpeedBlur" || id == "motorInertia"
         || id == "tapPitchResMode" || id == "tapPitchResMix"
         || id == "fbReturnDelayMs"
@@ -320,11 +321,13 @@ struct MegaDelayProcessor::SharedEnvHolder
     juce::SharedResourcePointer<SharedPluginEnvironment> env;
 };
 
-class MegaDelayProcessor::ParamChangeWatcher : public juce::AudioProcessorParameter::Listener,
-                                               public juce::AudioProcessorValueTreeState::Listener
+class MegaDelayProcessor::ParamChangeWatcher : public juce::AudioProcessorParameter::Listener
 {
 public:
-    explicit ParamChangeWatcher (MegaDelayProcessor& ownerProc) : proc (ownerProc)
+    explicit ParamChangeWatcher (MegaDelayProcessor& ownerProc)
+        : proc (ownerProc),
+          latencyListener (ownerProc),
+          lazyListener (ownerProc)
     {
         for (auto* p : proc.getParameters())
         {
@@ -334,10 +337,15 @@ public:
                 if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p))
                 {
                     const auto id = ranged->getParameterID();
-                    if (isLatencyAffectingParamId (id) || isLazyBufferParamId (id))
+                    if (isLatencyAffectingParamId (id))
                     {
                         latencyParamIds.add (id);
-                        proc.apvts.addParameterListener (id, this);
+                        proc.apvts.addParameterListener (id, &latencyListener);
+                    }
+                    if (isLazyBufferParamId (id))
+                    {
+                        lazyParamIds.add (id);
+                        proc.apvts.addParameterListener (id, &lazyListener);
                     }
                 }
             }
@@ -347,7 +355,9 @@ public:
     ~ParamChangeWatcher() override
     {
         for (const auto& id : latencyParamIds)
-            proc.apvts.removeParameterListener (id, this);
+            proc.apvts.removeParameterListener (id, &latencyListener);
+        for (const auto& id : lazyParamIds)
+            proc.apvts.removeParameterListener (id, &lazyListener);
         for (auto* p : proc.getParameters())
             if (p != nullptr)
                 p->removeListener (this);
@@ -358,34 +368,49 @@ public:
         proc.bumpStateRevision();
     }
 
-    // Fired by APVTS AFTER raw atomic parameter values have been updated.
-    void parameterChanged (const juce::String& paramId, float) override
-    {
-        proc.bumpStateRevision();
-        const bool affectsLat = isLatencyAffectingParamId (paramId);
-        const bool affectsLazy = isLazyBufferParamId (paramId);
-        if (affectsLat)
-            proc.latencySyncNeeded.store (true, std::memory_order_release);
-        if (! proc.inProcessBlockFlag.load (std::memory_order_relaxed))
-        {
-            if (auto* mm = juce::MessageManager::getInstanceWithoutCreating())
-            {
-                if (mm->isThisTheMessageThread())
-                {
-                    if (affectsLazy)
-                        proc.ensureActiveLazyBuffersOffThread();
-                    if (affectsLat)
-                        proc.syncReportedLatencyOnMessageThread();
-                }
-            }
-        }
-    }
-
     void parameterGestureChanged (int, bool) override {}
 
 private:
+    struct LatencyListener final : public juce::AudioProcessorValueTreeState::Listener
+    {
+        explicit LatencyListener (MegaDelayProcessor& ownerProc) : proc (ownerProc) {}
+        void parameterChanged (const juce::String&, float) override
+        {
+            proc.bumpStateRevision();
+            proc.latencySyncNeeded.store (true, std::memory_order_release);
+            if (proc.suppressParamSync.load (std::memory_order_acquire) == 0
+                && ! proc.inProcessBlockFlag.load (std::memory_order_relaxed))
+            {
+                if (auto* mm = juce::MessageManager::getInstanceWithoutCreating())
+                    if (mm->isThisTheMessageThread())
+                        proc.syncReportedLatencyOnMessageThread();
+            }
+        }
+        MegaDelayProcessor& proc;
+    };
+
+    struct LazyBufferListener final : public juce::AudioProcessorValueTreeState::Listener
+    {
+        explicit LazyBufferListener (MegaDelayProcessor& ownerProc) : proc (ownerProc) {}
+        void parameterChanged (const juce::String&, float) override
+        {
+            proc.bumpStateRevision();
+            if (proc.suppressParamSync.load (std::memory_order_acquire) == 0
+                && ! proc.inProcessBlockFlag.load (std::memory_order_relaxed))
+            {
+                if (auto* mm = juce::MessageManager::getInstanceWithoutCreating())
+                    if (mm->isThisTheMessageThread())
+                        proc.ensureActiveLazyBuffersOffThread();
+            }
+        }
+        MegaDelayProcessor& proc;
+    };
+
     MegaDelayProcessor& proc;
+    LatencyListener latencyListener;
+    LazyBufferListener lazyListener;
     juce::StringArray latencyParamIds;
+    juce::StringArray lazyParamIds;
 };
 
 // Applies A/B Morph, VST Macro, Sequencer/Robots, MIDI Learn, and deferred PDC sync on the message thread.
@@ -768,6 +793,7 @@ MegaDelayProcessor::MegaDelayProcessor()
             auto slot = std::make_unique<AtomicParamIndication>();
             if (auto* modP = dynamic_cast<ClapModAudioParameterFloat*> (p))
             {
+                modP->bindModTracker (&clapModRevision, &activeClapModCount);
                 slot->modParam = modP;
                 allClapModParams.push_back (modP);
             }
@@ -791,6 +817,7 @@ MegaDelayProcessor::MegaDelayProcessor()
 
     for (int i = 0; i < kNumTaps; ++i)
     {
+        taps[static_cast<size_t> (i)].setTapIndex (i);
         auto& slot = taps[static_cast<size_t> (i)].getSlot();
         slot.onPluginReplaced = [this, i]
         {
@@ -873,11 +900,6 @@ juce::KnownPluginList& MegaDelayProcessor::getKnownPlugins() noexcept
     return sharedEnv->env->knownPlugins;
 }
 
-juce::PropertiesFile* MegaDelayProcessor::getScannerProperties() noexcept
-{
-    return sharedEnv->env->scannerProps.get();
-}
-
 juce::File MegaDelayProcessor::getDeadMansPedalFile() const
 {
     return sharedEnv->env->appDataDir.getChildFile ("DeadMansPedal.txt");
@@ -923,7 +945,8 @@ bool MegaDelayProcessor::scanPluginFileSafely (const juce::File& file,
     }
 
     const auto path = file.getFullPathName();
-    if (file.getFileName().containsIgnoreCase ("MegaDelay") || path.containsIgnoreCase ("Mdly,Cwma"))
+    const auto targetPath = file.getLinkedTarget().getFullPathName();
+    if (isMegaDelayPluginIdentifier (path) || isMegaDelayPluginIdentifier (targetPath))
     {
         if (errorOut != nullptr)
             *errorOut = "MegaDelay cannot host itself.";
@@ -989,13 +1012,14 @@ void MegaDelayProcessor::setPluginEnabledForLoad (const juce::PluginDescription&
     if (auto* props = sharedEnv->env->scannerProps.get())
     {
         juce::InterProcessLock ipLock ("MegaDelaySettingsLock");
-        const bool gotLock = ipLock.enter (250);
-        const juce::ScopedLock sl (sharedEnv->env->prefsLock);
-        const auto serialized = sharedEnv->env->disabledPluginIds.joinIntoString ("|");
-        props->setValue ("disabledPluginIds", serialized);
-        props->saveIfNeeded();
-        if (gotLock)
+        if (ipLock.enter (500))
+        {
+            const juce::ScopedLock sl (sharedEnv->env->prefsLock);
+            const auto serialized = sharedEnv->env->disabledPluginIds.joinIntoString ("|");
+            props->setValue ("disabledPluginIds", serialized);
+            props->saveIfNeeded();
             ipLock.exit();
+        }
     }
 }
 
@@ -1156,9 +1180,12 @@ void MegaDelayProcessor::clearAllDelayState (bool clearPdcRings) noexcept
         tap.reset();
     for (size_t g = 0; g < kNumGlobalSlots; ++g)
     {
-        globalSlotSilenceSamples[g] = 0;
+        globalSlotSilenceSamples[g].store (0, std::memory_order_relaxed);
         globalSlotSleeping[g].store (false, std::memory_order_relaxed);
+        globalSlotMixNeedsSnap[g] = true;
     }
+    portalLvlNeedsSnap.fill (true);
+    brokenTapNeedsSnap = true;
     globalSlotPreBuf.clear();
     oddBusAccum.clear();
     evenBusAccum.clear();
@@ -1177,6 +1204,7 @@ void MegaDelayProcessor::clearAllDelayState (bool clearPdcRings) noexcept
 void MegaDelayProcessor::syncReportedLatencyOnMessageThread()
 {
     const juce::ScopedLock sl (latencyReportLock);
+    latencySyncNeeded.store (false, std::memory_order_release);
     int adtLa = 0;
     const int hostPdc = computeStablePdcSamples (adtLa);
     const int total = hostPdc + adtLa;
@@ -1248,11 +1276,9 @@ void MegaDelayProcessor::ensureActiveLazyBuffersOffThread()
         springEnsemble.ensureEnsembleAllocatedOffThread();
 
     const bool reelNeeded = rf (rawGlobal.cdSkipAmt) > 0.001f
-                         || rf (rawGlobal.cmosBendAmt) > 0.001f
                          || juce::roundToInt (rf (rawGlobal.reelSplices, 1.0f)) > 1
                          || rf (rawGlobal.geneSlide) > 0.005f
                          || rf (rawGlobal.sparScatter) > 0.005f
-                         || juce::roundToInt (rf (rawGlobal.ramMode)) > 0
                          || rf (rawGlobal.ramScrub) > 0.001f
                          || rf (rawGlobal.halfSpeedBlur) > 0.001f
                          || rf (rawGlobal.motorInertia) > 0.001f;
@@ -1469,13 +1495,27 @@ void MegaDelayProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     {
         globalSlots[g].prepare (sr, kChunkCap);
         globalSlotCpuSmoothed[g] = 0.0f;
+        globalSlotSeenTokens[g] = globalSlots[g].getInstanceToken();
         globalSlotCpuPct[g].store (0.0f, std::memory_order_relaxed);
-        globalSlotSilenceSamples[g] = 0;
+        globalSlotSilenceSamples[g].store (0, std::memory_order_relaxed);
         globalSlotSleeping[g].store (false, std::memory_order_relaxed);
     }
 
     inputSendSmoother.reset (sr, 0.015);
     inputSendNeedsSnap = true;
+    for (size_t g = 0; g < kNumGlobalSlots; ++g)
+    {
+        globalSlotMixSmoothers[g].reset (sr, 0.015);
+        globalSlotMixNeedsSnap[g] = true;
+    }
+    for (size_t p = 0; p < kNumPortals; ++p)
+    {
+        portalLvlSmoothers[p].reset (sr, 0.015);
+        portalLvlNeedsSnap[p] = true;
+    }
+    brokenTapSmoother.reset (sr, 0.015);
+    brokenTapNeedsSnap = true;
+    cachedBpValid = false;
     wasBypassedLastBlock = false;
     resetAllClapModulation();
     syncReportedLatencyOnMessageThread();
@@ -1546,7 +1586,7 @@ bool MegaDelayProcessor::loadPluginOnGlobalSlot (int slotIndex, const juce::Plug
     if (ok)
     {
         globalSlotMacroParamIndices[idx].store (-1, std::memory_order_release);
-        globalSlotSilenceSamples[idx] = 0;
+        globalSlotSilenceSamples[idx].store (0, std::memory_order_relaxed);
         globalSlotSleeping[idx].store (false, std::memory_order_relaxed);
         bumpStateRevision();
         if (auto* mm = juce::MessageManager::getInstanceWithoutCreating())
@@ -1565,8 +1605,8 @@ void MegaDelayProcessor::clearPluginOnGlobalSlot (int slotIndex)
     const auto idx = static_cast<size_t> (slotIndex);
     globalSlotMacroParamIndices[idx].store (-1, std::memory_order_release);
     globalSlots[idx].unload (&deletionPool);
-    globalSlotCpuSmoothed[idx] = 0.0f;
     globalSlotCpuPct[idx].store (0.0f, std::memory_order_relaxed);
+    globalSlotSilenceSamples[idx].store (0, std::memory_order_relaxed);
     globalSlotSleeping[idx].store (false, std::memory_order_relaxed);
     bumpStateRevision();
     if (auto* mm = juce::MessageManager::getInstanceWithoutCreating())
@@ -2249,42 +2289,47 @@ float MegaDelayProcessor::getTapCpuPercent (int index) const noexcept
 uint64_t MegaDelayProcessor::getVisualStateHash (bool includeStats) const noexcept
 {
     uint64_t h = 1469598103934665603ull;
-    const auto mix = [&h] (uint64_t v)
+    const auto mix = [&h] (uint64_t v) noexcept
     {
         h ^= v;
         h *= 1099511628211ull;
     };
 
-    for (auto* p : apvts.processor.getParameters())
-        mix (static_cast<uint64_t> (std::lround (p->getValue() * 1.0e6f)));
+    mix (stateRevision.load (std::memory_order_acquire));
+    mix (rigVersion.load (std::memory_order_acquire));
+    mix (clapModRevision.load (std::memory_order_acquire));
+    mix (static_cast<uint64_t> (hostBpmValid.load (std::memory_order_acquire)));
+    mix (static_cast<uint64_t> (std::llround (lastHostBpm.load (std::memory_order_relaxed) * 100.0)));
+    mix (static_cast<uint64_t> (std::llround (clock.getPerformanceTimeScale() * 1.0e4)));
 
     const int active = getActiveTapCount();
     mix (static_cast<uint64_t> (active));
 
+    uint32_t sleepMask = 0u;
+    uint32_t missingMask = 0u;
     for (int i = 0; i < active; ++i)
     {
-        mix (static_cast<uint64_t> (std::lround (getTapEffectiveDelayMs (i) * 100.0f)));
-        mix (static_cast<uint64_t> (std::lround (getTapTaperedGain (i) * 1.0e5f)));
-        mix (static_cast<uint64_t> (taps[static_cast<size_t> (i)].isSleeping()));
-        mix (static_cast<uint64_t> (taps[static_cast<size_t> (i)].getSlot().hasInstance()));
-        mix (static_cast<uint64_t> (taps[static_cast<size_t> (i)].getSlot().isMissing()));
-        mix (static_cast<uint64_t> (getTapCustomName (i).hashCode64()));
-        mix (static_cast<uint64_t> (taps[static_cast<size_t> (i)].getSlot().getPluginName().hashCode64()));
+        const auto& tap = taps[static_cast<size_t> (i)];
+        const auto& slot = tap.getSlot();
+        if (tap.isSleeping())
+            sleepMask |= (1u << static_cast<uint32_t> (i));
+        if (slot.isMissing())
+            missingMask |= (1u << static_cast<uint32_t> (i));
+        mix (slot.getInstanceToken());
 
         if (includeStats)
         {
-            mix (static_cast<uint64_t> (std::lround (getTapCpuPercent (i))));
+            mix (static_cast<uint64_t> (std::llround (getTapCpuPercent (i))));
             mix (static_cast<uint64_t> (getTapMemoryBytes (i) >> 18));
         }
     }
+    mix (static_cast<uint64_t> (sleepMask) | (static_cast<uint64_t> (missingMask) << 16));
 
     for (int g = 0; g < kNumGlobalSlots; ++g)
     {
         const auto& gs = globalSlots[static_cast<size_t> (g)];
-        mix (static_cast<uint64_t> (gs.hasInstance()));
-        mix (static_cast<uint64_t> (gs.isMissing()));
-        mix (static_cast<uint64_t> (gs.getPluginName().hashCode64()));
-        mix (static_cast<uint64_t> (gs.getMissingPluginName().hashCode64()));
+        mix (gs.getInstanceToken());
+        mix (static_cast<uint64_t> (gs.isMissing()) | (static_cast<uint64_t> (globalSlotSleeping[static_cast<size_t> (g)].load (std::memory_order_relaxed)) << 1));
     }
 
     return h;
@@ -2332,20 +2377,15 @@ void MegaDelayProcessor::togglePresetFavorite (const juce::String& presetKey)
     if (auto* props = sharedEnv->env->scannerProps.get())
     {
         juce::InterProcessLock ipLock ("MegaDelaySettingsLock");
-        const bool gotLock = ipLock.enter (250);
-        const juce::ScopedLock sl (sharedEnv->env->prefsLock);
-        const auto serialized = sharedEnv->env->favoritePresetKeys.joinIntoString ("|");
-        props->setValue ("favoritePresetKeys", serialized);
-        props->saveIfNeeded();
-        if (gotLock)
+        if (ipLock.enter (500))
+        {
+            const juce::ScopedLock sl (sharedEnv->env->prefsLock);
+            const auto serialized = sharedEnv->env->favoritePresetKeys.joinIntoString ("|");
+            props->setValue ("favoritePresetKeys", serialized);
+            props->saveIfNeeded();
             ipLock.exit();
+        }
     }
-}
-
-juce::StringArray MegaDelayProcessor::getFavoritePresetKeys() const
-{
-    const juce::ScopedLock sl (sharedEnv->env->prefsLock);
-    return sharedEnv->env->favoritePresetKeys;
 }
 
 void MegaDelayProcessor::setUiZoomFactor (float zoom, bool persist)
@@ -2357,12 +2397,13 @@ void MegaDelayProcessor::setUiZoomFactor (float zoom, bool persist)
         if (auto* props = sharedEnv->env->scannerProps.get())
         {
             juce::InterProcessLock ipLock ("MegaDelaySettingsLock");
-            const bool gotLock = ipLock.enter (250);
-            const juce::ScopedLock sl (sharedEnv->env->prefsLock);
-            props->setValue ("uiZoom", static_cast<double> (clamped));
-            props->saveIfNeeded();
-            if (gotLock)
+            if (ipLock.enter (500))
+            {
+                const juce::ScopedLock sl (sharedEnv->env->prefsLock);
+                props->setValue ("uiZoom", static_cast<double> (clamped));
+                props->saveIfNeeded();
                 ipLock.exit();
+            }
         }
     }
 }
@@ -2381,12 +2422,13 @@ void MegaDelayProcessor::setLightThemeEnabled (bool light, bool persist)
         if (auto* props = sharedEnv->env->scannerProps.get())
         {
             juce::InterProcessLock ipLock ("MegaDelaySettingsLock");
-            const bool gotLock = ipLock.enter (250);
-            const juce::ScopedLock sl (sharedEnv->env->prefsLock);
-            props->setValue ("uiLightTheme", light);
-            props->saveIfNeeded();
-            if (gotLock)
+            if (ipLock.enter (500))
+            {
+                const juce::ScopedLock sl (sharedEnv->env->prefsLock);
+                props->setValue ("uiLightTheme", light);
+                props->saveIfNeeded();
                 ipLock.exit();
+            }
         }
     }
 }

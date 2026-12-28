@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "EditorUiHelpers.h"
 #include "MultitapTimeline.h"
 #include "RoutingDiagram.h"
 #include "EditorToneModView.h"
@@ -193,51 +194,6 @@ private:
         bool held = false;
     };
 
-    struct MidiLearnSlider : public juce::Slider
-    {
-        void mouseDown (const juce::MouseEvent& e) override
-        {
-            if (e.mods.isPopupMenu() || e.mods.isRightButtonDown())
-                return;
-            juce::Slider::mouseDown (e);
-        }
-        void mouseDrag (const juce::MouseEvent& e) override
-        {
-            if (e.mods.isPopupMenu() || e.mods.isRightButtonDown())
-                return;
-            juce::Slider::mouseDrag (e);
-        }
-        void mouseUp (const juce::MouseEvent& e) override
-        {
-            if (e.mods.isPopupMenu() || e.mods.isRightButtonDown())
-                return;
-            juce::Slider::mouseUp (e);
-        }
-    };
-
-    struct MidiLearnButton : public juce::TextButton
-    {
-        using juce::TextButton::TextButton;
-        void mouseDown (const juce::MouseEvent& e) override
-        {
-            if (e.mods.isPopupMenu() || e.mods.isRightButtonDown())
-                return;
-            juce::TextButton::mouseDown (e);
-        }
-        void mouseDrag (const juce::MouseEvent& e) override
-        {
-            if (e.mods.isPopupMenu() || e.mods.isRightButtonDown())
-                return;
-            juce::TextButton::mouseDrag (e);
-        }
-        void mouseUp (const juce::MouseEvent& e) override
-        {
-            if (e.mods.isPopupMenu() || e.mods.isRightButtonDown())
-                return;
-            juce::TextButton::mouseUp (e);
-        }
-    };
-
     class RigFaceplateView : public juce::Component
     {
     public:
@@ -298,7 +254,10 @@ private:
         float beatPulseLevel = 0.0f;
         int syncedRigIndex = -99;
         uint64_t syncedRigVersion = 0;
+        uint64_t lastSyncedStateRev = 0;
         uint64_t lastStatusFingerprint = 0;
+        bool lastFavStarState = false;
+        bool favStarInitialized = false;
         juce::String syncedRigSignature;
         bool suppressingCombo = false;
 
@@ -369,7 +328,6 @@ private:
         juce::TextButton sourceBtn { "" };
         juce::ComboBox subdivBox;
         juce::Label delayReadoutLabel;
-        juce::Label pluginNameLabel;
 
         juce::TextButton pluginActionBtn { "Load" };
         juce::TextButton guiBtn { "GUI" };
@@ -444,6 +402,11 @@ private:
         bool lastIsMissing = false;
         bool lastGuiOpen = false;
         int lastDelayTenths = -1;
+        int lastSerialIconState = -1;
+        uint64_t lastRefreshStateRev = 0;
+        uint64_t lastRefreshSlotToken = 0;
+        int lastRefreshBpmX100 = -1;
+        bool lastRefreshBpmValid = false;
         juce::String lastTitleDisplay;
         juce::uint32 lastTitleColourArgb = 0;
         std::atomic<float>* rawMute = nullptr;
@@ -603,9 +566,13 @@ private:
     bool lastTopBarCanRedo = false;
     bool lastTopBarHasMidiMaps = false;
     uint64_t lastTopBarStateRev = 0;
+    uint64_t lastTopBarRigVer = 0;
     uint64_t lastTopBarMidiVer = 0;
+    uint64_t lastRailStateRev = 0;
+    uint64_t lastRailRigVer = 0;
+    int lastRailViewKey = -1;
+    uint64_t lastClapModRev = 0;
     uint64_t lastParamIndRev = 0;
-    bool lastHadClapMod = false;
     int dragReorderFromIndex = -1;
     int dragReorderTargetIndex = -1;
 

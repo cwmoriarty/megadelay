@@ -157,6 +157,8 @@ void DeletionPool::timerCallback()
 
 HostedSlot::~HostedSlot()
 {
+    if (aliveFlag != nullptr)
+        aliveFlag->store (false, std::memory_order_release);
     unload (nullptr);
 }
 
@@ -258,11 +260,19 @@ bool HostedSlot::loadPluginInstance (std::unique_ptr<juce::AudioPluginInstance> 
     newHandle->latencyListener->owner = newHandle.get();
     newHandle->latencyListener->onLatencyChanged = onLatencyChanged;
     newHandle->plugin->addListener (newHandle->latencyListener.get());
+   #if HAS_CLAP_JUCE_EXTENSIONS
+    megadelay::ClapHostPluginFormat::setRestartCallback (newHandle->plugin.get(), [this, flag = aliveFlag]
+    {
+        if (flag != nullptr && flag->load (std::memory_order_acquire))
+            prepare (currentSampleRate.load (std::memory_order_acquire), currentBlockSize.load (std::memory_order_acquire));
+    });
+   #endif
 
     const size_t memAfter = queryProcessMemoryBytes();
     const size_t rssDelta = (memAfter > memBefore) ? (memAfter - memBefore) : 0;
 
-    if (onPluginReplaced != nullptr && handle.load (std::memory_order_acquire) != nullptr)
+    // Unconditionally close any open editor window (handle may be temporarily parked during prepare()).
+    if (onPluginReplaced != nullptr)
         onPluginReplaced();
 
     LoadedPluginHandle* oldHandle = nullptr;
@@ -323,7 +333,7 @@ bool HostedSlot::loadPluginInstance (std::unique_ptr<juce::AudioPluginInstance> 
 
 void HostedSlot::unload (DeletionPool* deletionPool)
 {
-    if (onPluginReplaced != nullptr && handle.load (std::memory_order_acquire) != nullptr)
+    if (onPluginReplaced != nullptr)
         onPluginReplaced();
 
     LoadedPluginHandle* oldHandle = nullptr;
@@ -352,7 +362,7 @@ void HostedSlot::setMissingPlugin (const juce::PluginDescription& desc,
                                    const juce::MemoryBlock* savedState,
                                    DeletionPool* deletionPool)
 {
-    if (onPluginReplaced != nullptr && handle.load (std::memory_order_acquire) != nullptr)
+    if (onPluginReplaced != nullptr)
         onPluginReplaced();
 
     LoadedPluginHandle* oldHandle = nullptr;
@@ -387,9 +397,9 @@ void HostedSlot::swapWith (HostedSlot& other)
 
     jassert (juce::MessageManager::getInstance()->isThisTheMessageThread());
 
-    if (onPluginReplaced != nullptr && handle.load (std::memory_order_acquire) != nullptr)
+    if (onPluginReplaced != nullptr)
         onPluginReplaced();
-    if (other.onPluginReplaced != nullptr && other.handle.load (std::memory_order_acquire) != nullptr)
+    if (other.onPluginReplaced != nullptr)
         other.onPluginReplaced();
 
     // Acquire lifecycleLocks in pointer address order to guarantee deadlock freedom.
@@ -443,6 +453,16 @@ void HostedSlot::swapWith (HostedSlot& other)
 
 void HostedSlot::retireHandle (LoadedPluginHandle* oldHandle, DeletionPool* deletionPool)
 {
+    if (oldHandle != nullptr)
+    {
+        if (oldHandle->latencyListener != nullptr)
+            oldHandle->latencyListener->onLatencyChanged = nullptr;
+       #if HAS_CLAP_JUCE_EXTENSIONS
+        if (oldHandle->plugin != nullptr)
+            megadelay::ClapHostPluginFormat::setRestartCallback (oldHandle->plugin.get(), nullptr);
+       #endif
+    }
+
     if (deletionPool != nullptr)
     {
         deletionPool->retire (oldHandle, &activeReaders);
@@ -522,12 +542,10 @@ int HostedSlot::getLatencySamples() const noexcept
     if (handle.load (std::memory_order_acquire) == nullptr)
         return 0;
 
-    int lat = 0;
-    activeReaders.fetch_add (1, std::memory_order_seq_cst);
+    const ScopedReader guard (activeReaders);
     if (auto* current = handle.load (std::memory_order_seq_cst))
-        lat = current->latencySamples.load (std::memory_order_acquire);
-    activeReaders.fetch_sub (1, std::memory_order_release);
-    return lat;
+        return current->latencySamples.load (std::memory_order_acquire);
+    return 0;
 }
 
 double HostedSlot::getTailLengthSeconds() const noexcept
@@ -535,19 +553,17 @@ double HostedSlot::getTailLengthSeconds() const noexcept
     if (handle.load (std::memory_order_acquire) == nullptr)
         return 0.0;
 
-    double tail = 0.0;
-    activeReaders.fetch_add (1, std::memory_order_seq_cst);
+    const ScopedReader guard (activeReaders);
     if (auto* current = handle.load (std::memory_order_seq_cst))
-        tail = current->tailLengthSeconds.load (std::memory_order_acquire);
-    activeReaders.fetch_sub (1, std::memory_order_release);
-    return tail;
+        return current->tailLengthSeconds.load (std::memory_order_acquire);
+    return 0.0;
 }
 
 void HostedSlot::processAudio (juce::AudioBuffer<float>& stereoBuffer,
                                juce::MidiBuffer& scratchMidi,
                                juce::AudioPlayHead* playHead)
 {
-    activeReaders.fetch_add (1, std::memory_order_seq_cst);
+    const ScopedReader guard (activeReaders);
 
     if (auto* current = handle.load (std::memory_order_seq_cst))
     {
@@ -606,26 +622,21 @@ void HostedSlot::processAudio (juce::AudioBuffer<float>& stereoBuffer,
             }
         }
     }
-
-    activeReaders.fetch_sub (1, std::memory_order_release);
 }
 
 juce::AudioProcessorEditor* HostedSlot::createEditor()
 {
     const juce::ScopedLock lifeSl (lifecycleLock);
-    juce::AudioProcessorEditor* created = nullptr;
-    activeReaders.fetch_add (1, std::memory_order_seq_cst);
+    const ScopedReader guard (activeReaders);
     if (auto* current = handle.load (std::memory_order_seq_cst))
     {
         if (current->plugin != nullptr && current->plugin->hasEditor())
         {
             if (current->plugin->getActiveEditor() == nullptr)
-                created = current->plugin->createEditorAndMakeActive();
+                return current->plugin->createEditorAndMakeActive();
         }
     }
-    activeReaders.fetch_sub (1, std::memory_order_release);
-
-    return created;
+    return nullptr;
 }
 
 juce::String HostedSlot::getPluginName() const
@@ -651,17 +662,18 @@ bool HostedSlot::getState (juce::PluginDescription& outDesc, juce::MemoryBlock& 
     const juce::ScopedLock lifeSl (lifecycleLock);
     outChunk.reset();
     bool ok = false;
-    activeReaders.fetch_add (1, std::memory_order_seq_cst);
-    if (auto* current = handle.load (std::memory_order_seq_cst))
     {
-        if (current->plugin != nullptr)
+        const ScopedReader guard (activeReaders);
+        if (auto* current = handle.load (std::memory_order_seq_cst))
         {
-            outDesc = current->description;
-            current->plugin->getStateInformation (outChunk);
-            ok = true;
+            if (current->plugin != nullptr)
+            {
+                outDesc = current->description;
+                current->plugin->getStateInformation (outChunk);
+                ok = true;
+            }
         }
     }
-    activeReaders.fetch_sub (1, std::memory_order_release);
 
     if (! ok)
     {
@@ -681,7 +693,7 @@ std::vector<HostedSlot::HostedParamInfo> HostedSlot::getAutomatableParameters() 
 {
     const juce::ScopedLock lifeSl (lifecycleLock);
     std::vector<HostedParamInfo> result;
-    activeReaders.fetch_add (1, std::memory_order_seq_cst);
+    const ScopedReader guard (activeReaders);
 
     if (auto* current = handle.load (std::memory_order_seq_cst))
     {
@@ -703,7 +715,6 @@ std::vector<HostedSlot::HostedParamInfo> HostedSlot::getAutomatableParameters() 
         }
     }
 
-    activeReaders.fetch_sub (1, std::memory_order_release);
     return result;
 }
 
@@ -734,7 +745,7 @@ void HostedSlot::applyMacroToParameter (int targetParamIndex, float macroNormali
     const float outVal = juce::jlimit (0.0f, 1.0f, lo + clampedMacro * (hi - lo));
 
     const juce::ScopedLock lifeSl (lifecycleLock);
-    activeReaders.fetch_add (1, std::memory_order_seq_cst);
+    const ScopedReader guard (activeReaders);
 
     if (auto* current = handle.load (std::memory_order_seq_cst))
     {
@@ -766,13 +777,6 @@ void HostedSlot::applyMacroToParameter (int targetParamIndex, float macroNormali
                 chosen->setValueNotifyingHost (outVal);
         }
     }
-
-    activeReaders.fetch_sub (1, std::memory_order_release);
-}
-
-void HostedSlot::applyMacroToPrimaryParameter (float normalizedValue)
-{
-    applyMacroToParameter (-1, normalizedValue, 0.0f, 1.0f);
 }
 
 bool HostedSlot::applyModulationToParameter (int targetParamIndex, float modOffsetNormalized)
@@ -780,7 +784,7 @@ bool HostedSlot::applyModulationToParameter (int targetParamIndex, float modOffs
    #if HAS_CLAP_JUCE_EXTENSIONS
     bool applied = false;
     const juce::ScopedLock lifeSl (lifecycleLock);
-    activeReaders.fetch_add (1, std::memory_order_seq_cst);
+    const ScopedReader guard (activeReaders);
 
     if (auto* current = handle.load (std::memory_order_seq_cst))
     {
@@ -810,7 +814,6 @@ bool HostedSlot::applyModulationToParameter (int targetParamIndex, float modOffs
         }
     }
 
-    activeReaders.fetch_sub (1, std::memory_order_release);
     return applied;
    #else
     (void) targetParamIndex;

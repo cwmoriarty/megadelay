@@ -81,6 +81,8 @@ private:
     LazyAudioBuffer ring;
     std::array<float, 2> steedHp { 0.0f, 0.0f };
     std::array<float, 2> steedLp { 0.0f, 0.0f };
+    float cachedSteedHpC = 0.02f;
+    float cachedSteedLpC = 0.59f;
     StereoBiquad rs127Bell;
 };
 
@@ -352,9 +354,11 @@ private:
     LazyAudioBuffer ringL; // kMaxCombVoices x ringSize
     LazyAudioBuffer ringR; // kMaxCombVoices x ringSize
     int ringSize = 4096;
+    int ringMask = 4095;
     int writeIdx = 0;
     int lastVoiceCount = 1;
     float smoothedVoiceScale = 1.0f;
+    float cachedScaleSlew = 0.0026f;
     std::array<std::array<float, 2>, kMaxCombVoices> prevDelayed {};
     std::array<std::array<float, 2>, kMaxCombVoices> dcX1 {};
     std::array<std::array<float, 2>, kMaxCombVoices> dcY1 {};
@@ -420,6 +424,8 @@ private:
     int tankWrite = 0;
     std::array<float, 2> springHp { 0.0f, 0.0f };
     std::array<float, 2> springLp { 0.0f, 0.0f };
+    float cachedSpringHpC = 0.02f;
+    float cachedSpringLpC = 0.44f;
 
     LazyAudioBuffer ensRing;
     int ensLen = 2048;
@@ -541,6 +547,8 @@ private:
     std::array<StereoHilbertShifter, kMaxTaps> tapHilbert;
     std::array<double, kMaxTaps> tonePhase {};
     std::array<float, kMaxTaps> toneEnv {};
+    float cachedToneAtt = 0.995f;
+    float cachedToneRel = 0.9998f;
     int tapCombLen = 2048; // Power-of-2 scaled with sampleRate (2048 @ 48k, 4096 @ 96k, 8192 @ 192k)
     LazyAudioBuffer tapCombL; // kMaxTaps x tapCombLen
     LazyAudioBuffer tapCombR;

@@ -70,7 +70,6 @@ public:
 
     bool isScanning() const noexcept { return scanning.load (std::memory_order_acquire); }
     bool hasFinished() const noexcept { return finished.load (std::memory_order_acquire); }
-    bool isUsingOutOfProcessHelper() const noexcept { return helperFound; }
     float getProgress() const noexcept;
     int getTotalCount() const noexcept { return totalItems.load (std::memory_order_acquire); }
     int getCompletedCount() const noexcept { return completedItems.load (std::memory_order_acquire); }

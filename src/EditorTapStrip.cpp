@@ -137,9 +137,6 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
     delayReadoutLabel.setInterceptsMouseClicks (false, false);
     addAndMakeVisible (delayReadoutLabel);
 
-    configureSmallLabel (pluginNameLabel, juce::Justification::centred, 11.0f, juce::Colour (kTextMuted));
-    pluginNameLabel.setVisible (false);
-
     configureActionButton (pluginActionBtn);
     pluginActionBtn.setTooltip ("Load tap plugin");
     pluginActionBtn.onClick = [this] { triggerLoadOrClear(); };
@@ -877,7 +874,6 @@ void MegaDelayEditor::TapStrip::setFxExpanded (bool expanded)
 void MegaDelayEditor::TapStrip::setRowMode (bool isRowMode)
 {
     rowMode = isRowMode;
-    pluginNameLabel.setVisible (false);
     pitchLabel.setVisible (fxExpanded && rowMode);
     bandLabel.setVisible (fxExpanded && rowMode);
     msLabel.setVisible (fxExpanded && rowMode);
@@ -1316,9 +1312,35 @@ void MegaDelayEditor::TapStrip::refreshDynamicState (bool guiWindowOpen)
 {
     const bool firstRun = (lastDelayTenths < 0);
     const auto& slot = proc.getSlot (index);
+    const uint64_t stateRev = proc.getStateRevision();
+    const uint64_t slotTok = slot.getInstanceToken();
     const bool hasPlugin = slot.hasInstance();
     const bool isMissing = ! hasPlugin && slot.isMissing();
     const bool nowSleeping = proc.getTap (index).isSleeping();
+    const bool bpmValid = proc.hasValidHostBpm();
+    const int bpmX100 = bpmValid ? juce::roundToInt (proc.getActiveHostBpm() * 100.0) : -1;
+
+    if (fxBayActive)
+        resourceMeter.updateMetrics (index, proc.getTapCpuPercent (index), proc.getTapMemoryBytes (index));
+
+    if (! firstRun
+        && stateRev == lastRefreshStateRev
+        && slotTok == lastRefreshSlotToken
+        && hasPlugin == lastHasPlugin
+        && isMissing == lastIsMissing
+        && nowSleeping == sleepingState
+        && guiWindowOpen == lastGuiOpen
+        && bpmValid == lastRefreshBpmValid
+        && bpmX100 == lastRefreshBpmX100)
+    {
+        return;
+    }
+
+    lastRefreshStateRev = stateRev;
+    lastRefreshSlotToken = slotTok;
+    lastRefreshBpmValid = bpmValid;
+    lastRefreshBpmX100 = bpmX100;
+
     const bool nowMuted = (rawMute != nullptr) && (rawMute->load (std::memory_order_relaxed) > 0.5f);
 
     if (nowSleeping != sleepingState || nowMuted != mutedState || hasPlugin != lastHasPlugin || isMissing != lastIsMissing)
@@ -1335,8 +1357,6 @@ void MegaDelayEditor::TapStrip::refreshDynamicState (bool guiWindowOpen)
         lastDelayTenths = delayTenths;
         delayReadoutLabel.setText (juce::String (ms, 1) + " MS", juce::dontSendNotification);
     }
-    if (fxBayActive)
-        resourceMeter.updateMetrics (index, proc.getTapCpuPercent (index), proc.getTapMemoryBytes (index));
 
     const auto name = slot.getPluginName();
     const auto missingName = isMissing ? slot.getMissingPluginName() : juce::String();
@@ -1433,12 +1453,13 @@ void MegaDelayEditor::TapStrip::refreshDynamicState (bool guiWindowOpen)
     if (index > 0)
     {
         const bool isSerial = proc.getTapSerialBlend (index) >= 0.5f;
+        const int serialState = isSerial ? 1 : 0;
         if (sourceBtn.getToggleState() != isSerial)
             sourceBtn.setToggleState (isSerial, juce::dontSendNotification);
-        const char* wantedIcon = isSerial ? "route_serial" : "route_parallel";
-        if (sourceBtn.getProperties()["chickletIcon"].toString() != wantedIcon)
+        if (lastSerialIconState != serialState)
         {
-            sourceBtn.getProperties().set ("chickletIcon", wantedIcon);
+            lastSerialIconState = serialState;
+            sourceBtn.getProperties().set ("chickletIcon", isSerial ? "route_serial" : "route_parallel");
             sourceBtn.repaint();
         }
     }
@@ -1446,6 +1467,7 @@ void MegaDelayEditor::TapStrip::refreshDynamicState (bool guiWindowOpen)
 
 void MegaDelayEditor::TapStrip::triggerLoadOrClear()
 {
+    ++badgeClickToken;
     const auto& slot = proc.getSlot (index);
     if (slot.hasInstance() || slot.isMissing())
     {

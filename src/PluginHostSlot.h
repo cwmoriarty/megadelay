@@ -122,10 +122,18 @@ public:
     std::vector<HostedParamInfo> getAutomatableParameters() const;
     juce::String getMacroTargetLabel (int targetParamIndex) const;
     void applyMacroToParameter (int targetParamIndex, float macroNormalized, float minRange = 0.0f, float maxRange = 1.0f);
-    void applyMacroToPrimaryParameter (float normalizedValue);
     bool applyModulationToParameter (int targetParamIndex, float modOffsetNormalized);
 
 private:
+    struct ScopedReader final
+    {
+        std::atomic<int>& counter;
+        explicit ScopedReader (std::atomic<int>& c) noexcept : counter (c) { counter.fetch_add (1, std::memory_order_seq_cst); }
+        ~ScopedReader() noexcept { counter.fetch_sub (1, std::memory_order_release); }
+        ScopedReader (const ScopedReader&) = delete;
+        ScopedReader& operator= (const ScopedReader&) = delete;
+    };
+
     // Serializes non-audio lifecycle methods (load/unload/swap/prepare/release/state/editor/params).
     // NEVER acquired inside processAudio(). Lock order: lifecycleLock before metaLock.
     mutable juce::CriticalSection lifecycleLock;
@@ -145,6 +153,7 @@ private:
     std::atomic<double> currentSampleRate { 44100.0 };
     std::atomic<int> currentBlockSize { 512 };
     std::atomic<bool> hasPreparedRate { false };
+    std::shared_ptr<std::atomic<bool>> aliveFlag { std::make_shared<std::atomic<bool>> (true) };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (HostedSlot)
 };

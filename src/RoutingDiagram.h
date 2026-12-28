@@ -102,6 +102,7 @@ private:
         std::array<int, kNumTaps> order {};
     };
 
+    const std::array<TapLayoutInfo, kNumTaps>& ensureLayoutCache() const noexcept;
     void computeLayout (std::array<TapLayoutInfo, kNumTaps>& outLayout,
                         int& outActiveCount,
                         int& outChainCount,
@@ -198,6 +199,8 @@ private:
     std::array<TapRawPtrs, kNumTaps> tapRaw {};
 
     mutable std::array<TapLayoutInfo, kNumTaps> cachedLayout {};
+    mutable std::array<juce::String, kNumTaps> cachedTapTitles {};
+    mutable juce::Path cachedTapePath;
     mutable int cachedActiveCount = 0;
     mutable int cachedChainCount = 0;
     mutable float cachedMaxDelayMs = 500.0f;

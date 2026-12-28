@@ -6,18 +6,48 @@
 
 namespace
 {
-inline float readRaw (MegaDelayProcessor& proc, const char* id, float fallback = 0.0f) noexcept
+inline float loadRaw (const std::atomic<float>* ptr, float fallback = 0.0f) noexcept
 {
-    if (auto* p = proc.getAPVTS().getRawParameterValue (id))
-        return p->load (std::memory_order_relaxed);
-    return fallback;
+    return ptr != nullptr ? ptr->load (std::memory_order_relaxed) : fallback;
 }
 
-inline int readRawInt (MegaDelayProcessor& proc, const char* id, int fallback = 0) noexcept
+inline int loadRawInt (const std::atomic<float>* ptr, int fallback = 0) noexcept
 {
-    if (auto* p = proc.getAPVTS().getRawParameterValue (id))
-        return juce::roundToInt (p->load (std::memory_order_relaxed));
-    return fallback;
+    return ptr != nullptr ? juce::roundToInt (ptr->load (std::memory_order_relaxed)) : fallback;
+}
+
+double parseMidiNoteText (const juce::String& raw) noexcept
+{
+    const auto s = raw.trim().toUpperCase();
+    if (s.isEmpty())
+        return 60.0;
+    // Allow plain MIDI note numbers (e.g. "60")
+    if (s[0] >= '0' && s[0] <= '9')
+        return juce::jlimit (0.0, 127.0, static_cast<double> (s.getIntValue()));
+
+    int semi = -1;
+    switch (s[0])
+    {
+        case 'C': semi = 0;  break;
+        case 'D': semi = 2;  break;
+        case 'E': semi = 4;  break;
+        case 'F': semi = 5;  break;
+        case 'G': semi = 7;  break;
+        case 'A': semi = 9;  break;
+        case 'B': semi = 11; break;
+        default: return 60.0;
+    }
+    int pos = 1;
+    if (pos < s.length())
+    {
+        if (s[pos] == '#')      { ++semi; ++pos; }
+        else if (s[pos] == 'B') { --semi; ++pos; }
+    }
+    const auto octStr = s.substring (pos).trim();
+    if (octStr.isEmpty())
+        return 60.0;
+    const int oct = octStr.getIntValue();
+    return juce::jlimit (0.0, 127.0, static_cast<double> ((oct + 1) * 12 + semi));
 }
 
 enum class ValFmt
@@ -106,7 +136,7 @@ void applySliderFormatting (juce::Slider& s, ValFmt fmt)
             break;
         case ValFmt::MidiNote:
             s.textFromValueFunction = [] (double v) { return midiNoteName (juce::roundToInt (v)); };
-            s.valueFromTextFunction = [] (const juce::String& t) { return static_cast<double> (t.getIntValue()); };
+            s.valueFromTextFunction = [] (const juce::String& t) { return parseMidiNoteText (t); };
             break;
         case ValFmt::TapIndex:
             s.textFromValueFunction = [] (double v) { return "T" + juce::String (juce::roundToInt (v) + 1); };
@@ -167,13 +197,19 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
-        if (e.mods.isLeftButtonDown() && ! e.mods.isPopupMenu())
-            setHeld (true);
+        if (e.mods.isPopupMenu() || ! e.mods.isLeftButtonDown())
+            return;
+        setHeld (true);
         juce::TextButton::mouseDown (e);
     }
 
     void mouseUp (const juce::MouseEvent& e) override
     {
+        if (e.mods.isPopupMenu())
+        {
+            setHeld (false);
+            return;
+        }
         setHeld (false);
         juce::TextButton::mouseUp (e);
     }
@@ -206,7 +242,7 @@ public:
         configureSmallLabel (*lbl, juce::Justification::centredLeft, 10.0f, juce::Colour (kTextSecond));
         addAndMakeVisible (*lbl);
 
-        auto sl = std::make_unique<juce::Slider>();
+        auto sl = std::make_unique<MidiLearnSlider>();
         addAndMakeVisible (*sl);
         configureLinearSlider (*sl, juce::Slider::LinearHorizontal, 56, 20);
         sl->setTooltip (tooltip);
@@ -278,7 +314,7 @@ public:
 
         for (const auto& sp : specs)
         {
-            auto btn = std::make_unique<juce::TextButton> (sp.text);
+            auto btn = std::make_unique<MidiLearnButton> (sp.text);
             configureToggleTextButton (*btn, sp.ledColour != 0 ? juce::Colour (sp.ledColour) : juce::Colour (kAccentGreen));
             btn->setTooltip (sp.tooltip);
             addAndMakeVisible (*btn);
@@ -392,15 +428,19 @@ public:
         btnA->getProperties().set ("chickletLedColour", static_cast<int> (kAccentGreen));
         btnA->getProperties().set ("chickletLedOn", proc.hasMorphSnapshot (0));
         btnA->setTooltip ("Store snapshot A");
-        btnA->onClick = [this, b = btnA.get()]
+        juce::Component::SafePointer<juce::TextButton> safeBtnA (btnA.get());
+        btnA->onClick = [this, safeBtnA]
         {
             proc.captureMorphSnapshot (0);
-            b->getProperties().set ("chickletLedOn", true);
-            b->repaint();
+            if (safeBtnA != nullptr)
+            {
+                safeBtnA->getProperties().set ("chickletLedOn", true);
+                safeBtnA->repaint();
+            }
         };
         addAndMakeVisible (*btnA);
 
-        auto sl = std::make_unique<juce::Slider>();
+        auto sl = std::make_unique<MidiLearnSlider>();
         addAndMakeVisible (*sl);
         configureLinearSlider (*sl, juce::Slider::LinearHorizontal, 50, 20);
         sl->setTooltip ("Morph A to B");
@@ -415,11 +455,15 @@ public:
         btnB->getProperties().set ("chickletLedColour", static_cast<int> (kAccentGreen));
         btnB->getProperties().set ("chickletLedOn", proc.hasMorphSnapshot (1));
         btnB->setTooltip ("Store snapshot B");
-        btnB->onClick = [this, b = btnB.get()]
+        juce::Component::SafePointer<juce::TextButton> safeBtnB (btnB.get());
+        btnB->onClick = [this, safeBtnB]
         {
             proc.captureMorphSnapshot (1);
-            b->getProperties().set ("chickletLedOn", true);
-            b->repaint();
+            if (safeBtnB != nullptr)
+            {
+                safeBtnB->getProperties().set ("chickletLedOn", true);
+                safeBtnB->repaint();
+            }
         };
         addAndMakeVisible (*btnB);
 
@@ -449,6 +493,15 @@ public:
             if (std::abs (grDb - duckGrDb) > 0.08f)
             {
                 duckGrDb = grDb;
+                if (duckSliderRowIndex >= 0 && duckSliderRowIndex < static_cast<int> (rows.size()))
+                {
+                    if (auto* sl = rows[static_cast<size_t> (duckSliderRowIndex)].control)
+                    {
+                        const auto sb = sl->getBounds();
+                        repaint (sb.getX(), sb.getBottom() - 4, sb.getWidth(), 6);
+                        return;
+                    }
+                }
                 repaint();
             }
         };
@@ -476,9 +529,14 @@ public:
         return h + 6;
     }
 
+    bool evaluateActive() const noexcept
+    {
+        return isActiveFn != nullptr && isActiveFn();
+    }
+
     void refreshActiveLed()
     {
-        const bool nowActive = isActiveFn != nullptr && isActiveFn();
+        const bool nowActive = evaluateActive();
         if (nowActive != cachedActive)
         {
             cachedActive = nowActive;
@@ -626,7 +684,10 @@ private:
 class ToneModView::PageCanvas : public juce::Component
 {
 public:
-    explicit PageCanvas (int preferredColumns) : prefCols (preferredColumns) {}
+    explicit PageCanvas (int preferredColumns) : prefCols (preferredColumns)
+    {
+        setOpaque (true);
+    }
 
     RackCard* addCard (std::unique_ptr<RackCard> card)
     {
@@ -634,6 +695,14 @@ public:
         addAndMakeVisible (*raw);
         cards.push_back (std::move (card));
         return raw;
+    }
+
+    bool isAnyCardActive() const noexcept
+    {
+        for (const auto& c : cards)
+            if (c != nullptr && c->evaluateActive())
+                return true;
+        return false;
     }
 
     void refreshLeds()
@@ -692,6 +761,7 @@ private:
 ToneModView::ToneModView (MegaDelayEditor& ownerEditor, MegaDelayProcessor& processor)
     : editor (ownerEditor), proc (processor)
 {
+    setOpaque (true);
     viewport.setScrollBarsShown (true, false);
     viewport.setScrollBarThickness (8);
     addAndMakeVisible (viewport);
@@ -737,14 +807,25 @@ void ToneModView::lookAndFeelChanged()
             p->setLookAndFeel (lf);
 }
 
+void ToneModView::refreshThemeColours()
+{
+    for (auto& p : pages)
+        if (p != nullptr)
+            refreshThemeColoursRecursive (*p);
+}
+
 void ToneModView::buildCorePage (PageCanvas& page)
 {
+    auto& apvts = proc.getAPVTS();
+    auto raw = [&apvts] (const char* id) noexcept { return apvts.getRawParameterValue (id); };
+
     // Card 1: Grid & Tap Shape
-    auto* grid = page.addCard (std::make_unique<RackCard> (editor, proc, "Grid & Shape", [this]
+    auto* grid = page.addCard (std::make_unique<RackCard> (editor, proc, "Grid & Shape",
+        [this, pSp = raw ("spacingMode"), pTap = raw ("taper"), pDrg = raw ("drag")]
     {
-        return readRawInt (proc, "spacingMode") != 0
-            || std::abs (readRaw (proc, "taper")) > 0.01f
-            || std::abs (readRaw (proc, "drag")) > 0.01f
+        return loadRawInt (pSp) != 0
+            || std::abs (loadRaw (pTap)) > 0.01f
+            || std::abs (loadRaw (pDrg)) > 0.01f
             || proc.hasActiveTapShapeSettings();
     }));
     grid->addChoice ("Grid", "spacingMode", "Tap rhythm spacing");
@@ -759,19 +840,23 @@ void ToneModView::buildCorePage (PageCanvas& page)
     grid->addSlider ("Depth", "accentDepth", ValFmt::Percent, "Accent curve depth");
 
     // Card 2: Preamp & DAC (+ consolidated BBD Stages & Fuzz)
-    auto* color = page.addCard (std::make_unique<RackCard> (editor, proc, "Preamp & DAC", [this]
+    auto* color = page.addCard (std::make_unique<RackCard> (editor, proc, "Preamp & DAC",
+        [pPre = raw ("preampModel"), pDrv = raw ("preampDrive"), pSwl = raw ("inputSwell"),
+         pDac = raw ("dacModel"), pClk = raw ("clockMult"), pEra = raw ("eraMode"),
+         pBbd = raw ("bbdStages"), pBld = raw ("bbdClockBleed"), pCmp = raw ("companderOn"),
+         pFuz = raw ("masterFuzz"), pHq = raw ("hqMode")]
     {
-        return readRawInt (proc, "preampModel") != 0
-            || readRaw (proc, "preampDrive") > 0.01f
-            || readRaw (proc, "inputSwell") > 0.01f
-            || readRawInt (proc, "dacModel") != 0
-            || readRawInt (proc, "clockMult") != 0
-            || readRawInt (proc, "eraMode", 0) != 0
-            || readRawInt (proc, "bbdStages") != 0
-            || readRaw (proc, "bbdClockBleed") > 0.01f
-            || readRaw (proc, "companderOn") > 0.5f
-            || readRaw (proc, "masterFuzz") > 0.01f
-            || readRaw (proc, "hqMode") > 0.5f;
+        return loadRawInt (pPre) != 0
+            || loadRaw (pDrv) > 0.01f
+            || loadRaw (pSwl) > 0.01f
+            || loadRawInt (pDac) != 0
+            || loadRawInt (pClk) != 0
+            || loadRawInt (pEra) != 0
+            || loadRawInt (pBbd) != 0
+            || loadRaw (pBld) > 0.01f
+            || loadRaw (pCmp) > 0.5f
+            || loadRaw (pFuz) > 0.01f
+            || loadRaw (pHq) > 0.5f;
     }));
     color->addChoice ("Preamp", "preampModel", "Analog preamp model");
     color->addSlider ("Drive", "preampDrive", ValFmt::Percent, "Preamp drive amount");
@@ -790,12 +875,13 @@ void ToneModView::buildCorePage (PageCanvas& page)
     });
 
     // Card 3: Dynamics & Timing
-    auto* dyn = page.addCard (std::make_unique<RackCard> (editor, proc, "Dynamics & Timing", [this]
+    auto* dyn = page.addCard (std::make_unique<RackCard> (editor, proc, "Dynamics & Timing",
+        [this, pDck = raw ("duck"), pFbc = raw ("fbComp"), pFrz = raw ("freeze"), pOff = raw ("delayOff")]
     {
-        return readRaw (proc, "duck") > 0.01f
-            || readRaw (proc, "fbComp") > 0.5f
-            || readRaw (proc, "freeze") > 0.5f
-            || readRaw (proc, "delayOff") > 0.5f
+        return loadRaw (pDck) > 0.01f
+            || loadRaw (pFbc) > 0.5f
+            || loadRaw (pFrz) > 0.5f
+            || loadRaw (pOff) > 0.5f
             || proc.hasActiveTempoSettings();
     }));
     dyn->addDuckSlider (updateDuckGrFn);
@@ -820,16 +906,19 @@ void ToneModView::buildCorePage (PageCanvas& page)
     });
 
     // Card 4: Output, Stereo & Macros
-    auto* out = page.addCard (std::make_unique<RackCard> (editor, proc, "Output, Stereo & Macros", [this]
+    auto* out = page.addCard (std::make_unique<RackCard> (editor, proc, "Output, Stereo & Macros",
+        [this, pOut = raw ("outGainDb"), pBm = raw ("bassMonoHz"), pSt = raw ("stereoMode"),
+         pWid = raw ("stereoWidth"), pRat = raw ("stereoRatio"), pSpr = raw ("stereoSpreadMs"),
+         pXov = raw ("xoverMode"), pMac = raw ("vstMacro")]
     {
-        return std::abs (readRaw (proc, "outGainDb")) > 0.05f
-            || readRaw (proc, "bassMonoHz") > 1.0f
-            || readRawInt (proc, "stereoMode") != 0
-            || std::abs (readRaw (proc, "stereoWidth", 1.0f) - 1.0f) > 0.02f
-            || std::abs (readRaw (proc, "stereoRatio", 1.0f) - 1.0f) > 0.01f
-            || readRaw (proc, "stereoSpreadMs") > 0.1f
-            || readRawInt (proc, "xoverMode") != 0
-            || readRaw (proc, "vstMacro") > 0.01f
+        return std::abs (loadRaw (pOut)) > 0.05f
+            || loadRaw (pBm) > 1.0f
+            || loadRawInt (pSt) != 0
+            || std::abs (loadRaw (pWid, 1.0f) - 1.0f) > 0.02f
+            || std::abs (loadRaw (pRat, 1.0f) - 1.0f) > 0.01f
+            || std::abs (loadRaw (pSpr)) > 0.1f
+            || loadRawInt (pXov) != 0
+            || loadRaw (pMac) > 0.01f
             || proc.hasActiveGlobalInserts();
     }));
     out->addSlider ("Output Trim", "outGainDb", ValFmt::Db, "Master output gain");
@@ -851,15 +940,20 @@ void ToneModView::buildCorePage (PageCanvas& page)
 
 void ToneModView::buildTapeSpacePage (PageCanvas& page)
 {
+    auto& apvts = proc.getAPVTS();
+    auto raw = [&apvts] (const char* id) noexcept { return apvts.getRawParameterValue (id); };
+
     // Card 1: Tape Wear & Degrade
-    auto* wear = page.addCard (std::make_unique<RackCard> (editor, proc, "Tape Wear", [this]
+    auto* wear = page.addCard (std::make_unique<RackCard> (editor, proc, "Tape Wear",
+        [this, pDrp = raw ("tapeDropouts"), pDst = raw ("tapeDust"), pOvd = raw ("overdubWear"),
+         pInr = raw ("motorInertia"), pBrk = raw ("brokenTapAmt")]
     {
         return proc.hasActiveWearSettings()
-            || readRaw (proc, "tapeDropouts") > 0.01f
-            || readRaw (proc, "tapeDust") > 0.01f
-            || readRaw (proc, "overdubWear") > 0.01f
-            || readRaw (proc, "motorInertia") > 0.01f
-            || readRaw (proc, "brokenTapAmt") > 0.01f;
+            || loadRaw (pDrp) > 0.01f
+            || loadRaw (pDst) > 0.01f
+            || loadRaw (pOvd) > 0.01f
+            || loadRaw (pInr) > 0.01f
+            || loadRaw (pBrk) > 0.01f;
     }));
     wear->addSlider ("Tape Age", "tapeAge", ValFmt::Percent, "Tape oxide aging");
     wear->addSlider ("Drive Noise", "driveNoise", ValFmt::Percent, "Preamp analog hiss");
@@ -876,15 +970,19 @@ void ToneModView::buildTapeSpacePage (PageCanvas& page)
     wear->addSlider ("Broken Tap", "brokenTapAmt", ValFmt::Percent, "Aged tap loss");
 
     // Card 2: Studio Tape & ADT (consolidated Satin Tape + Abbey Road ADT + Cooper Waveguide)
-    auto* studio = page.addCard (std::make_unique<RackCard> (editor, proc, "Studio Tape & ADT", [this]
+    auto* studio = page.addCard (std::make_unique<RackCard> (editor, proc, "Studio Tape & ADT",
+        [pIps = raw ("satinIps"), pAz = raw ("satinAzimuthMs"), pXt = raw ("satinCrosstalk"),
+         pDlb = raw ("satinDolbyA"), pAdt = raw ("adtEnable"), pSt = raw ("steedEqAmt"),
+         pCm = raw ("cooperMode"), pCmx = raw ("cooperMix"), pLp = raw ("loopTopology")]
     {
-        return readRawInt (proc, "satinIps") != 0
-            || std::abs (readRaw (proc, "satinAzimuthMs")) > 0.01f
-            || readRaw (proc, "satinCrosstalk") > 0.01f
-            || readRaw (proc, "satinDolbyA") > 0.5f
-            || readRaw (proc, "adtEnable") > 0.5f
-            || (readRawInt (proc, "cooperMode") > 0 && readRaw (proc, "cooperMix") > 0.01f)
-            || readRawInt (proc, "loopTopology") != 0;
+        return loadRawInt (pIps) != 0
+            || std::abs (loadRaw (pAz)) > 0.01f
+            || loadRaw (pXt) > 0.01f
+            || loadRaw (pDlb) > 0.5f
+            || loadRaw (pAdt) > 0.5f
+            || loadRaw (pSt) > 0.01f
+            || (loadRawInt (pCm) > 0 && loadRaw (pCmx) > 0.01f)
+            || loadRawInt (pLp) != 0;
     }));
     studio->addChoice ("Deck Speed", "satinIps", "Studio tape speed");
     studio->addSlider ("Azimuth", "satinAzimuthMs", ValFmt::Ms, "Head azimuth skew");
@@ -902,15 +1000,25 @@ void ToneModView::buildTapeSpacePage (PageCanvas& page)
     studio->addSlider ("Pipe Mix", "cooperMix", ValFmt::Percent, "Acoustic tube blend");
     studio->addChoice ("FX Loop", "loopTopology", "Insert loop topology");
 
-    // Card 3: Tone, Diffusion & Spring
-    auto* space = page.addCard (std::make_unique<RackCard> (editor, proc, "Tone & Space", [this]
+    // Card 3: Tone, Diffusion & Spring (own card parameters only — zero cross-tab false LEDs)
+    auto* space = page.addCard (std::make_unique<RackCard> (editor, proc, "Tone & Space",
+        [pTilt = raw ("tiltEqDb"), pEqG = raw ("fbEqGainDb"), pPol = raw ("fbPolarity"),
+         pXfb = raw ("crossFeedback"), pDens = raw ("echoDensity"), pDSz = raw ("diffSize"),
+         pSpM = raw ("springMode"), pSpA = raw ("springAmt"), pEns = raw ("tubeEnsembleAmt"),
+         pSlm = raw ("slurmAmt"), pGh = raw ("ghostAmt"), pMg = raw ("magicAmt"), pPh = raw ("wetPhaseMode")]
     {
-        return proc.hasActiveToneSettings()
-            || readRaw (proc, "echoDensity") > 0.01f
-            || (readRawInt (proc, "springMode") > 0 && readRaw (proc, "springAmt") > 0.01f)
-            || readRaw (proc, "tubeEnsembleAmt") > 0.01f
-            || readRaw (proc, "ghostAmt") > 0.01f
-            || readRaw (proc, "magicAmt") > 0.01f;
+        return std::abs (loadRaw (pTilt)) > 0.05f
+            || std::abs (loadRaw (pEqG)) > 0.05f
+            || std::abs (loadRaw (pPol, 1.0f) - 1.0f) > 0.01f
+            || loadRaw (pXfb) > 0.01f
+            || loadRaw (pDens) > 0.01f
+            || std::abs (loadRaw (pDSz, 1.0f) - 1.0f) > 0.01f
+            || (loadRawInt (pSpM) > 0 && loadRaw (pSpA) > 0.01f)
+            || loadRaw (pEns) > 0.01f
+            || loadRaw (pSlm) > 0.01f
+            || loadRaw (pGh) > 0.01f
+            || loadRaw (pMg) > 0.01f
+            || loadRawInt (pPh) != 0;
     }));
     space->addSlider ("Tilt EQ", "tiltEqDb", ValFmt::Db, "Warm dark tilt");
     space->addSlider ("FB EQ Freq", "fbEqFreq", ValFmt::Hz, "Feedback EQ frequency");
@@ -934,12 +1042,16 @@ void ToneModView::buildTapeSpacePage (PageCanvas& page)
 
 void ToneModView::buildModPitchPage (PageCanvas& page)
 {
+    auto& apvts = proc.getAPVTS();
+    auto raw = [&apvts] (const char* id) noexcept { return apvts.getRawParameterValue (id); };
+
     // Card 1: Clock Modulation
-    auto* clk = page.addCard (std::make_unique<RackCard> (editor, proc, "Clock Mod", [this]
+    auto* clk = page.addCard (std::make_unique<RackCard> (editor, proc, "Clock Mod",
+        [this, pLDiv = raw ("leftClockDiv"), pRDiv = raw ("rightClockDiv")]
     {
         return proc.hasActiveClockModSettings()
-            || readRawInt (proc, "leftClockDiv", 3) != 3
-            || readRawInt (proc, "rightClockDiv", 3) != 3;
+            || loadRawInt (pLDiv, 3) != 3
+            || loadRawInt (pRDiv, 3) != 3;
     }));
     clk->addChoice ("Wave", "clockModWave", "Clock modulation wave");
     clk->addSlider ("Shape", "clockModShape", ValFmt::Percent, "Waveform symmetry skew");
@@ -955,21 +1067,25 @@ void ToneModView::buildModPitchPage (PageCanvas& page)
     clk->addChoice ("Right Div", "rightClockDiv", "Right clock divider");
 
     // Card 2: Sweep, AutoPan & Spectral Mod
-    auto* motion = page.addCard (std::make_unique<RackCard> (editor, proc, "Sweep & Motion", [this]
+    auto* motion = page.addCard (std::make_unique<RackCard> (editor, proc, "Sweep & Motion",
+        [pSwp = raw ("sweepDepth"), pAp = raw ("autopanDepth"), pRp = raw ("recPanAmt"),
+         pEnvT = raw ("envFollowTarget"), pEnvD = raw ("envFollowDepth"), pEw = raw ("envWarpAmt"),
+         pSm = raw ("spectralModMode"), pSd = raw ("spectralModDepth"),
+         pPm = raw ("psModMode"), pPd = raw ("psModDepth")]
     {
-        return readRaw (proc, "sweepDepth") > 0.01f
-            || readRaw (proc, "autopanDepth") > 0.01f
-            || readRaw (proc, "recPanAmt") > 0.01f
-            || readRaw (proc, "envFollowDepth") > 0.01f
-            || readRaw (proc, "envWarpAmt") > 0.01f
-            || (readRawInt (proc, "spectralModMode") > 0 && readRaw (proc, "spectralModDepth") > 0.01f)
-            || (readRawInt (proc, "psModMode") > 0 && readRaw (proc, "psModDepth") > 0.01f);
+        return loadRaw (pSwp) > 0.01f
+            || loadRaw (pAp) > 0.01f
+            || std::abs (loadRaw (pRp)) > 0.01f
+            || (loadRawInt (pEnvT) != 0 && std::abs (loadRaw (pEnvD)) > 0.01f)
+            || loadRaw (pEw) > 0.01f
+            || (loadRawInt (pSm) > 0 && loadRaw (pSd) > 0.01f)
+            || (loadRawInt (pPm) > 0 && loadRaw (pPd) > 0.01f);
     }));
     motion->addSlider ("Sweep Rate", "sweepRateHz", ValFmt::LfoHz, "Filter sweep speed");
     motion->addSlider ("Sweep Depth", "sweepDepth", ValFmt::Percent, "Filter sweep range");
     motion->addSlider ("AutoPan Rate", "autopanRateHz", ValFmt::LfoHz, "Stereo autopan rate");
     motion->addSlider ("AutoPan Depth", "autopanDepth", ValFmt::Percent, "Stereo autopan depth");
-    motion->addSlider ("Rec Pan", "recPanAmt", ValFmt::Percent, "Recursive feedback pan");
+    motion->addSlider ("Rec Pan", "recPanAmt", ValFmt::SignedPercent, "Recursive feedback pan");
     motion->addChoice ("Env Target", "envFollowTarget", "Envelope follower target");
     motion->addSlider ("Env Depth", "envFollowDepth", ValFmt::SignedPercent, "Envelope follower depth");
     motion->addSlider ("Tape Warp", "envWarpAmt", ValFmt::Percent, "Envelope pitch warp");
@@ -979,22 +1095,30 @@ void ToneModView::buildModPitchPage (PageCanvas& page)
     motion->addChoice ("Spectral", "spectralModMode", "Dimension flange barberpole");
     motion->addSlider ("Spec Rate", "spectralModRate", ValFmt::LfoHz, "Spectral mod speed");
     motion->addSlider ("Spec Depth", "spectralModDepth", ValFmt::Percent, "Spectral mod depth");
-    motion->addSlider ("Spec FB", "spectralModFb", ValFmt::Percent, "Spectral feedback resonance");
+    motion->addSlider ("Spec FB", "spectralModFb", ValFmt::SignedPercent, "Spectral feedback resonance");
     motion->addChoice ("P/S Morph", "psModMode", "Parallel serial LFO");
     motion->addSlider ("P/S Rate", "psModRateHz", ValFmt::LfoHz, "P/S morph rate");
     motion->addSlider ("P/S Depth", "psModDepth", ValFmt::Percent, "P/S morph depth");
 
     // Card 3: Pitch, Harmony & Karplus Comb
-    auto* pitch = page.addCard (std::make_unique<RackCard> (editor, proc, "Pitch & Comb", [this]
+    auto* pitch = page.addCard (std::make_unique<RackCard> (editor, proc, "Pitch & Comb",
+        [pPm = raw ("playheadPitchMode"), pSm = raw ("scaleMode"), pSub = raw ("octSubMix"),
+         pUp1 = raw ("octUp1Mix"), pUp2 = raw ("octUp2Mix"), pFs = raw ("freqShiftHz"),
+         pFsM = raw ("freqShiftMix"), pCb = raw ("combEnable"), pTpM = raw ("tapPitchResMode"),
+         pTpX = raw ("tapPitchResMix"), pEch = raw ("echorecSwellAmt"), pNw = raw ("netWarpAmt"),
+         pMsh = raw ("mashAmount")]
     {
-        return proc.hasActiveHarmonySettings()
-            || proc.hasActiveSpectralFxSettings()
-            || readRawInt (proc, "playheadPitchMode") != 0
-            || readRaw (proc, "combEnable") > 0.5f
-            || (readRawInt (proc, "tapPitchResMode") > 0 && readRaw (proc, "tapPitchResMix") > 0.01f)
-            || readRaw (proc, "echorecSwellAmt") > 0.01f
-            || readRaw (proc, "netWarpAmt") > 0.01f
-            || readRaw (proc, "mashAmount") > 0.01f;
+        return loadRawInt (pPm) != 0
+            || loadRawInt (pSm) != 0
+            || loadRaw (pSub) > 0.01f
+            || loadRaw (pUp1) > 0.01f
+            || loadRaw (pUp2) > 0.01f
+            || (std::abs (loadRaw (pFs)) > 0.05f && loadRaw (pFsM, 1.0f) > 0.01f)
+            || loadRaw (pCb) > 0.5f
+            || (loadRawInt (pTpM) > 0 && loadRaw (pTpX) > 0.01f)
+            || loadRaw (pEch) > 0.01f
+            || loadRaw (pNw) > 0.01f
+            || loadRaw (pMsh) > 0.01f;
     }));
     pitch->addChoice ("Pitch Mode", "playheadPitchMode", "Pitch shifter algorithm");
     pitch->addChoice ("Scale", "scaleMode", "Diatonic harmony scale");
@@ -1022,13 +1146,17 @@ void ToneModView::buildModPitchPage (PageCanvas& page)
 
 void ToneModView::buildMemoryLabPage (PageCanvas& page)
 {
+    auto& apvts = proc.getAPVTS();
+    auto raw = [&apvts] (const char* id) noexcept { return apvts.getRawParameterValue (id); };
+
     // Card 1: Looper & 3-Min Rolling Memory
-    auto* mem = page.addCard (std::make_unique<RackCard> (editor, proc, "Looper & Memory", [this]
+    auto* mem = page.addCard (std::make_unique<RackCard> (editor, proc, "Looper & Memory",
+        [this, pMem = raw ("memScanEnable"), pMidi = raw ("midiPitchEnable"), pBj = raw ("bufJumpMode")]
     {
         return proc.hasActiveLooperSettings()
-            || readRaw (proc, "memScanEnable") > 0.5f
-            || readRaw (proc, "midiPitchEnable") > 0.5f
-            || readRawInt (proc, "bufJumpMode") != 0;
+            || loadRaw (pMem) > 0.5f
+            || loadRaw (pMidi) > 0.5f
+            || loadRawInt (pBj) != 0;
     }));
     mem->addChoice ("Loop Mode", "freezeMode", "Freeze looper mode");
     mem->addToggleRow ("Looper", {
@@ -1055,23 +1183,29 @@ void ToneModView::buildMemoryLabPage (PageCanvas& page)
     mem->addSlider ("Jump Prob", "bufJumpProb", ValFmt::Percent, "Buffer jump chance");
 
     // Card 2: Micro-Loop, Slicer & Reel Glitch
-    auto* micro = page.addCard (std::make_unique<RackCard> (editor, proc, "Micro-Loop & Reel", [this]
+    auto* micro = page.addCard (std::make_unique<RackCard> (editor, proc, "Micro-Loop & Reel",
+        [pMl = raw ("microLoopMix"), pDrp = raw ("dropperProb"), pTrm = raw ("trimmerAmt"),
+         pWv = raw ("stretchWeaveAmt"), pSlM = raw ("slicerMode"), pSlD = raw ("slicerDepth"),
+         pSc = raw ("tapScannerMode"), pCd = raw ("cdSkipAmt"), pCm = raw ("cmosBendAmt"),
+         pSp = raw ("reelSplices"), pGs = raw ("geneSlide"), pSs = raw ("sparScatter"),
+         pRm = raw ("ramMode"), pBl = raw ("halfSpeedBlur"), pPt = raw ("dualPtChaos"),
+         pCh = raw ("chromaAmt")]
     {
-        return readRaw (proc, "microLoopMix") > 0.01f
-            || readRaw (proc, "dropperProb") > 0.01f
-            || readRaw (proc, "trimmerAmt") > 0.01f
-            || readRaw (proc, "stretchWeaveAmt") > 0.01f
-            || (readRawInt (proc, "slicerMode") > 0 && readRaw (proc, "slicerDepth") > 0.01f)
-            || readRawInt (proc, "tapScannerMode") != 0
-            || readRaw (proc, "cdSkipAmt") > 0.01f
-            || readRaw (proc, "cmosBendAmt") > 0.01f
-            || readRawInt (proc, "reelSplices", 1) > 1
-            || readRaw (proc, "geneSlide") > 0.01f
-            || readRaw (proc, "sparScatter") > 0.01f
-            || readRawInt (proc, "ramMode") != 0
-            || readRaw (proc, "halfSpeedBlur") > 0.01f
-            || readRaw (proc, "dualPtChaos") > 0.01f
-            || readRaw (proc, "chromaAmt") > 0.01f;
+        return loadRaw (pMl) > 0.01f
+            || loadRaw (pDrp) > 0.01f
+            || loadRaw (pTrm) > 0.01f
+            || loadRaw (pWv) > 0.01f
+            || (loadRawInt (pSlM) > 0 && loadRaw (pSlD) > 0.01f)
+            || loadRawInt (pSc) != 0
+            || loadRaw (pCd) > 0.01f
+            || loadRaw (pCm) > 0.01f
+            || loadRawInt (pSp, 1) > 1
+            || loadRaw (pGs) > 0.01f
+            || loadRaw (pSs) > 0.01f
+            || loadRawInt (pRm) != 0
+            || loadRaw (pBl) > 0.01f
+            || loadRaw (pPt) > 0.01f
+            || loadRaw (pCh) > 0.01f;
     }));
     micro->addSlider ("Micro Size", "microLoopMs", ValFmt::Ms, "Micro loop length");
     micro->addSlider ("Micro Mix", "microLoopMix", ValFmt::Percent, "Micro loop blend");
@@ -1099,17 +1233,20 @@ void ToneModView::buildMemoryLabPage (PageCanvas& page)
     micro->addSlider ("Chroma", "chromaAmt", ValFmt::Percent, "Wavefold bitcrush color");
 
     // Card 3: Portals, Feedback Gate & Sequencer/Robots
-    auto* route = page.addCard (std::make_unique<RackCard> (editor, proc, "Portals, Gate & Seq", [this]
+    auto* route = page.addCard (std::make_unique<RackCard> (editor, proc, "Portals, Gate & Seq",
+        [p0 = raw ("portal0Lvl"), p1 = raw ("portal1Lvl"), p2 = raw ("portal2Lvl"),
+         pGt = raw ("fbGateThreshDb"), pRet = raw ("fbReturnDelayMs"), pSq = raw ("seqMode"),
+         pR0 = raw ("robot0Target"), pR1 = raw ("robot1Target"), pMs = raw ("metaScan")]
     {
-        return readRaw (proc, "portal0Lvl") > 0.01f
-            || readRaw (proc, "portal1Lvl") > 0.01f
-            || readRaw (proc, "portal2Lvl") > 0.01f
-            || readRaw (proc, "fbGateThreshDb", -72.0f) > -71.5f
-            || readRaw (proc, "fbReturnDelayMs") > 0.5f
-            || readRawInt (proc, "seqMode") != 0
-            || readRawInt (proc, "robot0Target") != 0
-            || readRawInt (proc, "robot1Target") != 0
-            || readRaw (proc, "metaScan") > 0.01f;
+        return loadRaw (p0) > 0.01f
+            || loadRaw (p1) > 0.01f
+            || loadRaw (p2) > 0.01f
+            || loadRaw (pGt, -72.0f) > -71.5f
+            || loadRaw (pRet) > 0.5f
+            || loadRawInt (pSq) != 0
+            || loadRawInt (pR0) != 0
+            || loadRawInt (pR1) != 0
+            || loadRaw (pMs) > 0.01f;
     }));
     route->addSlider ("P1 Src", "portal0Src", ValFmt::TapIndex, "Portal 1 source");
     route->addSlider ("P1 Dst", "portal0Dst", ValFmt::TapIndex, "Portal 1 destination");
@@ -1148,107 +1285,10 @@ void ToneModView::setActiveTab (int tabIndex)
 
 bool ToneModView::isTabActiveInDsp (int tabIndex) const noexcept
 {
-    switch (tabIndex)
-    {
-        case 0: // Core
-            return readRawInt (proc, "spacingMode") != 0
-                || std::abs (readRaw (proc, "taper")) > 0.01f
-                || std::abs (readRaw (proc, "drag")) > 0.01f
-                || readRawInt (proc, "preampModel") != 0
-                || readRaw (proc, "preampDrive") > 0.01f
-                || readRaw (proc, "inputSwell") > 0.01f
-                || readRawInt (proc, "dacModel") != 0
-                || readRawInt (proc, "clockMult") != 0
-                || readRawInt (proc, "eraMode", 0) != 0
-                || readRawInt (proc, "bbdStages") != 0
-                || readRaw (proc, "bbdClockBleed") > 0.01f
-                || readRaw (proc, "companderOn") > 0.5f
-                || readRaw (proc, "masterFuzz") > 0.01f
-                || readRaw (proc, "hqMode") > 0.5f
-                || readRaw (proc, "duck") > 0.01f
-                || readRaw (proc, "fbComp") > 0.5f
-                || readRaw (proc, "freeze") > 0.5f
-                || readRaw (proc, "delayOff") > 0.5f
-                || std::abs (readRaw (proc, "outGainDb")) > 0.05f
-                || readRaw (proc, "bassMonoHz") > 1.0f
-                || readRawInt (proc, "stereoMode") != 0
-                || std::abs (readRaw (proc, "stereoWidth", 1.0f) - 1.0f) > 0.02f
-                || readRawInt (proc, "xoverMode") != 0
-                || readRaw (proc, "vstMacro") > 0.01f
-                || proc.hasActiveTapShapeSettings()
-                || proc.hasActiveTempoSettings();
-
-        case 1: // Tape & Space
-            return proc.hasActiveWearSettings()
-                || proc.hasActiveToneSettings()
-                || readRaw (proc, "tapeDropouts") > 0.01f
-                || readRaw (proc, "tapeDust") > 0.01f
-                || readRaw (proc, "overdubWear") > 0.01f
-                || readRaw (proc, "motorInertia") > 0.01f
-                || readRaw (proc, "brokenTapAmt") > 0.01f
-                || readRawInt (proc, "satinIps") != 0
-                || std::abs (readRaw (proc, "satinAzimuthMs")) > 0.01f
-                || readRaw (proc, "satinCrosstalk") > 0.01f
-                || readRaw (proc, "satinDolbyA") > 0.5f
-                || readRaw (proc, "adtEnable") > 0.5f
-                || (readRawInt (proc, "cooperMode") > 0 && readRaw (proc, "cooperMix") > 0.01f)
-                || readRaw (proc, "echoDensity") > 0.01f
-                || (readRawInt (proc, "springMode") > 0 && readRaw (proc, "springAmt") > 0.01f)
-                || readRaw (proc, "tubeEnsembleAmt") > 0.01f
-                || readRaw (proc, "ghostAmt") > 0.01f
-                || readRaw (proc, "magicAmt") > 0.01f;
-
-        case 2: // Mod & Pitch
-            return proc.hasActiveClockModSettings()
-                || readRawInt (proc, "leftClockDiv", 3) != 3
-                || readRawInt (proc, "rightClockDiv", 3) != 3
-                || proc.hasActiveHarmonySettings()
-                || proc.hasActiveSpectralFxSettings()
-                || readRaw (proc, "sweepDepth") > 0.01f
-                || readRaw (proc, "autopanDepth") > 0.01f
-                || readRaw (proc, "recPanAmt") > 0.01f
-                || readRaw (proc, "envFollowDepth") > 0.01f
-                || readRaw (proc, "envWarpAmt") > 0.01f
-                || readRawInt (proc, "playheadPitchMode") != 0
-                || readRaw (proc, "combEnable") > 0.5f
-                || (readRawInt (proc, "tapPitchResMode") > 0 && readRaw (proc, "tapPitchResMix") > 0.01f)
-                || readRaw (proc, "echorecSwellAmt") > 0.01f
-                || readRaw (proc, "netWarpAmt") > 0.01f
-                || readRaw (proc, "mashAmount") > 0.01f;
-
-        case 3: // Memory & Lab
-            return proc.hasActiveLooperSettings()
-                || readRaw (proc, "memScanEnable") > 0.5f
-                || readRaw (proc, "midiPitchEnable") > 0.5f
-                || readRawInt (proc, "bufJumpMode") != 0
-                || readRaw (proc, "microLoopMix") > 0.01f
-                || readRaw (proc, "dropperProb") > 0.01f
-                || readRaw (proc, "trimmerAmt") > 0.01f
-                || readRaw (proc, "stretchWeaveAmt") > 0.01f
-                || (readRawInt (proc, "slicerMode") > 0 && readRaw (proc, "slicerDepth") > 0.01f)
-                || readRawInt (proc, "tapScannerMode") != 0
-                || readRaw (proc, "cdSkipAmt") > 0.01f
-                || readRaw (proc, "cmosBendAmt") > 0.01f
-                || readRawInt (proc, "reelSplices", 1) > 1
-                || readRaw (proc, "geneSlide") > 0.01f
-                || readRaw (proc, "sparScatter") > 0.01f
-                || readRawInt (proc, "ramMode") != 0
-                || readRaw (proc, "halfSpeedBlur") > 0.01f
-                || readRaw (proc, "dualPtChaos") > 0.01f
-                || readRaw (proc, "chromaAmt") > 0.01f
-                || readRaw (proc, "portal0Lvl") > 0.01f
-                || readRaw (proc, "portal1Lvl") > 0.01f
-                || readRaw (proc, "portal2Lvl") > 0.01f
-                || readRaw (proc, "fbGateThreshDb", -72.0f) > -71.5f
-                || readRaw (proc, "fbReturnDelayMs") > 0.5f
-                || readRawInt (proc, "seqMode") != 0
-                || readRawInt (proc, "robot0Target") != 0
-                || readRawInt (proc, "robot1Target") != 0
-                || readRaw (proc, "metaScan") > 0.01f;
-
-        default:
-            return false;
-    }
+    if (tabIndex < 0 || tabIndex >= kNumTabs)
+        return false;
+    const auto* page = pages[static_cast<size_t> (tabIndex)].get();
+    return page != nullptr && page->isAnyCardActive();
 }
 
 bool ToneModView::isAnyStageActiveInDsp() const noexcept
@@ -1258,37 +1298,45 @@ bool ToneModView::isAnyStageActiveInDsp() const noexcept
 
 void ToneModView::refreshLiveState()
 {
-    if (auto* page = pages[static_cast<size_t> (activeTab)].get())
-        page->refreshLeds();
+    const uint64_t curRev = proc.getStateRevision();
+    if (! liveBtnsInitialized || curRev != lastLiveStateRev || activeTab != lastLiveTab)
+    {
+        lastLiveStateRev = curRev;
+        lastLiveTab = activeTab;
 
-    if (macroMapBtnPtr != nullptr)
-    {
-        bool anyMapped = false;
-        const int active = proc.getActiveTapCount();
-        for (int i = 0; i < active; ++i)
-            if (proc.getTapMacroParamIndex (i) >= 0)
-                anyMapped = true;
-        for (int g = 0; g < MegaDelayProcessor::kNumGlobalSlots; ++g)
-            if (proc.getGlobalSlotMacroParamIndex (g) >= 0)
-                anyMapped = true;
-        macroMapBtnPtr->getProperties().set ("chickletLedOn", anyMapped);
-        macroMapBtnPtr->repaint();
+        if (auto* page = pages[static_cast<size_t> (activeTab)].get())
+            page->refreshLeds();
+
+        auto updateBtnLed = [init = ! liveBtnsInitialized] (juce::Button* btn, bool nextOn, bool& cached)
+        {
+            if (btn == nullptr)
+                return;
+            if (init || nextOn != cached)
+            {
+                cached = nextOn;
+                btn->getProperties().set ("chickletLedOn", nextOn);
+                btn->repaint();
+            }
+        };
+
+        if (macroMapBtnPtr != nullptr)
+        {
+            bool anyMapped = false;
+            const int active = proc.getActiveTapCount();
+            for (int i = 0; i < active && ! anyMapped; ++i)
+                if (proc.getTapMacroParamIndex (i) >= 0)
+                    anyMapped = true;
+            for (int g = 0; g < MegaDelayProcessor::kNumGlobalSlots && ! anyMapped; ++g)
+                if (proc.getGlobalSlotMacroParamIndex (g) >= 0)
+                    anyMapped = true;
+            updateBtnLed (macroMapBtnPtr, anyMapped, lastMacroLed);
+        }
+        updateBtnLed (snapABtnPtr,     proc.hasMorphSnapshot (0),    lastSnapALed);
+        updateBtnLed (snapBBtnPtr,     proc.hasMorphSnapshot (1),    lastSnapBLed);
+        updateBtnLed (globalInsBtnPtr, proc.hasActiveGlobalInserts(), lastGlobalInsLed);
+        liveBtnsInitialized = true;
     }
-    if (snapABtnPtr != nullptr)
-    {
-        snapABtnPtr->getProperties().set ("chickletLedOn", proc.hasMorphSnapshot (0));
-        snapABtnPtr->repaint();
-    }
-    if (snapBBtnPtr != nullptr)
-    {
-        snapBBtnPtr->getProperties().set ("chickletLedOn", proc.hasMorphSnapshot (1));
-        snapBBtnPtr->repaint();
-    }
-    if (globalInsBtnPtr != nullptr)
-    {
-        globalInsBtnPtr->getProperties().set ("chickletLedOn", proc.hasActiveGlobalInserts());
-        globalInsBtnPtr->repaint();
-    }
+
     if (updateDuckGrFn != nullptr)
     {
         const float gr = proc.consumeDuckGainReductionDb();

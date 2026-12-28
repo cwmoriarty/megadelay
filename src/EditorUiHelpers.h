@@ -118,6 +118,60 @@ void configurePercentSliderFormatting (juce::Slider& s);
 void configureWidthPercentSliderFormatting (juce::Slider& s);
 void configureSignedPercentSliderFormatting (juce::Slider& s);
 
+class MidiLearnSlider : public juce::Slider
+{
+public:
+    using juce::Slider::Slider;
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu() || e.mods.isRightButtonDown())
+            return;
+        juce::Slider::mouseDown (e);
+    }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu() || e.mods.isRightButtonDown())
+            return;
+        juce::Slider::mouseDrag (e);
+    }
+
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu() || e.mods.isRightButtonDown())
+            return;
+        juce::Slider::mouseUp (e);
+    }
+};
+
+class MidiLearnButton : public juce::TextButton
+{
+public:
+    using juce::TextButton::TextButton;
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu() || e.mods.isRightButtonDown())
+            return;
+        juce::TextButton::mouseDown (e);
+    }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu() || e.mods.isRightButtonDown())
+            return;
+        juce::TextButton::mouseDrag (e);
+    }
+
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu() || e.mods.isRightButtonDown())
+            return;
+        juce::TextButton::mouseUp (e);
+    }
+};
+
 class QuickFilterSearchBox : public juce::TextEditor
 {
 public:

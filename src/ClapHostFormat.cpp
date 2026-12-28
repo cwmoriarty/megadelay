@@ -1,4 +1,5 @@
 #include "ClapHostFormat.h"
+#include "ProcessorHelpers.h"
 
 #if HAS_CLAP_JUCE_EXTENSIONS
 
@@ -22,6 +23,19 @@ namespace
 
 constexpr size_t kMaxClapStateBytes = 64u * 1024u * 1024u;
 constexpr size_t kMaxInputEventsPerBlock = 512u;
+constexpr uint32_t kMaxClapParams = 16384u;
+constexpr uint32_t kMaxClapPorts = 64u;
+constexpr uint32_t kMaxClapChannelsPerPort = 64u;
+constexpr uint32_t kMaxClapPluginsPerModule = 1024u;
+
+template <size_t N>
+juce::String safeStringFromFixedUtf8 (const char (&buf)[N])
+{
+    size_t len = 0;
+    while (len < N && buf[len] != '\0')
+        ++len;
+    return juce::String::fromUTF8 (buf, static_cast<int> (len));
+}
 
 int fnv1a32NonZero (const char* text) noexcept
 {
@@ -40,7 +54,7 @@ int fnv1a32NonZero (const char* text) noexcept
 
 bool isMegaDelayPathOrId (const juce::String& s)
 {
-    return s.containsIgnoreCase ("MegaDelay");
+    return isMegaDelayPluginIdentifier (s);
 }
 
 bool descriptorHasFeature (const clap_plugin_descriptor_t* desc, const char* needle) noexcept
@@ -131,11 +145,11 @@ juce::File resolveMacBundleExecutable (const juce::File& bundleDir)
     if (! macosDir.isDirectory())
         return {};
 
-    // Try XML Info.plist CFBundleExecutable first.
+    // Try XML Info.plist CFBundleExecutable first (bounded, rejects path traversal & symlinks).
     const auto infoPlist = bundleDir.getChildFile ("Contents").getChildFile ("Info.plist");
     if (infoPlist.existsAsFile())
     {
-        if (auto xml = juce::parseXML (infoPlist))
+        if (auto xml = parseXmlFileSafely (infoPlist, 4u * 1024u * 1024u))
         {
             if (auto* dict = xml->getChildByName ("dict"))
             {
@@ -151,10 +165,15 @@ juce::File resolveMacBundleExecutable (const juce::File& bundleDir)
                     else if (nextIsExec && child->hasTagName ("string"))
                     {
                         const auto execName = child->getAllSubText().trim();
-                        if (execName.isNotEmpty())
+                        if (execName.isNotEmpty()
+                            && ! execName.containsAnyOf ("/\\")
+                            && execName != "."
+                            && execName != "..")
                         {
                             const auto candidate = macosDir.getChildFile (execName);
-                            if (candidate.existsAsFile())
+                            if (candidate.existsAsFile()
+                                && ! candidate.isSymbolicLink()
+                                && candidate.getParentDirectory() == macosDir)
                                 return candidate;
                         }
                         nextIsExec = false;
@@ -202,10 +221,13 @@ struct ClapModuleHandle
 
     static std::shared_ptr<ClapModuleHandle> acquireFromFile (const juce::File& clapPath, juce::String& errorOut)
     {
-        const auto canonical = clapPath.getFullPathName();
+        const auto resolvedFile = clapPath.exists() ? clapPath.getLinkedTarget() : clapPath;
+        const auto canonical = resolvedFile.getFullPathName();
         const std::string key = canonical.toStdString();
 
-        std::lock_guard<std::mutex> lock (registryMutex());
+        // Declare handle BEFORE lock so on early error return lock releases before ~ClapModuleHandle().
+        std::shared_ptr<ClapModuleHandle> handle;
+        std::unique_lock<std::mutex> lock (registryMutex());
         auto& reg = registry();
         if (auto it = reg.find (key); it != reg.end())
         {
@@ -213,10 +235,10 @@ struct ClapModuleHandle
                 return existing;
         }
 
-        juce::File binaryToOpen = clapPath;
+        juce::File binaryToOpen = resolvedFile;
        #if JUCE_MAC
-        if (clapPath.isDirectory())
-            binaryToOpen = resolveMacBundleExecutable (clapPath);
+        if (resolvedFile.isDirectory())
+            binaryToOpen = resolveMacBundleExecutable (resolvedFile);
        #endif
 
         if (! binaryToOpen.existsAsFile())
@@ -225,8 +247,7 @@ struct ClapModuleHandle
             return {};
         }
 
-        auto handle = std::shared_ptr<ClapModuleHandle> (new ClapModuleHandle());
-        handle->registryKey = key;
+        handle.reset (new ClapModuleHandle());
         handle->ownsLibrary = true;
 
         if (! handle->library.open (binaryToOpen.getFullPathName()))
@@ -266,6 +287,8 @@ struct ClapModuleHandle
             return {};
         }
 
+        handle->registryKey = key;
+        handle->registered = true;
         reg[key] = handle;
         return handle;
     }
@@ -285,8 +308,9 @@ struct ClapModuleHandle
             return {};
         }
 
-        std::lock_guard<std::mutex> lock (registryMutex());
-        auto handle = std::shared_ptr<ClapModuleHandle> (new ClapModuleHandle());
+        std::shared_ptr<ClapModuleHandle> handle;
+        std::unique_lock<std::mutex> lock (registryMutex());
+        handle.reset (new ClapModuleHandle());
         handle->ownsLibrary = false;
 
         if (inEntry->init != nullptr && ! inEntry->init (""))
@@ -318,7 +342,7 @@ struct ClapModuleHandle
         initialized = false;
         factory = nullptr;
         entry = nullptr;
-        if (! registryKey.empty())
+        if (registered && ! registryKey.empty())
         {
             auto& reg = registry();
             if (auto it = reg.find (registryKey); it != reg.end() && it->second.expired())
@@ -333,6 +357,7 @@ struct ClapModuleHandle
     const clap_plugin_factory_t* factory = nullptr;
     bool initialized = false;
     bool ownsLibrary = false;
+    bool registered = false;
     std::string registryKey;
 };
 
@@ -442,13 +467,18 @@ struct ClapInputEventList
 
     void sortByTime() noexcept
     {
-        if (count > 1)
+        // Zero-allocation stable insertion sort (RT-safe; count <= 512, nearly sorted in practice).
+        for (size_t i = 1; i < count; ++i)
         {
-            std::stable_sort (slots.begin(), slots.begin() + static_cast<ptrdiff_t> (count),
-                              [] (const ClapInputEventSlot& a, const ClapInputEventSlot& b) noexcept
-                              {
-                                  return a.data.header.time < b.data.header.time;
-                              });
+            const ClapInputEventSlot key = slots[i];
+            const uint32_t keyTime = key.data.header.time;
+            size_t j = i;
+            while (j > 0 && slots[j - 1].data.header.time > keyTime)
+            {
+                slots[j] = slots[j - 1];
+                --j;
+            }
+            slots[j] = key;
         }
     }
 
@@ -498,8 +528,8 @@ public:
 
     void updateDisplayInfo (const clap_param_info_t& info)
     {
-        const juce::String rawName = juce::String::fromUTF8 (info.name);
-        const juce::String modName = juce::String::fromUTF8 (info.module);
+        const juce::String rawName = safeStringFromFixedUtf8 (info.name);
+        const juce::String modName = safeStringFromFixedUtf8 (info.module);
         juce::String combined = modName.isNotEmpty() ? (modName + " / " + rawName) : rawName;
         if (combined.isEmpty())
             combined = "Param " + juce::String (static_cast<uint64_t> (info.id));
@@ -701,16 +731,15 @@ public:
                                                              int initialBufferSize,
                                                              juce::String& errorOut)
     {
-        if (moduleHandle == nullptr || moduleHandle->factory == nullptr || desc == nullptr || desc->id == nullptr)
+        if (moduleHandle == nullptr || moduleHandle->factory == nullptr
+            || moduleHandle->factory->create_plugin == nullptr
+            || desc == nullptr || desc->id == nullptr)
         {
             errorOut = "Invalid CLAP plugin descriptor.";
             return {};
         }
 
-        // First stage: construct instance shell with default stereo buses; finalize layout after plugin->init().
-        // Wait: JUCE AudioProcessor fixes its bus list in constructor, so we create a temporary probe or
-        // build the plugin right before calling the private constructor with exact BusesProperties.
-        auto aliveGate = std::make_shared<std::atomic<bool>> (true);
+        auto aliveGate = std::make_shared<AliveGate>();
         auto* rawHostBox = new HostBridgeBox();
         rawHostBox->aliveGate = aliveGate;
         rawHostBox->mainThreadId = std::this_thread::get_id();
@@ -720,7 +749,7 @@ public:
         rawHostBox->host.name = "MegaDelay";
         rawHostBox->host.vendor = "cwmoriarty";
         rawHostBox->host.url = "https://megadelay.com";
-        rawHostBox->host.version = "2.0.0";
+        rawHostBox->host.version = "2.0.1";
         rawHostBox->host.get_extension = &ClapHostedPluginInstance::hostGetExtension;
         rawHostBox->host.request_restart = &ClapHostedPluginInstance::hostRequestRestart;
         rawHostBox->host.request_process = &ClapHostedPluginInstance::hostRequestProcess;
@@ -763,7 +792,13 @@ public:
 
     ~ClapHostedPluginInstance() override
     {
-        alive->store (false, std::memory_order_release);
+        if (alive != nullptr)
+        {
+            const juce::ScopedLock sl (alive->lock);
+            alive->alive.store (false, std::memory_order_release);
+        }
+        if (hostBox != nullptr)
+            hostBox->owner.store (nullptr, std::memory_order_release);
 
         // Stop any registered CLAP timers before tearing down GUI or plugin.
         clearAllTimers();
@@ -776,9 +811,15 @@ public:
         if (plugin != nullptr && plugin->destroy != nullptr)
             plugin->destroy (plugin);
         plugin = nullptr;
+    }
 
-        if (hostBox != nullptr)
-            hostBox->owner = nullptr;
+    void setRestartCallback (std::function<void()> cb)
+    {
+        if (alive != nullptr)
+        {
+            const juce::ScopedLock sl (alive->lock);
+            onRestartRequested = std::move (cb);
+        }
     }
 
     //--------------------------------------------------------------------------
@@ -1116,19 +1157,26 @@ public:
         ostream.ctx = &ctx;
         ostream.write = [] (const clap_ostream_t* s, const void* buffer, uint64_t size) -> int64_t
         {
-            auto* c = static_cast<WriteCtx*> (s->ctx);
-            if (c == nullptr || (size > 0 && buffer == nullptr))
-                return -1;
-            if (size == 0)
-                return 0;
-            if (size > kMaxClapStateBytes || c->bytes.size() > kMaxClapStateBytes - static_cast<size_t> (size))
+            try
             {
-                c->overflowed = true;
+                auto* c = static_cast<WriteCtx*> (s->ctx);
+                if (c == nullptr || (size > 0 && buffer == nullptr))
+                    return -1;
+                if (size == 0)
+                    return 0;
+                if (size > kMaxClapStateBytes || c->bytes.size() > kMaxClapStateBytes - static_cast<size_t> (size))
+                {
+                    c->overflowed = true;
+                    return -1;
+                }
+                const auto* src = static_cast<const uint8_t*> (buffer);
+                c->bytes.insert (c->bytes.end(), src, src + static_cast<size_t> (size));
+                return static_cast<int64_t> (size);
+            }
+            catch (...)
+            {
                 return -1;
             }
-            const auto* src = static_cast<const uint8_t*> (buffer);
-            c->bytes.insert (c->bytes.end(), src, src + static_cast<size_t> (size));
-            return static_cast<int64_t> (size);
         };
 
         if (stateExt->save (plugin, &ostream) && ! ctx.overflowed && ! ctx.bytes.empty())
@@ -1195,7 +1243,7 @@ public:
         {
             char buf[128] {};
             if (paramsExt->value_to_text (plugin, paramId, plainVal, buf, sizeof (buf)))
-                return juce::String::fromUTF8 (buf);
+                return safeStringFromFixedUtf8 (buf);
         }
         return juce::String (plainVal, 3);
     }
@@ -1222,11 +1270,17 @@ public:
     }
 
 private:
+    struct AliveGate
+    {
+        juce::CriticalSection lock;
+        std::atomic<bool> alive { true };
+    };
+
     struct HostBridgeBox
     {
         clap_host_t host {};
-        ClapHostedPluginInstance* owner = nullptr;
-        std::shared_ptr<std::atomic<bool>> aliveGate;
+        std::atomic<ClapHostedPluginInstance*> owner { nullptr };
+        std::shared_ptr<AliveGate> aliveGate;
         std::thread::id mainThreadId;
     };
 
@@ -1284,26 +1338,26 @@ private:
 
         if (audioPorts != nullptr && audioPorts->count != nullptr && audioPorts->get != nullptr)
         {
-            const uint32_t nIn = audioPorts->count (p, true);
+            const uint32_t nIn = std::min (audioPorts->count (p, true), kMaxClapPorts);
             for (uint32_t i = 0; i < nIn; ++i)
             {
                 clap_audio_port_info_t info {};
-                if (audioPorts->get (p, i, true, &info) && info.channel_count > 0)
+                if (audioPorts->get (p, i, true, &info) && info.channel_count > 0 && info.channel_count <= kMaxClapChannelsPerPort)
                 {
-                    const juce::String name = info.name[0] != '\0' ? juce::String::fromUTF8 (info.name)
+                    const juce::String name = info.name[0] != '\0' ? safeStringFromFixedUtf8 (info.name)
                                                                    : ("Input " + juce::String (i + 1));
                     layout.buses = layout.buses.withInput (name, channelSetForCount (info.channel_count), i == 0);
                     layout.inputPorts.push_back ({ info.channel_count, (info.flags & CLAP_AUDIO_PORT_IS_MAIN) != 0 || i == 0 });
                 }
             }
 
-            const uint32_t nOut = audioPorts->count (p, false);
+            const uint32_t nOut = std::min (audioPorts->count (p, false), kMaxClapPorts);
             for (uint32_t i = 0; i < nOut; ++i)
             {
                 clap_audio_port_info_t info {};
-                if (audioPorts->get (p, i, false, &info) && info.channel_count > 0)
+                if (audioPorts->get (p, i, false, &info) && info.channel_count > 0 && info.channel_count <= kMaxClapChannelsPerPort)
                 {
-                    const juce::String name = info.name[0] != '\0' ? juce::String::fromUTF8 (info.name)
+                    const juce::String name = info.name[0] != '\0' ? safeStringFromFixedUtf8 (info.name)
                                                                    : ("Output " + juce::String (i + 1));
                     layout.buses = layout.buses.withOutput (name, channelSetForCount (info.channel_count), i == 0);
                     layout.outputPorts.push_back ({ info.channel_count, (info.flags & CLAP_AUDIO_PORT_IS_MAIN) != 0 || i == 0 });
@@ -1325,7 +1379,7 @@ private:
 
     ClapHostedPluginInstance (std::shared_ptr<ClapModuleHandle> moduleHandle,
                               std::unique_ptr<HostBridgeBox> bridgeBox,
-                              std::shared_ptr<std::atomic<bool>> aliveGate,
+                              std::shared_ptr<AliveGate> aliveGate,
                               const clap_plugin_t* initializedPlugin,
                               const juce::PluginDescription& desc,
                               InitialLayout layout)
@@ -1338,7 +1392,7 @@ private:
           inputPortSpecs (std::move (layout.inputPorts)),
           outputPortSpecs (std::move (layout.outputPorts))
     {
-        hostBox->owner = this;
+        hostBox->owner.store (this, std::memory_order_release);
 
         if (plugin != nullptr && plugin->get_extension != nullptr)
         {
@@ -1358,7 +1412,7 @@ private:
         if (plugin == nullptr || paramsExt == nullptr || paramsExt->count == nullptr || paramsExt->get_info == nullptr)
             return;
 
-        const uint32_t count = paramsExt->count (plugin);
+        const uint32_t count = std::min (paramsExt->count (plugin), kMaxClapParams);
         hostedParams.reserve (count);
 
         for (uint32_t i = 0; i < count; ++i)
@@ -1401,7 +1455,7 @@ private:
         if (plugin == nullptr || paramsExt == nullptr || paramsExt->count == nullptr || paramsExt->get_info == nullptr)
             return;
 
-        const uint32_t count = paramsExt->count (plugin);
+        const uint32_t count = std::min (paramsExt->count (plugin), kMaxClapParams);
         for (uint32_t i = 0; i < count; ++i)
         {
             clap_param_info_t info {};
@@ -1514,20 +1568,9 @@ private:
         isActive.store (false, std::memory_order_release);
     }
 
-    void refreshLatencyAndTail()
+    void refreshTailOnly() noexcept
     {
-        if (plugin == nullptr)
-            return;
-
-        if (latencyExt != nullptr && latencyExt->get != nullptr)
-        {
-            const uint32_t lat = latencyExt->get (plugin);
-            const int clamped = static_cast<int> (std::min<uint32_t> (lat, static_cast<uint32_t> (std::numeric_limits<int>::max())));
-            if (clamped != getLatencySamples())
-                setLatencySamples (clamped);
-        }
-
-        if (tailExt != nullptr && tailExt->get != nullptr)
+        if (plugin != nullptr && tailExt != nullptr && tailExt->get != nullptr)
         {
             const uint32_t tailSamples = tailExt->get (plugin);
             if (tailSamples >= static_cast<uint32_t> (std::numeric_limits<int32_t>::max()))
@@ -1535,6 +1578,23 @@ private:
             else if (preparedSampleRate > 0.0)
                 cachedTailSeconds.store (static_cast<double> (tailSamples) / preparedSampleRate, std::memory_order_release);
         }
+    }
+
+    void refreshLatencyAndTail()
+    {
+        if (plugin == nullptr)
+            return;
+
+        if (latencyExt != nullptr && latencyExt->get != nullptr
+            && (isActive.load (std::memory_order_acquire) || beingActivated.load (std::memory_order_acquire)))
+        {
+            const uint32_t lat = latencyExt->get (plugin);
+            const int clamped = static_cast<int> (std::min<uint32_t> (lat, static_cast<uint32_t> (std::numeric_limits<int>::max())));
+            if (clamped != getLatencySamples())
+                setLatencySamples (clamped);
+        }
+
+        refreshTailOnly();
     }
 
     const clap_event_transport_t* fillTransport (clap_event_transport_t& tr) const
@@ -1623,9 +1683,13 @@ private:
     void fireClapTimer (clap_id timerId)
     {
         if (plugin != nullptr && timerExt != nullptr && timerExt->on_timer != nullptr
-            && alive->load (std::memory_order_acquire))
+            && alive != nullptr && alive->alive.load (std::memory_order_acquire))
         {
-            timerExt->on_timer (plugin, timerId);
+            try
+            {
+                timerExt->on_timer (plugin, timerId);
+            }
+            catch (...) {}
         }
     }
 
@@ -1638,11 +1702,14 @@ private:
     {
         auto gate = alive;
         auto* self = this;
+        if (gate == nullptr)
+            return;
         if (auto* mm = juce::MessageManager::getInstanceWithoutCreating())
         {
             mm->callAsync ([gate, self, func = std::move (fn)]
             {
-                if (gate->load (std::memory_order_acquire))
+                const juce::ScopedLock sl (gate->lock);
+                if (gate->alive.load (std::memory_order_acquire))
                     func (*self);
             });
         }
@@ -1656,7 +1723,9 @@ private:
         if (h == nullptr || h->host_data == nullptr)
             return nullptr;
         auto* box = static_cast<HostBridgeBox*> (h->host_data);
-        return box->owner;
+        if (box->aliveGate != nullptr && ! box->aliveGate->alive.load (std::memory_order_acquire))
+            return nullptr;
+        return box->owner.load (std::memory_order_acquire);
     }
 
     static const void* CLAP_ABI hostGetExtension (const clap_host_t* host, const char* extId)
@@ -1690,24 +1759,32 @@ private:
             static const clap_host_params_t kHostParams {
                 [] (const clap_host_t* h, clap_param_rescan_flags flags)
                 {
-                    auto* self = fromHost (h);
-                    if (self == nullptr)
-                        return;
-                    if ((flags & CLAP_PARAM_RESCAN_INFO) != 0 || (flags & CLAP_PARAM_RESCAN_ALL) != 0)
-                        self->rescanParamInfo();
-                    if ((flags & CLAP_PARAM_RESCAN_VALUES) != 0 || (flags & CLAP_PARAM_RESCAN_ALL) != 0)
-                        self->rescanParamValues (true);
+                    try
+                    {
+                        auto* self = fromHost (h);
+                        if (self == nullptr)
+                            return;
+                        if ((flags & CLAP_PARAM_RESCAN_INFO) != 0 || (flags & CLAP_PARAM_RESCAN_ALL) != 0)
+                            self->rescanParamInfo();
+                        if ((flags & CLAP_PARAM_RESCAN_VALUES) != 0 || (flags & CLAP_PARAM_RESCAN_ALL) != 0)
+                            self->rescanParamValues (true);
+                    }
+                    catch (...) {}
                 },
                 [] (const clap_host_t*, clap_id, clap_param_clear_flags) {},
                 [] (const clap_host_t* h)
                 {
-                    if (auto* self = fromHost (h))
+                    try
                     {
-                        self->dispatchOnMainThread ([] (ClapHostedPluginInstance& inst)
+                        if (auto* self = fromHost (h))
                         {
-                            inst.flushParamsInactive();
-                        });
+                            self->dispatchOnMainThread ([] (ClapHostedPluginInstance& inst)
+                            {
+                                inst.flushParamsInactive();
+                            });
+                        }
                     }
+                    catch (...) {}
                 }
             };
             return &kHostParams;
@@ -1718,16 +1795,20 @@ private:
             static const clap_host_latency_t kHostLatency {
                 [] (const clap_host_t* h)
                 {
-                    if (auto* self = fromHost (h))
+                    try
                     {
-                        if (self->isCurrentlyMainThread())
-                            self->refreshLatencyAndTail();
-                        else
-                            self->dispatchOnMainThread ([] (ClapHostedPluginInstance& inst)
-                            {
-                                inst.refreshLatencyAndTail();
-                            });
+                        if (auto* self = fromHost (h))
+                        {
+                            if (self->isCurrentlyMainThread())
+                                self->refreshLatencyAndTail();
+                            else
+                                self->dispatchOnMainThread ([] (ClapHostedPluginInstance& inst)
+                                {
+                                    inst.refreshLatencyAndTail();
+                                });
+                        }
                     }
+                    catch (...) {}
                 }
             };
             return &kHostLatency;
@@ -1738,8 +1819,9 @@ private:
             static const clap_host_tail_t kHostTail {
                 [] (const clap_host_t* h)
                 {
+                    // Per CLAP spec clap_host_tail::changed is [audio-thread]: never call main-thread latencyExt->get here.
                     if (auto* self = fromHost (h))
-                        self->refreshLatencyAndTail();
+                        self->refreshTailOnly();
                 }
             };
             return &kHostTail;
@@ -1770,20 +1852,28 @@ private:
             static const clap_host_timer_support_t kHostTimer {
                 [] (const clap_host_t* h, uint32_t periodMs, clap_id* outTimerId) -> bool
                 {
-                    auto* self = fromHost (h);
-                    if (self == nullptr || outTimerId == nullptr || ! self->isCurrentlyMainThread())
-                        return false;
-                    const clap_id id = self->nextTimerId++;
-                    self->timers[id] = std::make_unique<ClapTimerEntry> (*self, id, periodMs);
-                    *outTimerId = id;
-                    return true;
+                    try
+                    {
+                        auto* self = fromHost (h);
+                        if (self == nullptr || outTimerId == nullptr || ! self->isCurrentlyMainThread())
+                            return false;
+                        const clap_id id = self->nextTimerId++;
+                        self->timers[id] = std::make_unique<ClapTimerEntry> (*self, id, periodMs);
+                        *outTimerId = id;
+                        return true;
+                    }
+                    catch (...) { return false; }
                 },
                 [] (const clap_host_t* h, clap_id timerId) -> bool
                 {
-                    auto* self = fromHost (h);
-                    if (self == nullptr || ! self->isCurrentlyMainThread())
-                        return false;
-                    return self->timers.erase (timerId) > 0;
+                    try
+                    {
+                        auto* self = fromHost (h);
+                        if (self == nullptr || ! self->isCurrentlyMainThread())
+                            return false;
+                        return self->timers.erase (timerId) > 0;
+                    }
+                    catch (...) { return false; }
                 }
             };
             return &kHostTimer;
@@ -1795,32 +1885,40 @@ private:
                 [] (const clap_host_t*) {},
                 [] (const clap_host_t* h, uint32_t width, uint32_t height) -> bool
                 {
-                    auto* self = fromHost (h);
-                    if (self == nullptr)
-                        return false;
-                    if (self->isCurrentlyMainThread())
-                        return self->activeEditor != nullptr && self->activeEditor->handlePluginResizeRequest (width, height);
-                    self->dispatchOnMainThread ([width, height] (ClapHostedPluginInstance& inst)
+                    try
                     {
-                        if (inst.activeEditor != nullptr)
-                            inst.activeEditor->handlePluginResizeRequest (width, height);
-                    });
-                    return true;
+                        auto* self = fromHost (h);
+                        if (self == nullptr)
+                            return false;
+                        if (self->isCurrentlyMainThread())
+                            return self->activeEditor != nullptr && self->activeEditor->handlePluginResizeRequest (width, height);
+                        self->dispatchOnMainThread ([width, height] (ClapHostedPluginInstance& inst)
+                        {
+                            if (inst.activeEditor != nullptr)
+                                inst.activeEditor->handlePluginResizeRequest (width, height);
+                        });
+                        return true;
+                    }
+                    catch (...) { return false; }
                 },
                 [] (const clap_host_t*) -> bool { return true; },
                 [] (const clap_host_t*) -> bool { return false; },
                 [] (const clap_host_t* h, bool wasDestroyed)
                 {
-                    if (! wasDestroyed)
-                        return;
-                    if (auto* self = fromHost (h))
+                    try
                     {
-                        self->dispatchOnMainThread ([] (ClapHostedPluginInstance& inst)
+                        if (! wasDestroyed)
+                            return;
+                        if (auto* self = fromHost (h))
                         {
-                            if (inst.activeEditor != nullptr)
-                                inst.activeEditor->detachAndDestroyGui();
-                        });
+                            self->dispatchOnMainThread ([] (ClapHostedPluginInstance& inst)
+                            {
+                                if (inst.activeEditor != nullptr)
+                                    inst.activeEditor->detachAndDestroyGui();
+                            });
+                        }
                     }
+                    catch (...) {}
                 }
             };
             return &kHostGui;
@@ -1832,33 +1930,45 @@ private:
 
     static void CLAP_ABI hostRequestRestart (const clap_host_t* host)
     {
-        if (auto* self = fromHost (host))
+        try
         {
-            self->dispatchOnMainThread ([] (ClapHostedPluginInstance& inst)
+            if (auto* self = fromHost (host))
             {
-                if (inst.isActive.load (std::memory_order_acquire) && inst.preparedSampleRate > 0.0)
-                    inst.prepareToPlay (inst.preparedSampleRate, static_cast<int> (inst.preparedMaxFrames));
-            });
+                self->dispatchOnMainThread ([] (ClapHostedPluginInstance& inst)
+                {
+                    // Route restart through HostedSlot::prepare() (parks handle & drains audio readers) when hosted.
+                    if (inst.onRestartRequested != nullptr)
+                        inst.onRestartRequested();
+                    else if (inst.isActive.load (std::memory_order_acquire) && inst.preparedSampleRate > 0.0)
+                        inst.prepareToPlay (inst.preparedSampleRate, static_cast<int> (inst.preparedMaxFrames));
+                });
+            }
         }
+        catch (...) {}
     }
 
     static void CLAP_ABI hostRequestProcess (const clap_host_t*) {}
 
     static void CLAP_ABI hostRequestCallback (const clap_host_t* host)
     {
-        if (auto* self = fromHost (host))
+        try
         {
-            self->dispatchOnMainThread ([] (ClapHostedPluginInstance& inst)
+            if (auto* self = fromHost (host))
             {
-                if (inst.plugin != nullptr && inst.plugin->on_main_thread != nullptr)
-                    inst.plugin->on_main_thread (inst.plugin);
-            });
+                self->dispatchOnMainThread ([] (ClapHostedPluginInstance& inst)
+                {
+                    if (inst.plugin != nullptr && inst.plugin->on_main_thread != nullptr)
+                        inst.plugin->on_main_thread (inst.plugin);
+                });
+            }
         }
+        catch (...) {}
     }
 
     std::shared_ptr<ClapModuleHandle> module;
     std::unique_ptr<HostBridgeBox> hostBox;
-    std::shared_ptr<std::atomic<bool>> alive;
+    std::shared_ptr<AliveGate> alive;
+    std::function<void()> onRestartRequested;
     const clap_plugin_t* plugin = nullptr;
     juce::PluginDescription pluginDesc;
 
@@ -2001,8 +2111,8 @@ ClapHostedEditor::ClapHostedEditor (ClapHostedPluginInstance& ownerInst,
     }
 
     const double scale = getNativeScale();
-    const int logicalW = juce::jmax (120, static_cast<int> (std::lround (static_cast<double> (initW) / scale)));
-    const int logicalH = juce::jmax (80, static_cast<int> (std::lround (static_cast<double> (initH) / scale)));
+    const int logicalW = juce::jlimit (120, 8192, static_cast<int> (std::lround (std::min<double> (static_cast<double> (initW) / scale, 8192.0))));
+    const int logicalH = juce::jlimit (80, 8192, static_cast<int> (std::lround (std::min<double> (static_cast<double> (initH) / scale, 8192.0))));
     setResizable (canResize, false);
     setSize (logicalW, logicalH);
 }
@@ -2141,8 +2251,8 @@ bool ClapHostedEditor::handlePluginResizeRequest (uint32_t width, uint32_t heigh
         return false;
 
     const double scale = getNativeScale();
-    const int logicalW = juce::jmax (120, static_cast<int> (std::lround (static_cast<double> (width) / scale)));
-    const int logicalH = juce::jmax (80, static_cast<int> (std::lround (static_cast<double> (height) / scale)));
+    const int logicalW = juce::jlimit (120, 8192, static_cast<int> (std::lround (std::min<double> (static_cast<double> (width) / scale, 8192.0))));
+    const int logicalH = juce::jlimit (80, 8192, static_cast<int> (std::lround (std::min<double> (static_cast<double> (height) / scale, 8192.0))));
 
     inPluginResize = true;
     setSize (logicalW, logicalH);
@@ -2167,9 +2277,9 @@ void ClapHostedEditor::detachAndDestroyGui()
     guiCreated = false;
 }
 
-void collectClapFilesInDir (const juce::File& dir, bool recursive, juce::StringArray& out)
+void collectClapFilesInDir (const juce::File& dir, bool recursive, juce::StringArray& out, int depth = 0)
 {
-    if (! dir.isDirectory())
+    if (! dir.isDirectory() || depth > 16)
         return;
 
     const int flags = juce::File::findFilesAndDirectories | juce::File::ignoreHiddenFiles;
@@ -2186,8 +2296,8 @@ void collectClapFilesInDir (const juce::File& dir, bool recursive, juce::StringA
             continue;
         }
 
-        if (recursive && f.isDirectory())
-            collectClapFilesInDir (f, true, out);
+        if (recursive && f.isDirectory() && ! f.isSymbolicLink())
+            collectClapFilesInDir (f, true, out, depth + 1);
     }
 }
 
@@ -2295,7 +2405,7 @@ void ClapHostPluginFormat::findAllTypesForFile (juce::OwnedArray<juce::PluginDes
         || module->factory->get_plugin_descriptor == nullptr)
         return;
 
-    const uint32_t count = module->factory->get_plugin_count (module->factory);
+    const uint32_t count = std::min (module->factory->get_plugin_count (module->factory), kMaxClapPluginsPerModule);
     for (uint32_t i = 0; i < count; ++i)
     {
         const auto* desc = module->factory->get_plugin_descriptor (module->factory, i);
@@ -2321,7 +2431,10 @@ void ClapHostPluginFormat::createPluginInstance (const juce::PluginDescription& 
     }
 
     const juce::File f (description.fileOrIdentifier);
-    if (! f.exists() || isMegaDelayPathOrId (f.getFileName()) || isMegaDelayPathOrId (description.descriptiveName))
+    if (! f.exists() || ! f.hasFileExtension (".clap")
+        || isMegaDelayPathOrId (f.getFileName())
+        || isMegaDelayPathOrId (f.getLinkedTarget().getFileName())
+        || isMegaDelayPathOrId (description.descriptiveName))
     {
         callback ({}, "CLAP plugin file missing or disallowed: " + description.fileOrIdentifier);
         return;
@@ -2329,14 +2442,17 @@ void ClapHostPluginFormat::createPluginInstance (const juce::PluginDescription& 
 
     juce::String err;
     auto module = ClapModuleHandle::acquireFromFile (f, err);
-    if (module == nullptr || module->factory == nullptr)
+    if (module == nullptr || module->factory == nullptr
+        || module->factory->get_plugin_descriptor == nullptr)
     {
         callback ({}, err.isNotEmpty() ? err : "Failed to load CLAP module.");
         return;
     }
 
     const auto* factory = module->factory;
-    const uint32_t count = (factory->get_plugin_count != nullptr) ? factory->get_plugin_count (factory) : 0u;
+    const uint32_t count = (factory->get_plugin_count != nullptr)
+                               ? std::min (factory->get_plugin_count (factory), kMaxClapPluginsPerModule)
+                               : 0u;
     const clap_plugin_descriptor_t* matched = nullptr;
 
     for (uint32_t i = 0; i < count; ++i)
@@ -2360,9 +2476,11 @@ void ClapHostPluginFormat::createPluginInstance (const juce::PluginDescription& 
     if (matched == nullptr && count == 1)
         matched = factory->get_plugin_descriptor (factory, 0);
 
-    if (matched == nullptr)
+    if (matched == nullptr || matched->id == nullptr
+        || isMegaDelayPathOrId (juce::String::fromUTF8 (matched->id))
+        || (matched->name != nullptr && isMegaDelayPathOrId (juce::String::fromUTF8 (matched->name))))
     {
-        callback ({}, "CLAP plugin ID not found in module: " + description.descriptiveName);
+        callback ({}, "CLAP plugin ID not found or disallowed: " + description.descriptiveName);
         return;
     }
 
@@ -2378,11 +2496,14 @@ std::unique_ptr<juce::AudioPluginInstance> ClapHostPluginFormat::createInstanceF
     juce::String& errorMessage)
 {
     auto module = ClapModuleHandle::acquireFromInProcessEntry (entry, errorMessage);
-    if (module == nullptr || module->factory == nullptr)
+    if (module == nullptr || module->factory == nullptr
+        || module->factory->get_plugin_descriptor == nullptr)
         return {};
 
     const auto* factory = module->factory;
-    const uint32_t count = (factory->get_plugin_count != nullptr) ? factory->get_plugin_count (factory) : 0u;
+    const uint32_t count = (factory->get_plugin_count != nullptr)
+                               ? std::min (factory->get_plugin_count (factory), kMaxClapPluginsPerModule)
+                               : 0u;
     const clap_plugin_descriptor_t* matched = nullptr;
 
     for (uint32_t i = 0; i < count; ++i)
@@ -2417,6 +2538,12 @@ bool ClapHostPluginFormat::tryApplyClapParamModulation (juce::AudioProcessorPara
 {
     auto* cp = dynamic_cast<ClapHostedParameter*> (param);
     return cp != nullptr && cp->setModulationNormalized (modOffsetNormalized);
+}
+
+void ClapHostPluginFormat::setRestartCallback (juce::AudioPluginInstance* instance, std::function<void()> callback)
+{
+    if (auto* clapInst = dynamic_cast<ClapHostedPluginInstance*> (instance))
+        clapInst->setRestartCallback (std::move (callback));
 }
 
 } // namespace megadelay

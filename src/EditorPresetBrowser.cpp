@@ -15,6 +15,7 @@ struct BrowserEntry
     juce::String category;
     juce::String searchBlob;
     juce::String detailSummary;
+    juce::String specTag;
 };
 
 class PresetBrowserCallout : public EditorOwnedCallout,
@@ -30,6 +31,7 @@ public:
           onToggleRigView (std::move (onToggleRigViewCb)),
           onOpenSave (std::move (onOpenSaveCb))
     {
+        setOpaque (true);
         setSize (588, 444);
 
         configureSmallLabel (titleLabel, juce::Justification::centredLeft, 12.0f, juce::Colour (kTextPrimary));
@@ -272,7 +274,7 @@ private:
         const int nRigs = proc->getNumPedalRigs();
         for (int i = 0; i < nRigs; ++i)
         {
-            const auto def = proc->getPedalRigDefinition (i);
+            const auto& def = PedalRigs::getBuiltInRigRef (i);
             BrowserEntry e;
             e.kind = BrowserEntry::Kind::Rig;
             e.index = i;
@@ -280,6 +282,7 @@ private:
             e.name = def.name;
             e.subtitle = def.subtitle;
             e.category = def.category;
+            e.specTag = juce::String (def.numTaps) + "T  " + juce::String (juce::roundToInt (def.defaultTimeMs)) + "ms";
             juce::String macroStr;
             for (int m = 0; m < MegaDelayProcessor::kNumRigMacros; ++m)
             {
@@ -440,14 +443,12 @@ private:
         g.drawText (e.category, pill.toNearestInt().reduced (5, 0), juce::Justification::centred, true);
 
         int specReserve = 0;
-        if (e.kind == BrowserEntry::Kind::Rig && e.index >= 0 && e.index < proc->getNumPedalRigs())
+        if (e.specTag.isNotEmpty())
         {
-            const auto def = proc->getPedalRigDefinition (e.index);
-            const juce::String specTxt = juce::String (def.numTaps) + "T  " + juce::String (juce::roundToInt (def.defaultTimeMs)) + "ms";
             g.setFont (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 8.8f, juce::Font::bold));
             specReserve = 74;
             g.setColour (juce::Colour (kVfdTextMuted));
-            g.drawText (specTxt, width - pillW - 14 - specReserve, 0, specReserve, height, juce::Justification::centredRight, false);
+            g.drawText (e.specTag, width - pillW - 14 - specReserve, 0, specReserve, height, juce::Justification::centredRight, false);
         }
 
         // Title + Subtitle

@@ -33,8 +33,7 @@ juce::String scannerBinaryName()
 
 bool isDisallowedTarget (const juce::String& fileOrId)
 {
-    return fileOrId.containsIgnoreCase ("MegaDelay")
-        || fileOrId.containsIgnoreCase ("Mdly,Cwma");
+    return isMegaDelayPluginIdentifier (fileOrId);
 }
 
 juce::File makeUniqueTempXmlFile()
@@ -49,7 +48,7 @@ bool parseScanResultXml (const juce::File& xmlFile, juce::OwnedArray<juce::Plugi
     if (! xmlFile.existsAsFile())
         return false;
 
-    auto xml = juce::parseXML (xmlFile);
+    auto xml = parseXmlFileSafely (xmlFile, 4u * 1024u * 1024u);
     if (xml == nullptr || ! xml->hasTagName ("MegaDelayScanResult"))
         return false;
 
@@ -68,11 +67,15 @@ juce::File probeHelperNear (const juce::File& location)
         return {};
 
     const auto bin = scannerBinaryName();
+    auto isValidHelper = [] (const juce::File& f) -> bool
+    {
+        return f.existsAsFile() && ! f.isSymbolicLink();
+    };
 
     // 1. Inside a macOS / VST3 / AU / CLAP / Standalone bundle: <bundle>/Contents/Helpers/MegaDelayScanner
     {
         const auto inBundleHelpers = location.getChildFile ("Contents").getChildFile ("Helpers").getChildFile (bin);
-        if (inBundleHelpers.existsAsFile())
+        if (isValidHelper (inBundleHelpers))
             return inBundleHelpers;
     }
 
@@ -80,35 +83,36 @@ juce::File probeHelperNear (const juce::File& location)
     const auto dir = location.isDirectory() ? location : location.getParentDirectory();
     {
         const auto sibling = dir.getChildFile (bin);
-        if (sibling.existsAsFile())
+        if (isValidHelper (sibling))
             return sibling;
     }
 
     // 3. Up one level in Contents/Helpers (e.g. executable inside Contents/MacOS or Contents/x86_64-win)
     {
         const auto parentHelpers = dir.getParentDirectory().getChildFile ("Helpers").getChildFile (bin);
-        if (parentHelpers.existsAsFile())
+        if (isValidHelper (parentHelpers))
             return parentHelpers;
     }
 
-    // 4. Walk up up to 4 levels looking for Contents/Helpers or MegaDelayScanner_artefacts (dev/test builds)
+   #if JUCE_DEBUG
+    // 4. Dev/Debug builds only: walk up up to 4 levels looking for MegaDelayScanner_artefacts
     auto cursor = dir;
     for (int depth = 0; depth < 4; ++depth)
     {
         const auto h1 = cursor.getChildFile ("Contents").getChildFile ("Helpers").getChildFile (bin);
-        if (h1.existsAsFile())
+        if (isValidHelper (h1))
             return h1;
 
         const auto h2 = cursor.getChildFile ("MegaDelayScanner_artefacts").getChildFile ("Release").getChildFile (bin);
-        if (h2.existsAsFile())
+        if (isValidHelper (h2))
             return h2;
 
         const auto h3 = cursor.getChildFile ("MegaDelayScanner_artefacts").getChildFile ("Debug").getChildFile (bin);
-        if (h3.existsAsFile())
+        if (isValidHelper (h3))
             return h3;
 
         const auto h4 = cursor.getChildFile ("MegaDelayScanner_artefacts").getChildFile (bin);
-        if (h4.existsAsFile())
+        if (isValidHelper (h4))
             return h4;
 
         const auto parent = cursor.getParentDirectory();
@@ -116,6 +120,7 @@ juce::File probeHelperNear (const juce::File& location)
             break;
         cursor = parent;
     }
+   #endif
 
     return {};
 }
@@ -458,21 +463,12 @@ void AsyncBatchScanner::run()
             currentItemLabel = f.exists() ? f.getFileName() : item.fileOrIdentifier;
         }
 
-        if (deadMansPedal != juce::File())
-        {
-            deadMansPedal.getParentDirectory().createDirectory();
-            deadMansPedal.replaceWithText (item.fileOrIdentifier);
-        }
-
         juce::StringArray args;
         args.add ("--scan");
         args.add (item.formatName);
         args.add (item.fileOrIdentifier);
 
         auto res = runHelperCommand (args, timeoutMs, &stopRequested);
-
-        if (deadMansPedal != juce::File())
-            deadMansPedal.deleteFile();
 
         if (res.status == ScanResult::Status::Cancelled || threadShouldExit())
             break;

@@ -1335,6 +1335,7 @@ public:
           guiCallback (std::move (onOpenGui)),
           changedCallback (std::move (onChanged))
     {
+        setOpaque (true);
         auto& apvts = processor.getAPVTS();
         const std::array<const char*, MegaDelayProcessor::kNumGlobalSlots> titles { "FEEDBACK", "MASTER", "ODD TAPS", "EVEN TAPS" };
         const std::array<const char*, MegaDelayProcessor::kNumGlobalSlots> prefixes { "fbInsert", "masterWet", "oddInsert", "evenInsert" };
@@ -1521,6 +1522,12 @@ private:
         std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> bypassAtt;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> sleepAtt;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> mixAtt;
+        uint64_t lastSlotToken = 0u;
+        bool lastHasPlug = false;
+        bool lastIsMissing = false;
+        int lastMacroIdx = -99;
+        juce::String lastStatsText;
+        bool initialized = false;
     };
 
     void timerCallback() override
@@ -1533,51 +1540,68 @@ private:
         if (proc == nullptr)
             return;
 
+        const uint64_t curRev = proc->getStateRevision();
+        const bool revChanged = (curRev != lastStateRev);
+        lastStateRev = curRev;
+
         for (int g = 0; g < MegaDelayProcessor::kNumGlobalSlots; ++g)
         {
             auto& row = slotRows[static_cast<size_t> (g)];
             const auto& slot = proc->getGlobalSlot (g);
+            const uint64_t tok = slot.getInstanceToken();
             const bool hasPlug = slot.hasInstance();
             const bool isMissing = ! hasPlug && slot.isMissing();
+            const int macroIdx = proc->getGlobalSlotMacroParamIndex (g);
 
-            if (hasPlug)
+            if (! row.initialized || revChanged || tok != row.lastSlotToken
+                || hasPlug != row.lastHasPlug || isMissing != row.lastIsMissing || macroIdx != row.lastMacroIdx)
             {
-                row.pluginLbl.setText (slot.getPluginName(), juce::dontSendNotification);
-                row.pluginLbl.setColour (juce::Label::textColourId, juce::Colour (kTextPrimary));
-            }
-            else if (isMissing)
-            {
-                const auto mn = slot.getMissingPluginName();
-                row.pluginLbl.setText ("! " + (mn.isNotEmpty() ? mn : juce::String ("Missing")), juce::dontSendNotification);
-                row.pluginLbl.setColour (juce::Label::textColourId, juce::Colour (kSoloAmber));
-            }
-            else
-            {
-                row.pluginLbl.setText ("Empty", juce::dontSendNotification);
-                row.pluginLbl.setColour (juce::Label::textColourId, juce::Colour (kTextMuted));
-            }
-            row.loadClearBtn.setButtonText ((hasPlug || isMissing) ? "Clear" : "Load");
-            row.guiBtn.setEnabled (hasPlug);
-            row.macBtn.setEnabled (hasPlug);
-            row.macBtn.setButtonText (hasPlug ? slot.getMacroTargetLabel (proc->getGlobalSlotMacroParamIndex (g)) : "MAC");
+                row.initialized = true;
+                row.lastSlotToken = tok;
+                row.lastHasPlug = hasPlug;
+                row.lastIsMissing = isMissing;
+                row.lastMacroIdx = macroIdx;
 
+                if (hasPlug)
+                {
+                    row.pluginLbl.setText (slot.getPluginName(), juce::dontSendNotification);
+                    row.pluginLbl.setColour (juce::Label::textColourId, juce::Colour (kTextPrimary));
+                }
+                else if (isMissing)
+                {
+                    const auto mn = slot.getMissingPluginName();
+                    row.pluginLbl.setText ("! " + (mn.isNotEmpty() ? mn : juce::String ("Missing")), juce::dontSendNotification);
+                    row.pluginLbl.setColour (juce::Label::textColourId, juce::Colour (kSoloAmber));
+                }
+                else
+                {
+                    row.pluginLbl.setText ("Empty", juce::dontSendNotification);
+                    row.pluginLbl.setColour (juce::Label::textColourId, juce::Colour (kTextMuted));
+                }
+                row.loadClearBtn.setButtonText ((hasPlug || isMissing) ? "Clear" : "Load");
+                row.guiBtn.setEnabled (hasPlug);
+                row.macBtn.setEnabled (hasPlug);
+                row.macBtn.setButtonText (hasPlug ? slot.getMacroTargetLabel (macroIdx) : "MAC");
+            }
+
+            juce::String nextStats;
             if (! hasPlug)
-            {
-                row.statsLbl.setText (isMissing ? "MISSING" : "", juce::dontSendNotification);
-            }
+                nextStats = isMissing ? "MISSING" : "";
             else if (proc->isGlobalSlotSleeping (g))
-            {
-                row.statsLbl.setText ("SLEEP", juce::dontSendNotification);
-            }
+                nextStats = "SLEEP";
             else
             {
                 const int cpu = juce::roundToInt (proc->getGlobalSlotCpuPercent (g));
                 const int mb = static_cast<int> ((proc->getGlobalSlotMemoryBytes (g) + (512u * 1024u)) / (1024u * 1024u));
                 const int lat = slot.getLatencySamples();
-                auto txt = juce::String (cpu) + "%  " + juce::String (mb) + "MB";
+                nextStats = juce::String (cpu) + "%  " + juce::String (mb) + "MB";
                 if (lat > 0)
-                    txt += "  " + juce::String (lat) + "smp";
-                row.statsLbl.setText (txt, juce::dontSendNotification);
+                    nextStats += "  " + juce::String (lat) + "smp";
+            }
+            if (nextStats != row.lastStatsText)
+            {
+                row.lastStatsText = nextStats;
+                row.statsLbl.setText (nextStats, juce::dontSendNotification);
             }
         }
     }
@@ -1621,6 +1645,7 @@ private:
     std::function<void (int)> guiCallback;
     std::function<void()> changedCallback;
     std::array<SlotRow, MegaDelayProcessor::kNumGlobalSlots> slotRows;
+    uint64_t lastStateRev = 0u;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GlobalInsertsCallout)
 };

@@ -14,6 +14,7 @@ public:
     explicit PluginManagerComponent (MegaDelayProcessor& processor)
         : proc (processor)
     {
+        setOpaque (true);
         filterBox.setMultiLine (false);
         filterBox.setReturnKeyStartsNewLine (false);
         filterBox.setScrollbarsShown (false);
@@ -436,7 +437,11 @@ private:
                              juce::dontSendNotification);
 
         juce::String scannedName;
-        if (! activeScanner->scanNextFile (true, scannedName))
+        juce::Component::SafePointer<PluginManagerComponent> safeThis (this);
+        const bool moreFiles = activeScanner->scanNextFile (true, scannedName);
+        if (safeThis == nullptr)
+            return;
+        if (! moreFiles)
         {
             advanceManualScanFormat();
             if (activeScanner == nullptr)
@@ -475,6 +480,8 @@ private:
             juce::OwnedArray<juce::PluginDescription> found;
             juce::String err;
             safeThis->proc.scanPluginFileSafely (f, found, &err);
+            if (safeThis == nullptr)
+                return;
             safeThis->refreshList();
             if (found.isEmpty() && err.isNotEmpty())
                 safeThis->statusLabel.setText (err, juce::dontSendNotification);

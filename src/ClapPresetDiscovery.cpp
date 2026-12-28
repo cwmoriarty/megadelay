@@ -1,5 +1,6 @@
 #include "ClapPresetDiscovery.h"
 #include "PluginProcessor.h"
+#include "ProcessorHelpers.h"
 #include "PedalRigs.h"
 
 #if HAS_CLAP_JUCE_EXTENSIONS
@@ -37,54 +38,61 @@ struct ProviderInstance
 
 bool CLAP_ABI providerInit (const clap_preset_discovery_provider_t* provider)
 {
-    if (provider == nullptr || provider->provider_data == nullptr)
-        return false;
-
-    auto* inst = static_cast<ProviderInstance*> (provider->provider_data);
-    if (inst->indexer == nullptr)
-        return false;
-
-    static const clap_preset_discovery_filetype_t kFiletype = {
-        "MegaDelay Preset",
-        "MegaDelay MD-1 XML Preset",
-        "mdpreset"
-    };
-    if (inst->indexer->declare_filetype != nullptr
-        && ! inst->indexer->declare_filetype (inst->indexer, &kFiletype))
+    try
     {
-        return false;
-    }
+        if (provider == nullptr || provider->provider_data == nullptr)
+            return false;
 
-    static const clap_preset_discovery_location_t kPluginLocation = {
-        CLAP_PRESET_DISCOVERY_IS_FACTORY_CONTENT,
-        "Factory & Pedal Rigs",
-        CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN,
-        nullptr
-    };
-    if (inst->indexer->declare_location != nullptr
-        && ! inst->indexer->declare_location (inst->indexer, &kPluginLocation))
-    {
-        return false;
-    }
+        auto* inst = static_cast<ProviderInstance*> (provider->provider_data);
+        if (inst->indexer == nullptr)
+            return false;
 
-    const auto userDir = MegaDelayProcessor::getDefaultUserPresetsDirectory();
-    if (userDir.isDirectory())
-    {
-        inst->userPresetsDirUtf8 = userDir.getFullPathName().toStdString();
-        const clap_preset_discovery_location_t userLoc = {
-            CLAP_PRESET_DISCOVERY_IS_USER_CONTENT,
-            "User Presets",
-            CLAP_PRESET_DISCOVERY_LOCATION_FILE,
-            inst->userPresetsDirUtf8.c_str()
+        static const clap_preset_discovery_filetype_t kFiletype = {
+            "MegaDelay Preset",
+            "MegaDelay MD-1 XML Preset",
+            "mdpreset"
         };
-        if (inst->indexer->declare_location != nullptr
-            && ! inst->indexer->declare_location (inst->indexer, &userLoc))
+        if (inst->indexer->declare_filetype != nullptr
+            && ! inst->indexer->declare_filetype (inst->indexer, &kFiletype))
         {
             return false;
         }
-    }
 
-    return true;
+        static const clap_preset_discovery_location_t kPluginLocation = {
+            CLAP_PRESET_DISCOVERY_IS_FACTORY_CONTENT,
+            "Factory & Pedal Rigs",
+            CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN,
+            nullptr
+        };
+        if (inst->indexer->declare_location != nullptr
+            && ! inst->indexer->declare_location (inst->indexer, &kPluginLocation))
+        {
+            return false;
+        }
+
+        const auto userDir = MegaDelayProcessor::getDefaultUserPresetsDirectory();
+        if (userDir.isDirectory())
+        {
+            inst->userPresetsDirUtf8 = userDir.getFullPathName().toStdString();
+            const clap_preset_discovery_location_t userLoc = {
+                CLAP_PRESET_DISCOVERY_IS_USER_CONTENT,
+                "User Presets",
+                CLAP_PRESET_DISCOVERY_LOCATION_FILE,
+                inst->userPresetsDirUtf8.c_str()
+            };
+            if (inst->indexer->declare_location != nullptr
+                && ! inst->indexer->declare_location (inst->indexer, &userLoc))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+    catch (...)
+    {
+        return false;
+    }
 }
 
 void CLAP_ABI providerDestroy (const clap_preset_discovery_provider_t* provider)
@@ -176,12 +184,13 @@ bool CLAP_ABI providerGetMetadata (const clap_preset_discovery_provider_t* provi
                 const auto sub  = rig.subtitle.toStdString();
                 const auto loadKey = "rig:" + std::to_string (i);
                 const char* catFeature = CLAP_PLUGIN_FEATURE_MULTI_EFFECTS;
-                if (rig.category.containsIgnoreCase ("Pitch"))
-                    catFeature = CLAP_PLUGIN_FEATURE_PITCH_SHIFTER;
-                else if (rig.category.containsIgnoreCase ("Modulation"))
-                    catFeature = CLAP_PLUGIN_FEATURE_CHORUS;
-                else if (rig.category.containsIgnoreCase ("Experimental"))
+                if (rig.category == "Avant-Garde")
                     catFeature = CLAP_PLUGIN_FEATURE_GRANULAR;
+                else if (rig.name.containsIgnoreCase ("Pitch") || rig.name.containsIgnoreCase ("Octave")
+                         || rig.name.containsIgnoreCase ("Choir") || rig.name.containsIgnoreCase ("Shift"))
+                    catFeature = CLAP_PLUGIN_FEATURE_PITCH_SHIFTER;
+                else if (rig.name.containsIgnoreCase ("Chorus") || rig.name.containsIgnoreCase ("Dimension"))
+                    catFeature = CLAP_PLUGIN_FEATURE_CHORUS;
 
                 if (! emitSingleMetadata (receiver,
                                           name.c_str(),
@@ -208,14 +217,14 @@ bool CLAP_ABI providerGetMetadata (const clap_preset_discovery_provider_t* provi
             }
 
             const juce::File presetFile (juce::String::fromUTF8 (location));
-            if (! presetFile.existsAsFile())
+            if (! presetFile.existsAsFile() || ! presetFile.hasFileExtension (".mdpreset"))
             {
                 if (receiver->on_error != nullptr)
-                    receiver->on_error (receiver, ENOENT, "Preset file does not exist");
+                    receiver->on_error (receiver, ENOENT, "Preset file does not exist or is not an .mdpreset");
                 return false;
             }
 
-            auto xml = juce::parseXML (presetFile);
+            auto xml = parseXmlFileSafely (presetFile, 16u * 1024u * 1024u);
             if (xml == nullptr || ! xml->hasTagName ("MegaDelayState"))
             {
                 if (receiver->on_error != nullptr)
@@ -274,18 +283,25 @@ const clap_preset_discovery_provider_t* CLAP_ABI factoryCreate (
     const clap_preset_discovery_indexer_t* indexer,
     const char* provider_id)
 {
-    if (indexer == nullptr || provider_id == nullptr || std::strcmp (provider_id, kProviderDesc.id) != 0)
-        return nullptr;
+    try
+    {
+        if (indexer == nullptr || provider_id == nullptr || std::strcmp (provider_id, kProviderDesc.id) != 0)
+            return nullptr;
 
-    auto inst = std::make_unique<ProviderInstance>();
-    inst->indexer = indexer;
-    inst->provider.desc          = &kProviderDesc;
-    inst->provider.provider_data = inst.get();
-    inst->provider.init          = providerInit;
-    inst->provider.destroy       = providerDestroy;
-    inst->provider.get_metadata  = providerGetMetadata;
-    inst->provider.get_extension = providerGetExtension;
-    return &inst.release()->provider;
+        auto inst = std::make_unique<ProviderInstance>();
+        inst->indexer = indexer;
+        inst->provider.desc          = &kProviderDesc;
+        inst->provider.provider_data = inst.get();
+        inst->provider.init          = providerInit;
+        inst->provider.destroy       = providerDestroy;
+        inst->provider.get_metadata  = providerGetMetadata;
+        inst->provider.get_extension = providerGetExtension;
+        return &inst.release()->provider;
+    }
+    catch (...)
+    {
+        return nullptr;
+    }
 }
 
 static const clap_preset_discovery_factory_t kPresetDiscoveryFactory = {

@@ -93,6 +93,7 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
 {
     liveEditors().push_back (this);
     proc.registerEditorOpen();
+    setOpaque (true);
 
     uiZoomFactor = proc.getUiZoomFactor();
     lookAndFeel.setProcessor (&proc);
@@ -510,6 +511,7 @@ void MegaDelayEditor::refreshThemeFromGlobal()
 {
     updateLookAndFeelColourScheme();
     refreshThemeColoursRecursive (*this);
+    toneModView.refreshThemeColours();
     sendLookAndFeelChange();
     if (scannerWindow != nullptr)
     {
@@ -611,11 +613,32 @@ void MegaDelayEditor::refreshModeRailState()
 {
     auto stylePrimary = [] (juce::TextButton& btn, bool selected, bool ledOn)
     {
-        btn.setToggleState (selected, juce::dontSendNotification);
-        btn.getProperties().set ("chickletLedOn", ledOn || selected);
-        btn.setColour (juce::TextButton::textColourOffId, juce::Colour (selected ? kAccentGreen : kTextSecond));
-        btn.setColour (juce::TextButton::buttonColourId, juce::Colour (selected ? kBgControlHi : kBgControl));
-        btn.repaint();
+        const bool nextLed = ledOn || selected;
+        const auto nextTxtCol = juce::Colour (selected ? kAccentGreen : kTextSecond);
+        const auto nextBgCol  = juce::Colour (selected ? kBgControlHi : kBgControl);
+        bool changed = false;
+        if (btn.getToggleState() != selected)
+        {
+            btn.setToggleState (selected, juce::dontSendNotification);
+            changed = true;
+        }
+        if (static_cast<bool> (btn.getProperties()["chickletLedOn"]) != nextLed)
+        {
+            btn.getProperties().set ("chickletLedOn", nextLed);
+            changed = true;
+        }
+        if (btn.findColour (juce::TextButton::textColourOffId) != nextTxtCol)
+        {
+            btn.setColour (juce::TextButton::textColourOffId, nextTxtCol);
+            changed = true;
+        }
+        if (btn.findColour (juce::TextButton::buttonColourId) != nextBgCol)
+        {
+            btn.setColour (juce::TextButton::buttonColourId, nextBgCol);
+            changed = true;
+        }
+        if (changed)
+            btn.repaint();
     };
 
     bool anyHostedPlugin = proc.hasActiveGlobalInserts();
@@ -632,7 +655,7 @@ void MegaDelayEditor::refreshModeRailState()
 
     if (currentView == MainView::Faceplate)
     {
-        const auto curEra = proc.getActiveRigDefinition().category;
+        const auto curEra = proc.getActiveRigCategory();
         const auto cats = PedalRigs::getCategoryOrder();
         for (int e = 0; e < 4; ++e)
         {
@@ -646,9 +669,20 @@ void MegaDelayEditor::refreshModeRailState()
         stylePrimary (subTapeLoopBtn,  routingViewOpen && routingCircularMode, false);
         stylePrimary (subSchematicBtn, routingViewOpen && ! routingCircularMode, false);
         const bool insLit = proc.hasActiveGlobalInserts();
-        globalInsertsBtn.getProperties().set ("chickletLedOn", insLit);
-        globalInsertsBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (insLit ? kAccentGreen : kTextSecond));
-        globalInsertsBtn.repaint();
+        const auto insCol = juce::Colour (insLit ? kAccentGreen : kTextSecond);
+        bool insChanged = false;
+        if (static_cast<bool> (globalInsertsBtn.getProperties()["chickletLedOn"]) != insLit)
+        {
+            globalInsertsBtn.getProperties().set ("chickletLedOn", insLit);
+            insChanged = true;
+        }
+        if (globalInsertsBtn.findColour (juce::TextButton::textColourOffId) != insCol)
+        {
+            globalInsertsBtn.setColour (juce::TextButton::textColourOffId, insCol);
+            insChanged = true;
+        }
+        if (insChanged)
+            globalInsertsBtn.repaint();
     }
     else if (currentView == MainView::ToneAndMod)
     {
@@ -656,6 +690,13 @@ void MegaDelayEditor::refreshModeRailState()
         for (int t = 0; t < ToneModView::kNumTabs; ++t)
             stylePrimary (toneTabBtns[static_cast<size_t> (t)], curTab == t, toneModView.isTabActiveInDsp (t));
     }
+
+    lastRailStateRev = proc.getStateRevision();
+    lastRailRigVer   = proc.getRigVersion();
+    lastRailViewKey  = (static_cast<int> (currentView) << 8)
+                     | (routingViewOpen ? 0x20 : 0)
+                     | (routingCircularMode ? 0x10 : 0)
+                     | (toneModView.getActiveTab() & 0x0f);
 }
 
 void MegaDelayEditor::setMainView (MainView view)
@@ -1289,50 +1330,58 @@ void MegaDelayEditor::layoutTaps()
 void MegaDelayEditor::timerCallback()
 {
     const bool firstTick = (lastTopBarActiveTaps < 0);
-
-    const bool allSerial = proc.areAllActiveTapsSerial();
-    const juce::String serialTxt = allSerial ? "Serial" : "Parallel";
-    if (serialModeBtn.getButtonText() != serialTxt)
-        serialModeBtn.setButtonText (serialTxt);
-    const bool prevLed = static_cast<bool> (serialModeBtn.getProperties()["chickletLedOn"]);
-    if (prevLed != allSerial)
-    {
-        serialModeBtn.getProperties().set ("chickletLedOn", allSerial);
-        serialModeBtn.repaint();
-    }
-
-    const bool fbAll = proc.isFeedbackAllTaps();
-    const juce::String fbTxt = fbAll ? "All" : "Last";
-    if (fbSourceBtn.getButtonText() != fbTxt)
-        fbSourceBtn.setButtonText (fbTxt);
-    const bool prevFbLed = static_cast<bool> (fbSourceBtn.getProperties()["chickletLedOn"]);
-    if (prevFbLed != fbAll)
-    {
-        fbSourceBtn.getProperties().set ("chickletLedOn", fbAll);
-        fbSourceBtn.repaint();
-    }
-
-    const bool presetLed = proc.getCurrentProgram() > 0 || proc.isUserPresetActive() || proc.hasActiveRig();
-    if (static_cast<bool> (presetBtn.getProperties()["chickletLedOn"]) != presetLed)
-    {
-        presetBtn.getProperties().set ("chickletLedOn", presetLed);
-        presetBtn.repaint();
-    }
-
-    const int cmpSlot = proc.getActiveCompareSlot();
-    const juce::String cmpTxt = (cmpSlot == 1) ? "B" : "A";
-    if (abCompareBtn.getButtonText() != cmpTxt)
-        abCompareBtn.setButtonText (cmpTxt);
-    if (static_cast<bool> (abCompareBtn.getProperties()["chickletLedOn"]) != (cmpSlot == 1))
-    {
-        abCompareBtn.getProperties().set ("chickletLedOn", cmpSlot == 1);
-        abCompareBtn.repaint();
-    }
-    const juce::String copyTxt = (cmpSlot == 1) ? "B>A" : "A>B";
-    if (abCopyBtn.getButtonText() != copyTxt)
-        abCopyBtn.setButtonText (copyTxt);
-
     const uint64_t stateRev = proc.getStateRevision();
+    const uint64_t rigVer = proc.getRigVersion();
+    const bool stateChanged = firstTick || (stateRev != lastTopBarStateRev) || (rigVer != lastTopBarRigVer);
+
+    if (stateChanged)
+    {
+        lastTopBarStateRev = stateRev;
+        lastTopBarRigVer = rigVer;
+
+        const bool allSerial = proc.areAllActiveTapsSerial();
+        const juce::String serialTxt = allSerial ? "Serial" : "Parallel";
+        if (serialModeBtn.getButtonText() != serialTxt)
+            serialModeBtn.setButtonText (serialTxt);
+        const bool prevLed = static_cast<bool> (serialModeBtn.getProperties()["chickletLedOn"]);
+        if (prevLed != allSerial)
+        {
+            serialModeBtn.getProperties().set ("chickletLedOn", allSerial);
+            serialModeBtn.repaint();
+        }
+
+        const bool fbAll = proc.isFeedbackAllTaps();
+        const juce::String fbTxt = fbAll ? "All" : "Last";
+        if (fbSourceBtn.getButtonText() != fbTxt)
+            fbSourceBtn.setButtonText (fbTxt);
+        const bool prevFbLed = static_cast<bool> (fbSourceBtn.getProperties()["chickletLedOn"]);
+        if (prevFbLed != fbAll)
+        {
+            fbSourceBtn.getProperties().set ("chickletLedOn", fbAll);
+            fbSourceBtn.repaint();
+        }
+
+        const bool presetLed = proc.getCurrentProgram() > 0 || proc.isUserPresetActive() || proc.hasActiveRig();
+        if (static_cast<bool> (presetBtn.getProperties()["chickletLedOn"]) != presetLed)
+        {
+            presetBtn.getProperties().set ("chickletLedOn", presetLed);
+            presetBtn.repaint();
+        }
+
+        const int cmpSlot = proc.getActiveCompareSlot();
+        const juce::String cmpTxt = (cmpSlot == 1) ? "B" : "A";
+        if (abCompareBtn.getButtonText() != cmpTxt)
+            abCompareBtn.setButtonText (cmpTxt);
+        if (static_cast<bool> (abCompareBtn.getProperties()["chickletLedOn"]) != (cmpSlot == 1))
+        {
+            abCompareBtn.getProperties().set ("chickletLedOn", cmpSlot == 1);
+            abCompareBtn.repaint();
+        }
+        const juce::String copyTxt = (cmpSlot == 1) ? "B>A" : "A>B";
+        if (abCopyBtn.getButtonText() != copyTxt)
+            abCopyBtn.setButtonText (copyTxt);
+    }
+
     const bool canU = proc.canUndo();
     const bool canR = proc.canRedo();
     if (firstTick || canU != lastTopBarCanUndo)
@@ -1345,7 +1394,6 @@ void MegaDelayEditor::timerCallback()
         lastTopBarCanRedo = canR;
         redoBtn.setEnabled (canR);
     }
-    lastTopBarStateRev = stateRev;
 
     const uint64_t midiVer = proc.getMidiMapVersion();
     if (firstTick || midiVer != lastTopBarMidiVer)
@@ -1366,7 +1414,13 @@ void MegaDelayEditor::timerCallback()
 
     if (currentView == MainView::ToneAndMod)
         toneModView.refreshLiveState();
-    refreshModeRailState();
+
+    const int curRailViewKey = (static_cast<int> (currentView) << 8)
+                             | (routingViewOpen ? 0x20 : 0)
+                             | (routingCircularMode ? 0x10 : 0)
+                             | (toneModView.getActiveTab() & 0x0f);
+    if (firstTick || stateRev != lastRailStateRev || rigVer != lastRailRigVer || curRailViewKey != lastRailViewKey)
+        refreshModeRailState();
 
     const bool prefVertical = proc.getStackVerticalPref();
     if (prefVertical != stackVertical)
@@ -1410,11 +1464,11 @@ void MegaDelayEditor::timerCallback()
         ioMeter.updatePeaks (inPk.first, inPk.second, outPk.first, outPk.second);
     }
 
+    const uint64_t clapModRev = proc.getClapModRevision();
     const uint64_t paramIndRev = proc.getParamIndicationRevision();
-    const bool hasClapMod = proc.hasAnyActiveModulationOrIndication();
-    if (hasClapMod || lastHadClapMod || paramIndRev != lastParamIndRev)
+    if (clapModRev != lastClapModRev || paramIndRev != lastParamIndRev)
     {
-        lastHadClapMod = hasClapMod;
+        lastClapModRev = clapModRev;
         lastParamIndRev = paramIndRev;
         timeSlider.repaint();
         feedbackSlider.repaint();
@@ -1898,7 +1952,8 @@ void MegaDelayEditor::launchFileChooserForTap (int tapIndex)
             return;
 
         juce::OwnedArray<juce::PluginDescription> found;
-        if (safeEd->proc.scanPluginFileSafely (file, found) && ! found.isEmpty() && found[0] != nullptr)
+        const bool ok = safeEd->proc.scanPluginFileSafely (file, found);
+        if (safeEd != nullptr && ok && ! found.isEmpty() && found[0] != nullptr)
         {
             safeEd->closeHostWindow (tapIndex);
             safeEd->proc.loadPluginOnTap (tapIndex, *found[0]);
@@ -1935,12 +1990,16 @@ void MegaDelayEditor::launchFileChooserForGlobalSlot (int globalSlotIndex)
             return;
 
         juce::OwnedArray<juce::PluginDescription> found;
-        if (safeEd->proc.scanPluginFileSafely (file, found) && ! found.isEmpty() && found[0] != nullptr)
+        const bool ok = safeEd->proc.scanPluginFileSafely (file, found);
+        if (safeEd != nullptr && ok && ! found.isEmpty() && found[0] != nullptr)
         {
             safeEd->closeGlobalHostWindow (globalSlotIndex);
             safeEd->proc.loadPluginOnGlobalSlot (globalSlotIndex, *found[0]);
-            safeEd->toneModView.refreshLiveState();
-            safeEd->refreshModeRailState();
+            if (safeEd != nullptr)
+            {
+                safeEd->toneModView.refreshLiveState();
+                safeEd->refreshModeRailState();
+            }
         }
     });
 }
@@ -2182,23 +2241,30 @@ bool MegaDelayEditor::processDroppedFiles (const juce::StringArray& files, juce:
             if (! isPluginDropFile (f))
                 continue;
 
+            juce::Component::SafePointer<MegaDelayEditor> safeEd (this);
             juce::OwnedArray<juce::PluginDescription> found;
-            if (! proc.scanPluginFileSafely (f, found) || found.isEmpty() || found[0] == nullptr)
+            if (! proc.scanPluginFileSafely (f, found) || safeEd == nullptr || found.isEmpty() || found[0] == nullptr)
                 return false;
 
             if (dropKind == FileDropKind::GlobalPlugin)
             {
-                closeGlobalHostWindow (targetIdx);
-                const bool ok = proc.loadPluginOnGlobalSlot (targetIdx, *found[0]);
-                toneModView.refreshLiveState();
-                refreshModeRailState();
+                safeEd->closeGlobalHostWindow (targetIdx);
+                const bool ok = safeEd->proc.loadPluginOnGlobalSlot (targetIdx, *found[0]);
+                if (safeEd != nullptr)
+                {
+                    safeEd->toneModView.refreshLiveState();
+                    safeEd->refreshModeRailState();
+                }
                 return ok;
             }
 
-            closeHostWindow (targetIdx);
-            const bool ok = proc.loadPluginOnTap (targetIdx, *found[0]);
-            timeline.refresh();
-            routingDiagram.refresh();
+            safeEd->closeHostWindow (targetIdx);
+            const bool ok = safeEd->proc.loadPluginOnTap (targetIdx, *found[0]);
+            if (safeEd != nullptr)
+            {
+                safeEd->timeline.refresh();
+                safeEd->routingDiagram.refresh();
+            }
             return ok;
         }
     }

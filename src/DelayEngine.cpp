@@ -783,6 +783,9 @@ void Layer1Clock::beginBlock (const float* dryL,
         preampOversampler.reset();
         lastHqPreampActive = useHqPreamp;
     }
+    const float hqSwellRiseC = (useHqPreamp && inputSwell > 0.001f)
+                                   ? static_cast<float> (1.0 - std::exp (-1.0 / ((0.035 + static_cast<double> (juce::jlimit (0.0f, 1.0f, inputSwell)) * 0.62) * sampleRate)))
+                                   : 1.0f;
     if (useHqPreamp)
     {
         float* osL = preampOsBuf.getWritePointer (0);
@@ -799,8 +802,7 @@ void Layer1Clock::beginBlock (const float* dryL,
                 if (peak > swellSlowEnv * 2.4f + 0.015f)
                     swellGain = 0.0f;
                 swellSlowEnv = cachedSwellSlowDecay * swellSlowEnv + (1.0f - cachedSwellSlowDecay) * peak;
-                const float swellRiseC = static_cast<float> (1.0 - std::exp (-1.0 / ((0.015 + static_cast<double> (inputSwell) * 0.52) * sampleRate)));
-                swellGain += swellRiseC * (1.0f - swellGain);
+                swellGain += hqSwellRiseC * (1.0f - swellGain);
                 const float effSwell = (1.0f - inputSwell) + inputSwell * swellGain;
                 xL *= effSwell;
                 xR *= effSwell;
@@ -1008,30 +1010,37 @@ void Layer1Clock::beginBlock (const float* dryL,
         return;
     }
 
-    // Quadrature oscillators for wow & flutter (eliminates 2x per-sample libm std::sin)
-    float wowSin = static_cast<float> (std::sin (wowPhase));
-    float wowCos = static_cast<float> (std::cos (wowPhase));
-    const float wowIncS = static_cast<float> (std::sin (wowInc));
-    const float wowIncC = static_cast<float> (std::cos (wowInc));
-    float flutSin = static_cast<float> (std::sin (flutterPhase));
-    float flutCos = static_cast<float> (std::cos (flutterPhase));
-    const float flutIncS = static_cast<float> (std::sin (flutInc));
-    const float flutIncC = static_cast<float> (std::cos (flutInc));
-    wowPhase += wowInc * static_cast<double> (numSamples);
-    wowPhase -= std::floor (wowPhase / twoPi) * twoPi;
-    flutterPhase += flutInc * static_cast<double> (numSamples);
-    flutterPhase -= std::floor (flutterPhase / twoPi) * twoPi;
+    // Quadrature oscillators for wow & flutter (skipped completely when modDepthSamples == 0)
+    const bool needWowFlut = (modDepthSamples > 0.0f);
+    float wowSin = needWowFlut ? static_cast<float> (std::sin (wowPhase)) : 0.0f;
+    float wowCos = needWowFlut ? static_cast<float> (std::cos (wowPhase)) : 1.0f;
+    const float wowIncS = needWowFlut ? static_cast<float> (std::sin (wowInc)) : 0.0f;
+    const float wowIncC = needWowFlut ? static_cast<float> (std::cos (wowInc)) : 1.0f;
+    float flutSin = needWowFlut ? static_cast<float> (std::sin (flutterPhase)) : 0.0f;
+    float flutCos = needWowFlut ? static_cast<float> (std::cos (flutterPhase)) : 1.0f;
+    const float flutIncS = needWowFlut ? static_cast<float> (std::sin (flutInc)) : 0.0f;
+    const float flutIncC = needWowFlut ? static_cast<float> (std::cos (flutInc)) : 1.0f;
+    if (needWowFlut)
+    {
+        wowPhase += wowInc * static_cast<double> (numSamples);
+        wowPhase -= std::floor (wowPhase / twoPi) * twoPi;
+        flutterPhase += flutInc * static_cast<double> (numSamples);
+        flutterPhase -= std::floor (flutterPhase / twoPi) * twoPi;
+    }
 
     bool anyModLagThisBlock = false;
     int pos = writePos;
     for (int i = 0; i < numSamples; ++i)
     {
-        const float nWowS = wowSin * wowIncC + wowCos * wowIncS;
-        const float nWowC = wowCos * wowIncC - wowSin * wowIncS;
-        wowSin = nWowS; wowCos = nWowC;
-        const float nFlutS = flutSin * flutIncC + flutCos * flutIncS;
-        const float nFlutC = flutCos * flutIncC - flutSin * flutIncS;
-        flutSin = nFlutS; flutCos = nFlutC;
+        if (needWowFlut)
+        {
+            const float nWowS = wowSin * wowIncC + wowCos * wowIncS;
+            const float nWowC = wowCos * wowIncC - wowSin * wowIncS;
+            wowSin = nWowS; wowCos = nWowC;
+            const float nFlutS = flutSin * flutIncC + flutCos * flutIncS;
+            const float nFlutC = flutCos * flutIncC - flutSin * flutIncS;
+            flutSin = nFlutS; flutCos = nFlutC;
+        }
 
         float crinkleLag = 0.0f;
         float crinkleGain = 1.0f;
@@ -1137,18 +1146,18 @@ void Layer1Clock::beginBlock (const float* dryL,
                 }
                 case 4: // Cross-Modulating Dual Unstable LFOs (Ezhi & Aka / Flower Dahlia)
                 {
-                    const double sinB = std::sin (twoPi * extLfoPhaseB);
-                    const double sinA = std::sin (twoPi * extLfoPhaseA);
+                    const double sinB = Adaa1SinFold::fastSin (twoPi * extLfoPhaseB);
+                    const double sinA = Adaa1SinFold::fastSin (twoPi * extLfoPhaseA);
                     const double fmIdx = 0.35 + static_cast<double> (extShape) * 2.2;
                     extLfoPhaseA += std::max (0.02, extRate * (1.0 + fmIdx * sinB)) / sampleRate;
                     extLfoPhaseB += std::max (0.02, extRate * 0.618 * (1.0 + fmIdx * 0.8 * sinA)) / sampleRate;
-                    extLfoPhaseA -= std::floor (extLfoPhaseA);
-                    extLfoPhaseB -= std::floor (extLfoPhaseB);
-                    periodicValL = static_cast<float> (0.72 * std::sin (twoPi * extLfoPhaseA) + 0.28 * sinB);
+                    if (extLfoPhaseA >= 1.0) extLfoPhaseA -= std::floor (extLfoPhaseA);
+                    if (extLfoPhaseB >= 1.0) extLfoPhaseB -= std::floor (extLfoPhaseB);
+                    periodicValL = static_cast<float> (0.72 * Adaa1SinFold::fastSin (twoPi * extLfoPhaseA) + 0.28 * sinB);
                     if (hasStereoModPhase)
                     {
-                        periodicValR = static_cast<float> (0.72 * std::sin (twoPi * (extLfoPhaseA + stereoPhaseCycles))
-                                                         + 0.28 * std::sin (twoPi * (extLfoPhaseB + stereoPhaseCycles)));
+                        periodicValR = static_cast<float> (0.72 * Adaa1SinFold::fastSin (twoPi * (extLfoPhaseA + stereoPhaseCycles))
+                                                         + 0.28 * Adaa1SinFold::fastSin (twoPi * (extLfoPhaseB + stereoPhaseCycles)));
                     }
                     else
                     {
@@ -1161,16 +1170,18 @@ void Layer1Clock::beginBlock (const float* dryL,
                 {
                     const double w = twoPi * extLfoPhaseA;
                     const double visc = 0.22 + 0.35 * static_cast<double> (extShape);
-                    extLfoPhaseA += (extRate * (1.0 + visc * std::sin (w))) / sampleRate;
-                    extLfoPhaseA -= std::floor (extLfoPhaseA);
-                    const double lopeL = std::sin (twoPi * extLfoPhaseA) + 0.28 * std::sin (2.0 * twoPi * extLfoPhaseA + 0.7);
+                    extLfoPhaseA += (extRate * (1.0 + visc * Adaa1SinFold::fastSin (w))) / sampleRate;
+                    if (extLfoPhaseA >= 1.0) extLfoPhaseA -= std::floor (extLfoPhaseA);
+                    const double lopeL = Adaa1SinFold::fastSin (twoPi * extLfoPhaseA)
+                                       + 0.28 * Adaa1SinFold::fastSin (2.0 * twoPi * extLfoPhaseA + 0.7);
                     periodicValL = juce::jlimit (-1.0f, 1.0f, static_cast<float> (lopeL * 0.78));
                     const float tremAmt = (0.14f + 0.22f * extShape) * extDepth;
                     oilCanAmpGainL = 1.0f - tremAmt * (0.5f - 0.5f * periodicValL);
                     if (hasStereoModPhase)
                     {
                         const double phR = extLfoPhaseA + stereoPhaseCycles;
-                        const double lopeR = std::sin (twoPi * phR) + 0.28 * std::sin (2.0 * twoPi * phR + 0.7);
+                        const double lopeR = Adaa1SinFold::fastSin (twoPi * phR)
+                                           + 0.28 * Adaa1SinFold::fastSin (2.0 * twoPi * phR + 0.7);
                         periodicValR = juce::jlimit (-1.0f, 1.0f, static_cast<float> (lopeR * 0.78));
                         oilCanAmpGainR = 1.0f - tremAmt * (0.5f - 0.5f * periodicValR);
                     }
@@ -1622,12 +1633,16 @@ void Layer1Clock::beginBlock (const float* dryL,
 
                 if (shCapturing)
                 {
-                    flL[shCapturePos] = std::abs (sL) > 0.95f ? fastTanh (sL) : sL;
-                    flR[shCapturePos] = std::abs (sR) > 0.95f ? fastTanh (sR) : sR;
-                    dL[pos] = flL[shCapturePos];
-                    dR[pos] = flR[shCapturePos];
+                    const float capL = std::abs (sL) > 0.95f ? fastTanh (sL) : sL;
+                    const float capR = std::abs (sR) > 0.95f ? fastTanh (sR) : sR;
+                    flL[shCapturePos] = capL;
+                    flR[shCapturePos] = capR;
+                    dL[pos] = capL;
+                    dR[pos] = capR;
                     fL[pos] = 0.0f;
                     fR[pos] = 0.0f;
+                    sumPtr[static_cast<size_t> (pos) * 2u]      = capL;
+                    sumPtr[static_cast<size_t> (pos) * 2u + 1u] = capR;
 
                     if (++shCapturePos >= freezeLoopLen)
                     {
@@ -1646,8 +1661,7 @@ void Layer1Clock::beginBlock (const float* dryL,
                         freezeReadPhase = 0.0;
                     }
 
-                    if (++pos >= totalSize)
-                        pos = 0;
+                    pos = (pos + 1) & mask;
                     continue;
                 }
             }
@@ -2367,8 +2381,8 @@ void Layer1Clock::readTapBlockStereo (int numSamples,
         const float modR = modPtrR != nullptr ? modPtrR[s] : modL;
         const float rawL = delaySamplesL[s] + modL;
         const float rawR = delaySamplesR[s] + modR;
-        const float clampedL = juce::jlimit (0.0f, maxDelaySamp, rawL);
-        const float clampedR = juce::jlimit (0.0f, maxDelaySamp, rawR);
+        const float clampedL = juce::jlimit (0.0f, maxDelaySamp, std::isfinite (rawL) ? rawL : 0.0f);
+        const float clampedR = juce::jlimit (0.0f, maxDelaySamp, std::isfinite (rawR) ? rawR : 0.0f);
 
         if (std::abs (clampedL - clampedR) < 1.0e-5f && clampedL >= minFbDelay)
         {
@@ -2512,11 +2526,18 @@ void Layer1Clock::readTapBlockStereoConst (int numSamples,
 
     if (blockHasModLag || blockHasLiveJump || clampedL < minFbDelay || clampedR < minFbDelay || std::abs (clampedL - clampedR) > 1.0e-5f)
     {
-        float dLBuf[kMaxInternalChunk];
-        float dRBuf[kMaxInternalChunk];
-        const int n = juce::jmin (numSamples, kMaxInternalChunk);
-        for (int s = 0; s < n; ++s) { dLBuf[s] = clampedL; dRBuf[s] = clampedR; }
-        readTapBlockStereo (n, dLBuf, dRBuf, outL, outR);
+        if (numSamples <= kMaxInternalChunk)
+        {
+            float dLBuf[kMaxInternalChunk];
+            float dRBuf[kMaxInternalChunk];
+            for (int s = 0; s < numSamples; ++s) { dLBuf[s] = clampedL; dRBuf[s] = clampedR; }
+            readTapBlockStereo (numSamples, dLBuf, dRBuf, outL, outR);
+        }
+        else
+        {
+            for (int s = 0; s < numSamples; ++s)
+                readTapSampleStereo (s, numSamples, clampedL, clampedR, outL[s], outR[s]);
+        }
         return;
     }
 
