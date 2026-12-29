@@ -1,0 +1,357 @@
+name: Build Release Artifacts
+
+on:
+  workflow_dispatch:
+    inputs:
+      git_ref:
+        description: "Git tag or commit ref to build (e.g. v1.8.2)"
+        required: true
+        type: string
+      version:
+        description: "Version string for archive naming (e.g. 1.8.2)"
+        required: true
+        type: string
+      target:
+        description: "Which platform(s) to build"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - macos_universal
+          - windows_x64
+          - linux_x64
+
+permissions:
+  contents: read
+
+env:
+  CLAP_JUCE_EXT_COMMIT: 6da5b6dc5b3c342c99409410c2251c3f95a0b761
+
+jobs:
+  macos_universal:
+    if: ${{ inputs.target == 'all' || inputs.target == 'macos_universal' || inputs.target == '' }}
+    name: Build macos_universal (${{ inputs.version }})
+    runs-on: macos-latest
+    steps:
+      - name: Checkout target ref
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.git_ref }}
+          path: repo
+
+      - name: Check version matches CMakeLists.txt
+        run: |
+          CMAKE_VERSION=$(grep -E '^project\(MegaDelay VERSION' repo/CMakeLists.txt | sed -E 's/.*VERSION ([0-9.]+).*/\1/')
+          if [ "$CMAKE_VERSION" != "${{ inputs.version }}" ]; then
+            echo "Input version ${{ inputs.version }} does not match CMakeLists.txt version $CMAKE_VERSION" && exit 1
+          fi
+
+      - name: Cache JUCE 9.0.6
+        id: cache-juce-mac
+        uses: actions/cache@v5
+        with:
+          path: ~/JUCE
+          key: juce-9.0.6-${{ runner.os }}
+
+      - name: Clone JUCE 9.0.6
+        if: steps.cache-juce-mac.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch 9.0.6 https://github.com/juce-framework/JUCE.git "$HOME/JUCE"
+
+      - name: Cache clap-juce-extensions
+        id: cache-clap-mac
+        uses: actions/cache@v5
+        with:
+          path: ~/clap-juce-extensions
+          key: clap-juce-ext-${{ env.CLAP_JUCE_EXT_COMMIT }}
+
+      - name: Clone clap-juce-extensions
+        if: steps.cache-clap-mac.outputs.cache-hit != 'true'
+        run: |
+          git clone https://github.com/free-audio/clap-juce-extensions.git "$HOME/clap-juce-extensions"
+          git -C "$HOME/clap-juce-extensions" checkout "$CLAP_JUCE_EXT_COMMIT"
+          git -C "$HOME/clap-juce-extensions" submodule update --init --recursive
+
+      - name: Install ccache and ninja
+        run: brew install ccache ninja
+
+      - name: Cache ccache
+        uses: actions/cache@v5
+        with:
+          path: ~/Library/Caches/ccache
+          key: ccache-release-uni-${{ runner.os }}-${{ hashFiles('repo/CMakeLists.txt') }}-${{ github.sha }}
+          restore-keys: |
+            ccache-release-uni-${{ runner.os }}-${{ hashFiles('repo/CMakeLists.txt') }}-
+            ccache-release-uni-${{ runner.os }}-
+
+      - name: Configure & Build Release (Universal arm64 + x86_64)
+        run: |
+          ccache --set-config=max_size=2G
+          cmake -B build -S repo -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+            -DCLAP_JUCE_EXT_DIR="$HOME/clap-juce-extensions" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build build --config Release --parallel
+          ccache --show-stats
+
+      - name: Run headless tests
+        run: |
+          if [ -x build/MegaDelayTests_artefacts/Release/MegaDelayTests ]; then
+            ./build/MegaDelayTests_artefacts/Release/MegaDelayTests
+          elif [ -x build/MegaDelayTests_artefacts/MegaDelayTests ]; then
+            ./build/MegaDelayTests_artefacts/MegaDelayTests
+          else
+            echo "MegaDelayTests binary not found" && exit 1
+          fi
+
+      - name: Package macos_universal zip (signed & notarized if secrets present)
+        env:
+          DEVELOPER_ID_CERT_BASE64: ${{ secrets.DEVELOPER_ID_CERT_BASE64 }}
+          DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.DEVELOPER_ID_CERT_PASSWORD }}
+          APPLE_NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          if [ -d build/MegaDelay_artefacts/Release ]; then
+            ART="build/MegaDelay_artefacts/Release"
+          else
+            ART="build/MegaDelay_artefacts"
+          fi
+          if [ -n "$DEVELOPER_ID_CERT_BASE64" ] && [ -n "$DEVELOPER_ID_CERT_PASSWORD" ] && [ -n "$APPLE_NOTARY_KEY_BASE64" ] && [ -n "$APPLE_NOTARY_KEY_ID" ] && [ -n "$APPLE_NOTARY_ISSUER_ID" ]; then
+            ./repo/scripts/sign-macos-release.sh "$ART" "MegaDelay-${{ inputs.version }}-macos_universal.zip"
+          else
+            mkdir -p stage_mac
+            cp -R "$ART/VST3" stage_mac/
+            cp -R "$ART/AU" stage_mac/
+            cp -R "$ART/Standalone" stage_mac/
+            if [ -d "$ART/CLAP" ]; then cp -R "$ART/CLAP" stage_mac/; fi
+            if [ -f repo/LICENSE ]; then cp repo/LICENSE stage_mac/; fi
+            if [ -f repo/THIRD_PARTY_NOTICES.md ]; then cp repo/THIRD_PARTY_NOTICES.md stage_mac/; fi
+            ditto -c -k stage_mac "MegaDelay-${{ inputs.version }}-macos_universal.zip"
+          fi
+
+      - name: Upload macos_universal artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: MegaDelay-${{ inputs.version }}-macos_universal
+          path: MegaDelay-${{ inputs.version }}-macos_universal.zip
+          if-no-files-found: error
+
+  windows_x64:
+    if: ${{ inputs.target == 'all' || inputs.target == 'windows_x64' || inputs.target == '' }}
+    name: Build windows_x64 (${{ inputs.version }})
+    runs-on: windows-latest
+    steps:
+      - name: Checkout target ref
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.git_ref }}
+          path: repo
+
+      - name: Check version matches CMakeLists.txt
+        shell: pwsh
+        run: |
+          $m = Select-String -Path "repo/CMakeLists.txt" -Pattern '^project\(MegaDelay VERSION ([0-9.]+)'
+          $cmakeVer = $m.Matches[0].Groups[1].Value
+          if ($cmakeVer -ne "${{ inputs.version }}") {
+            Write-Error "Input version ${{ inputs.version }} does not match CMakeLists.txt version $cmakeVer"
+            exit 1
+          }
+
+      - name: Cache JUCE 9.0.6
+        id: cache-juce-win
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/JUCE
+          key: juce-9.0.6-${{ runner.os }}
+
+      - name: Clone JUCE 9.0.6
+        if: steps.cache-juce-win.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $juceDir = "${{ runner.temp }}/JUCE"
+          git clone --depth 1 --branch 9.0.6 https://github.com/juce-framework/JUCE.git "$juceDir"
+
+      - name: Cache clap-juce-extensions
+        id: cache-clap-win
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/clap-juce-extensions
+          key: clap-juce-ext-${{ env.CLAP_JUCE_EXT_COMMIT }}
+
+      - name: Clone clap-juce-extensions
+        if: steps.cache-clap-win.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $clapDir = "${{ runner.temp }}/clap-juce-extensions"
+          git clone https://github.com/free-audio/clap-juce-extensions.git "$clapDir"
+          git -C "$clapDir" checkout "$env:CLAP_JUCE_EXT_COMMIT"
+          git -C "$clapDir" submodule update --init --recursive
+
+      - name: Configure & Build Release (Windows MSVC x64 + Ninja)
+        shell: pwsh
+        run: |
+          $vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { Write-Error "Visual Studio Build Tools not found"; exit 1 }
+          Import-Module (Join-Path $vsPath "Common7\Tools\Microsoft.VisualStudio.DevShell.dll")
+          Enter-VsDevShell -VsInstallPath $vsPath -SkipAutomaticLocation -DevCmdArguments "-arch=x64 -host_arch=x64" | Out-Null
+          $env:HOME = ("${{ runner.temp }}" -replace '\\', '/')
+          $clapDir = ("${{ runner.temp }}/clap-juce-extensions" -replace '\\', '/')
+          cmake -B build -S repo -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCLAP_JUCE_EXT_DIR=$clapDir"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          cmake --build build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Run headless tests
+        shell: pwsh
+        run: |
+          $exe = if (Test-Path "build/MegaDelayTests_artefacts/Release/MegaDelayTests.exe") {
+            "build/MegaDelayTests_artefacts/Release/MegaDelayTests.exe"
+          } elseif (Test-Path "build/MegaDelayTests_artefacts/MegaDelayTests.exe") {
+            "build/MegaDelayTests_artefacts/MegaDelayTests.exe"
+          } else {
+            Write-Error "MegaDelayTests.exe not found"
+            exit 1
+          }
+          & $exe 2>&1 | Out-Host
+          $ec = $LASTEXITCODE
+          if ($ec -ne 0) {
+            $hex = [BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$ec), 0)
+            Write-Host ("MegaDelayTests.exe exited with {0} (0x{1:X8})" -f $ec, $hex)
+            exit 1
+          }
+
+      - name: Package windows_x64 zip and Inno Setup installer
+        shell: pwsh
+        run: |
+          $art = if (Test-Path "build/MegaDelay_artefacts/Release") { "build/MegaDelay_artefacts/Release" } else { "build/MegaDelay_artefacts" }
+          New-Item -ItemType Directory -Force -Path stage_win | Out-Null
+          Copy-Item -Recurse "$art/VST3" "stage_win/VST3"
+          Copy-Item -Recurse "$art/Standalone" "stage_win/Standalone"
+          if (Test-Path "$art/CLAP") { Copy-Item -Recurse "$art/CLAP" "stage_win/CLAP" }
+          if (Test-Path "repo/LICENSE") { Copy-Item "repo/LICENSE" "stage_win/" }
+          if (Test-Path "repo/THIRD_PARTY_NOTICES.md") { Copy-Item "repo/THIRD_PARTY_NOTICES.md" "stage_win/" }
+          7z a -tzip "MegaDelay-${{ inputs.version }}-windows_x64.zip" "./stage_win/*"
+          $stageAbs = (Resolve-Path "stage_win").Path
+          $outAbs = (Resolve-Path ".").Path
+          iscc "/DAppVersion=${{ inputs.version }}" "/DStageDir=$stageAbs" "/DOutputDir=$outAbs" "repo/scripts/windows-installer.iss"
+          Get-ChildItem "MegaDelay-${{ inputs.version }}-windows_x64*"
+
+      - name: Upload windows_x64 artifacts
+        uses: actions/upload-artifact@v6
+        with:
+          name: MegaDelay-${{ inputs.version }}-windows_x64
+          path: |
+            MegaDelay-${{ inputs.version }}-windows_x64.zip
+            MegaDelay-${{ inputs.version }}-windows_x64-setup.exe
+          if-no-files-found: error
+
+  linux_x64:
+    if: ${{ inputs.target == 'all' || inputs.target == 'linux_x64' || inputs.target == '' }}
+    name: Build linux_x64 (${{ inputs.version }})
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout target ref
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.git_ref }}
+          path: repo
+
+      - name: Check version matches CMakeLists.txt
+        run: |
+          CMAKE_VERSION=$(grep -E '^project\(MegaDelay VERSION' repo/CMakeLists.txt | sed -E 's/.*VERSION ([0-9.]+).*/\1/')
+          if [ "$CMAKE_VERSION" != "${{ inputs.version }}" ]; then
+            echo "Input version ${{ inputs.version }} does not match CMakeLists.txt version $CMAKE_VERSION" && exit 1
+          fi
+
+      - name: Install Linux JUCE dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build ccache pkg-config xvfb fonts-liberation \
+            libasound2-dev libfreetype-dev libfontconfig1-dev \
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev \
+            libxinerama-dev libxrandr-dev libxrender-dev \
+            libglu1-mesa-dev mesa-common-dev libgtk-3-dev
+
+      - name: Cache JUCE 9.0.6
+        id: cache-juce-lin
+        uses: actions/cache@v5
+        with:
+          path: ~/JUCE
+          key: juce-9.0.6-${{ runner.os }}
+
+      - name: Clone JUCE 9.0.6
+        if: steps.cache-juce-lin.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch 9.0.6 https://github.com/juce-framework/JUCE.git "$HOME/JUCE"
+
+      - name: Cache clap-juce-extensions
+        id: cache-clap-lin
+        uses: actions/cache@v5
+        with:
+          path: ~/clap-juce-extensions
+          key: clap-juce-ext-${{ env.CLAP_JUCE_EXT_COMMIT }}
+
+      - name: Clone clap-juce-extensions
+        if: steps.cache-clap-lin.outputs.cache-hit != 'true'
+        run: |
+          git clone https://github.com/free-audio/clap-juce-extensions.git "$HOME/clap-juce-extensions"
+          git -C "$HOME/clap-juce-extensions" checkout "$CLAP_JUCE_EXT_COMMIT"
+          git -C "$HOME/clap-juce-extensions" submodule update --init --recursive
+
+      - name: Cache ccache
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/ccache
+          key: ccache-release-${{ runner.os }}-${{ hashFiles('repo/CMakeLists.txt') }}-${{ github.sha }}
+          restore-keys: |
+            ccache-release-${{ runner.os }}-${{ hashFiles('repo/CMakeLists.txt') }}-
+            ccache-release-${{ runner.os }}-
+
+      - name: Configure & Build Release (Linux x64)
+        run: |
+          ccache --set-config=max_size=1.5G
+          cmake -B build -S repo -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCLAP_JUCE_EXT_DIR="$HOME/clap-juce-extensions" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build build --config Release --parallel
+          ccache --show-stats
+
+      - name: Run headless tests under Xvfb
+        run: |
+          if [ -x build/MegaDelayTests_artefacts/Release/MegaDelayTests ]; then
+            xvfb-run -a ./build/MegaDelayTests_artefacts/Release/MegaDelayTests
+          elif [ -x build/MegaDelayTests_artefacts/MegaDelayTests ]; then
+            xvfb-run -a ./build/MegaDelayTests_artefacts/MegaDelayTests
+          else
+            echo "MegaDelayTests binary not found" && exit 1
+          fi
+
+      - name: Package linux_x64 tar.gz
+        run: |
+          if [ -d build/MegaDelay_artefacts/Release ]; then
+            ART="build/MegaDelay_artefacts/Release"
+          else
+            ART="build/MegaDelay_artefacts"
+          fi
+          mkdir -p stage_linux
+          cp -R "$ART/VST3" stage_linux/
+          cp -R "$ART/Standalone" stage_linux/
+          if [ -d "$ART/CLAP" ]; then cp -R "$ART/CLAP" stage_linux/; fi
+          if [ -f repo/LICENSE ]; then cp repo/LICENSE stage_linux/; fi
+          if [ -f repo/THIRD_PARTY_NOTICES.md ]; then cp repo/THIRD_PARTY_NOTICES.md stage_linux/; fi
+          tar -czf "MegaDelay-${{ inputs.version }}-linux_x64.tar.gz" -C stage_linux .
+          ls -lh "MegaDelay-${{ inputs.version }}-linux_x64.tar.gz"
+
+      - name: Upload linux_x64 artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: MegaDelay-${{ inputs.version }}-linux_x64
+          path: MegaDelay-${{ inputs.version }}-linux_x64.tar.gz
+          if-no-files-found: error

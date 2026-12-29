@@ -1,0 +1,24 @@
+# MegaDelay MD-1 License
+
+Copyright (c) 2025-2026 Christopher Moriarty (CWMFX). All rights reserved.
+
+## Open-Source License (GPL-3.0-or-later)
+
+This source repository is licensed under the GNU General Public License,
+Version 3 or (at your option) any later version (SPDX: `GPL-3.0-or-later`),
+compatible with the open-source license of JUCE 9.
+
+You may obtain a copy of the GNU General Public License v3.0 at:
+https://www.gnu.org/licenses/gpl-3.0.html
+
+This software is provided "as is", without warranty of any kind, express or
+implied, including but not limited to the warranties of merchantability,
+fitness for a particular purpose, and non-infringement.
+
+## Commercial Distribution Note
+
+Closed-source commercial distribution of compiled binaries linked against JUCE
+requires a valid JUCE commercial license from Raw Material Software Ltd. and
+an executed Steinberg VST 3 Plug-In SDK License Agreement (where VST3 binaries
+are distributed). See `THIRD_PARTY_NOTICES.md` for third-party component
+licenses and trademark attributions.

@@ -1,0 +1,2799 @@
+#include "TestHarness.h"
+
+MultitapTimeline* findTimelineChild (juce::Component& root)
+{
+    for (int i = 0; i < root.getNumChildComponents(); ++i)
+        if (auto* tl = dynamic_cast<MultitapTimeline*> (root.getChildComponent (i)))
+            return tl;
+    return nullptr;
+}
+
+int countWords (const juce::String& text)
+{
+    return juce::StringArray::fromTokens (text.trim(), " \t\r\n", "").size();
+}
+
+void collectLabelsAndCheckControlsRecursive (juce::Component& comp,
+                                             bool expectHorizontalSliders,
+                                             juce::StringArray& labelTexts,
+                                             juce::StringArray& buttonTexts)
+{
+    if (auto* rootTip = dynamic_cast<juce::TooltipClient*> (&comp))
+    {
+        const auto rt = rootTip->getTooltip();
+        if (rt.isNotEmpty())
+            EXPECT_TRUE (countWords (rt) <= 4);
+    }
+
+    for (int i = 0; i < comp.getNumChildComponents(); ++i)
+    {
+        auto* c = comp.getChildComponent (i);
+        if (c == nullptr || ! c->isVisible())
+            continue;
+
+        EXPECT_TRUE (c->getWidth() > 0 && c->getHeight() > 0);
+
+        if (auto* anyTip = dynamic_cast<juce::TooltipClient*> (c))
+        {
+            const auto tip = anyTip->getTooltip();
+            if (tip.isNotEmpty())
+                EXPECT_TRUE (countWords (tip) <= 4);
+        }
+
+        if (auto* s = dynamic_cast<juce::Slider*> (c))
+        {
+            const auto sTip = s->getTooltip();
+            const bool isStripRotary = (sTip == "Low-pass filter cutoff"
+                                     || sTip == "High-pass filter cutoff"
+                                     || sTip == "Tap filter resonance"
+                                     || sTip == "Stereo pan position");
+            if (isStripRotary)
+            {
+                EXPECT_TRUE (s->isRotary());
+                EXPECT_TRUE (s->getWidth() >= 48);
+            }
+            else if (expectHorizontalSliders)
+            {
+                EXPECT_TRUE (! s->isRotary());
+                if (comp.getHeight() < 80)
+                    EXPECT_TRUE (s->getSliderStyle() == juce::Slider::LinearHorizontal && s->getWidth() >= 68);
+            }
+            else if (sTip == "Tap output level")
+            {
+                EXPECT_TRUE (s->getSliderStyle() == juce::Slider::LinearVertical);
+            }
+            EXPECT_TRUE (sTip.isNotEmpty());
+        }
+        else if (auto* cb = dynamic_cast<juce::ComboBox*> (c))
+        {
+            EXPECT_TRUE (cb->getTooltip().isNotEmpty());
+        }
+        else if (auto* btn = dynamic_cast<juce::Button*> (c))
+        {
+            EXPECT_TRUE (btn->getTooltip().isNotEmpty());
+            if (auto* tb = dynamic_cast<juce::TextButton*> (btn))
+            {
+                const auto bTxt = tb->getButtonText();
+                buttonTexts.add (bTxt);
+                if (bTxt.isNotEmpty())
+                {
+                    const bool hasLed = static_cast<bool> (tb->getProperties()["chickletHasLed"]);
+                    const int availH = juce::jmax (8, tb->getHeight() - (hasLed ? 4 : 0));
+                    const float btnFontH = juce::jmin (11.5f, static_cast<float> (availH) * 0.58f);
+                    const int innerW = juce::jmax (1, tb->getWidth() - 6);
+                    const float glyphW = juce::GlyphArrangement::getStringWidth (
+                        juce::Font (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), btnFontH, juce::Font::plain)), bTxt);
+                    if (static_cast<float> (innerW) < std::floor (glyphW))
+                        std::cout << "  btn width mismatch: '" << bTxt << "' innerW=" << innerW << " glyphW=" << glyphW << std::endl;
+                    EXPECT_TRUE (static_cast<float> (innerW) >= std::floor (glyphW));
+                }
+            }
+        }
+        else if (auto* lbl = dynamic_cast<juce::Label*> (c))
+        {
+            EXPECT_NEAR (lbl->getMinimumHorizontalScale(), 1.0f, 1e-4);
+            const auto txt = lbl->getText();
+            if (dynamic_cast<juce::Slider*> (c->getParentComponent()) == nullptr)
+            {
+                labelTexts.add (txt);
+                if (txt == "LPF" || txt == "HPF" || txt == "RES" || txt == "PAN" || txt == "DB" || txt.endsWith (" MS"))
+                {
+                    const int innerW = lbl->getBorderSize().subtractedFrom (lbl->getLocalBounds()).getWidth();
+                    const float glyphW = juce::GlyphArrangement::getStringWidth (lbl->getFont(), txt);
+                    if (static_cast<float> (innerW) < std::ceil (glyphW))
+                    std::cout << "  slider lbl mismatch: '" << txt << "' innerW=" << innerW << " glyphW=" << glyphW << std::endl;
+                EXPECT_TRUE (static_cast<float> (innerW) >= std::ceil (glyphW));
+                }
+            }
+            else
+            {
+                const int innerW = lbl->getBorderSize().subtractedFrom (lbl->getLocalBounds()).getWidth();
+                const float glyphW = juce::GlyphArrangement::getStringWidth (lbl->getFont(), txt);
+                if (static_cast<float> (innerW) < std::ceil (glyphW))
+                    std::cout << "  slider lbl mismatch: '" << txt << "' innerW=" << innerW << " glyphW=" << glyphW << std::endl;
+                EXPECT_TRUE (static_cast<float> (innerW) >= std::ceil (glyphW));
+            }
+        }
+
+        collectLabelsAndCheckControlsRecursive (*c, expectHorizontalSliders, labelTexts, buttonTexts);
+    }
+}
+
+void verifyTopBarNoOverlap (juce::Component& ed, int topBarLimitY)
+{
+    std::vector<juce::Component*> topItems;
+    for (int i = 0; i < ed.getNumChildComponents(); ++i)
+    {
+        auto* c = ed.getChildComponent (i);
+        if (c != nullptr && c->isVisible() && c->getBounds().getBottom() <= topBarLimitY)
+            topItems.push_back (c);
+    }
+
+    for (size_t i = 0; i < topItems.size(); ++i)
+    {
+        for (size_t j = i + 1; j < topItems.size(); ++j)
+            EXPECT_TRUE (! topItems[i]->getBounds().intersects (topItems[j]->getBounds()));
+    }
+}
+
+
+void collectComboBoxesRecursive (juce::Component& root, std::vector<juce::ComboBox*>& out)
+{
+    for (int i = 0; i < root.getNumChildComponents(); ++i)
+    {
+        auto* c = root.getChildComponent (i);
+        if (c == nullptr || ! c->isVisible())
+            continue;
+        if (auto* cb = dynamic_cast<juce::ComboBox*> (c))
+            out.push_back (cb);
+        collectComboBoxesRecursive (*c, out);
+    }
+}
+
+
+double measureSingleBinMagnitude (const std::vector<float>& samples, double sampleRate, double targetHz, size_t skip)
+{
+    if (samples.size() <= skip + 64)
+        return 0.0;
+    double re = 0.0, im = 0.0;
+    const size_t n = samples.size() - skip;
+    const double w = juce::MathConstants<double>::twoPi * targetHz / sampleRate;
+    for (size_t i = 0; i < n; ++i)
+    {
+        const double v = static_cast<double> (samples[skip + i]);
+        re += v * std::cos (w * static_cast<double> (i));
+        im -= v * std::sin (w * static_cast<double> (i));
+    }
+    return std::sqrt (re * re + im * im) / static_cast<double> (n);
+}
+
+double measurePeakBandMagnitude (const std::vector<float>& samples,
+                                 double sampleRate,
+                                 double centerHz,
+                                 double halfSpanHz,
+                                 double stepHz,
+                                 size_t skip)
+{
+    double peak = 0.0;
+    for (double f = centerHz - halfSpanHz; f <= centerHz + halfSpanHz + 1e-6; f += stepHz)
+        peak = std::max (peak, measureSingleBinMagnitude (samples, sampleRate, f, skip));
+    return peak;
+}
+
+
+void testPerTapSerialRouting()
+{
+    MegaDelayProcessor proc;
+    EXPECT_TRUE (juce::String (JucePlugin_Manufacturer) == "CWMFX");
+    EXPECT_TRUE (proc.getName() == "MegaDelay MD-1");
+    EXPECT_TRUE (proc.getAPVTS().getParameter ("tap1serial") != nullptr);
+    EXPECT_NEAR (proc.getTapSerialBlend (1), 0.0f, 1e-4);
+
+    proc.setTapSerialBlendParam (1, 1.0f);
+    EXPECT_NEAR (proc.getTapSerialBlend (1), 1.0f, 1e-4);
+    EXPECT_NEAR (proc.getTapSerialBlend (0), 0.0f, 1e-4);
+    EXPECT_TRUE (! proc.areAllActiveTapsSerial());
+
+    juce::AudioBuffer<float> buf (2, 256);
+    buf.clear();
+    buf.setSample (0, 0, 0.5f);
+    buf.setSample (1, 0, 0.5f);
+    juce::MidiBuffer midi;
+    proc.processBlock (buf, midi);
+
+    // Global parallelSerial (default false) must NOT overwrite per-tap serial blend
+    EXPECT_NEAR (proc.getTapSerialBlend (1), 1.0f, 1e-4);
+
+    proc.setAllTapsSerialBlend (1.0f);
+    EXPECT_TRUE (proc.areAllActiveTapsSerial());
+    proc.setAllTapsSerialBlend (0.0f);
+    EXPECT_TRUE (! proc.areAllActiveTapsSerial());
+}
+
+void testRemovedSyncAndInertParams()
+{
+    MegaDelayProcessor proc;
+    EXPECT_TRUE (proc.getAPVTS().getParameter ("sync") == nullptr);
+    EXPECT_TRUE (proc.getAPVTS().getParameter ("parallelSerial") == nullptr);
+}
+
+void testSafetyMeterHotAndNaN()
+{
+    MegaDelayProcessor proc;
+    proc.prepareToPlay (48000.0, 256);
+
+    // Drain any initial values
+    (void) proc.consumeOutputPeakLinear();
+    (void) proc.consumeGainReductionDb();
+
+    // Normal signal below -0.3 dBFS ceiling (0.90f ~ -0.9 dBFS) must NOT trigger safety limiter LED
+    juce::AudioBuffer<float> normal (2, 256);
+    for (int i = 0; i < 256; ++i)
+    {
+        normal.setSample (0, i, 0.90f);
+        normal.setSample (1, i, -0.90f);
+    }
+    juce::MidiBuffer midi;
+    proc.processBlock (normal, midi);
+    (void) proc.consumeOutputPeakLinear();
+    EXPECT_NEAR (proc.consumeGainReductionDb(), 0.0f, 1e-5);
+
+    juce::AudioBuffer<float> hot (2, 256);
+    for (int i = 0; i < 256; ++i)
+    {
+        hot.setSample (0, i, 15.85f); // ~ +24 dBFS
+        hot.setSample (1, i, (i == 10) ? std::numeric_limits<float>::quiet_NaN() : -15.85f);
+    }
+    proc.processBlock (hot, midi);
+
+    const float peak = proc.consumeOutputPeakLinear();
+    const float grDb = proc.consumeGainReductionDb();
+    EXPECT_TRUE (std::isfinite (peak));
+    EXPECT_TRUE (std::isfinite (grDb));
+    EXPECT_TRUE (peak > 0.5f && peak <= 0.97f);
+    EXPECT_TRUE (grDb > 6.0f);
+
+    // Consuming resets max-hold to 0
+    EXPECT_NEAR (proc.consumeOutputPeakLinear(), 0.0f, 1e-6);
+    EXPECT_NEAR (proc.consumeGainReductionDb(), 0.0f, 1e-6);
+}
+
+void testStateV2AndV1Migration()
+{
+    // 1. v2 round-trip + unknown future tags tolerance
+    MegaDelayProcessor src;
+    src.setStackVerticalPref (false);
+    src.setTapSerialBlendParam (2, 0.85f);
+    src.setTapCustomName (0, "Warm Slap");
+
+    juce::MemoryBlock stateData;
+    src.getStateInformation (stateData);
+
+    auto xml = juce::AudioProcessor::getXmlFromBinary (stateData.getData(), static_cast<int> (stateData.getSize()));
+    EXPECT_TRUE (xml != nullptr);
+    if (xml != nullptr)
+    {
+        EXPECT_TRUE (xml->getIntAttribute ("version") == 2);
+        auto* future1 = xml->createNewChildElement ("Layer1Future");
+        future1->setAttribute ("foo", 1);
+        xml->createNewChildElement ("ModMatrix");
+        juce::AudioProcessor::copyXmlToBinary (*xml, stateData);
+    }
+
+    MegaDelayProcessor dst;
+    dst.setStateInformation (stateData.getData(), static_cast<int> (stateData.getSize()));
+    EXPECT_TRUE (! dst.getStackVerticalPref());
+    EXPECT_NEAR (dst.getTapSerialBlend (2), 0.85f, 0.02);
+    EXPECT_TRUE (dst.getTapCustomName (0) == "Warm Slap");
+
+    // 2. v1 migration: parallelSerial=1 without tap{i}serial migrates taps 1..N-1 to 1.0
+    juce::XmlElement v1Root ("MegaDelayState");
+    v1Root.setAttribute ("version", 1);
+    if (auto paramsXml = src.getAPVTS().copyState().createXml())
+    {
+        for (int i = paramsXml->getNumChildElements() - 1; i >= 0; --i)
+        {
+            auto* child = paramsXml->getChildElement (i);
+            const auto id = child->getStringAttribute ("id");
+            if (id.endsWith ("serial") || id == "parallelSerial")
+                paramsXml->removeChildElement (child, true);
+        }
+        auto* legacy = paramsXml->createNewChildElement ("PARAM");
+        legacy->setAttribute ("id", "parallelSerial");
+        legacy->setAttribute ("value", 1.0);
+        v1Root.addChildElement (paramsXml.release());
+    }
+
+    juce::MemoryBlock v1Block;
+    juce::AudioProcessor::copyXmlToBinary (v1Root, v1Block);
+
+    MegaDelayProcessor v1Loaded;
+    v1Loaded.setStateInformation (v1Block.getData(), static_cast<int> (v1Block.getSize()));
+    EXPECT_NEAR (v1Loaded.getTapSerialBlend (0), 0.0f, 1e-4);
+    for (int i = 1; i < 8; ++i)
+        EXPECT_NEAR (v1Loaded.getTapSerialBlend (i), 1.0f, 1e-4);
+
+    // 3. v1 parallelSerial=0 resets stale serial taps back to 0.0
+    if (auto* p = v1Root.getChildByName ("Params"))
+        for (auto* c : p->getChildIterator())
+            if (c->getStringAttribute ("id") == "parallelSerial")
+                c->setAttribute ("value", 0.0);
+    juce::AudioProcessor::copyXmlToBinary (v1Root, v1Block);
+    v1Loaded.setStateInformation (v1Block.getData(), static_cast<int> (v1Block.getSize()));
+    for (int i = 1; i < 8; ++i)
+        EXPECT_NEAR (v1Loaded.getTapSerialBlend (i), 0.0f, 1e-4);
+}
+
+void testIdleViewsSkipRepaint()
+{
+    MegaDelayProcessor proc;
+    MultitapTimeline timeline (proc);
+    timeline.setBounds (0, 0, 1200, 104);
+    RoutingDiagram routing (proc);
+    routing.setBounds (0, 0, 900, 500);
+
+    // First call sees a new fingerprint, so it repaints once.
+    EXPECT_TRUE (timeline.refreshIfNeeded (false));
+    EXPECT_TRUE (routing.refreshIfNeeded (false));
+
+    // Silent and unchanged: meters are dark and nothing repaints.
+    for (int i = 0; i < 10; ++i)
+    {
+        EXPECT_TRUE (! timeline.advanceMeters (1.0f / 30.0f));
+        EXPECT_TRUE (! timeline.refreshIfNeeded (false));
+        EXPECT_TRUE (! routing.advancePlayhead (1.0f / 30.0f));
+        EXPECT_TRUE (! routing.refreshIfNeeded (false));
+    }
+
+    // A parameter, a tap count, or a tap name change repaints once, then goes quiet again.
+    if (auto* p = proc.getAPVTS().getParameter ("feedback"))
+        p->setValueNotifyingHost (0.7f);
+    EXPECT_TRUE (timeline.refreshIfNeeded (false));
+    EXPECT_TRUE (! timeline.refreshIfNeeded (false));
+    EXPECT_TRUE (routing.refreshIfNeeded (false));
+
+    proc.setTapCustomName (0, "Idle Check");
+    EXPECT_TRUE (timeline.refreshIfNeeded (false));
+    EXPECT_TRUE (routing.refreshIfNeeded (false));
+    EXPECT_TRUE (! routing.refreshIfNeeded (false));
+
+    proc.setActiveTapCount (proc.getActiveTapCount() == 4 ? 5 : 4);
+    EXPECT_TRUE (timeline.refreshIfNeeded (false));
+    EXPECT_TRUE (routing.refreshIfNeeded (false));
+
+    // Moving meters or animation always repaints.
+    EXPECT_TRUE (timeline.refreshIfNeeded (true));
+    EXPECT_TRUE (routing.refreshIfNeeded (true));
+}
+
+void testMultitapTimeline()
+{
+    MegaDelayProcessor proc;
+    MultitapTimeline timeline (proc);
+    timeline.setBounds (0, 0, 1200, 104);
+    timeline.refresh();
+
+    EXPECT_TRUE (timeline.getAxisMaxMs() >= 1500.0f);
+    EXPECT_TRUE (timeline.getAxisMaxMs() <= 1500.0f * 1.06f);
+    const auto bounds = timeline.getLocalBounds().toFloat();
+    for (int i = 0; i < 8; ++i)
+    {
+        const auto pos = timeline.getTapHandlePosition (i);
+        EXPECT_TRUE (bounds.contains (pos));
+    }
+
+    if (auto* gainParam = proc.getAPVTS().getParameter ("tap0gain"))
+    {
+        gainParam->setValueNotifyingHost (gainParam->convertTo0to1 (0.2f));
+        const float yLow = timeline.getTapHandlePosition (0).y;
+        gainParam->setValueNotifyingHost (gainParam->convertTo0to1 (1.8f));
+        const float yHigh = timeline.getTapHandlePosition (0).y;
+        EXPECT_TRUE (yHigh < yLow);
+    }
+
+    // Sub-500ms scaling: 2 short taps (20 ms and ~26.7 ms) scale tightly around the last tap instead of clamping to 500 ms
+    proc.setActiveTapCount (2);
+    if (auto* tParam = proc.getAPVTS().getParameter ("timeMs"))
+        tParam->setValueNotifyingHost (tParam->convertTo0to1 (80.0f));
+    const float lastShortTapMs = proc.getTapEffectiveDelayMs (1);
+    EXPECT_TRUE (lastShortTapMs < 40.0f);
+    EXPECT_TRUE (timeline.getAxisMaxMs() >= lastShortTapMs);
+    EXPECT_TRUE (timeline.getAxisMaxMs() <= lastShortTapMs * 1.06f);
+    EXPECT_TRUE (timeline.getTapHandlePosition (1).x > bounds.getWidth() * 0.85f);
+}
+
+
+void testEditorDynamicShrinkLinearSlidersAndLabels()
+{
+    MegaDelayProcessor proc;
+    MegaDelayEditor ed (proc);
+
+    // 1. Default 8 taps in Row mode: verify labels LP/HP/PN, combined "1 · Empty", "Serial/Parallel", no Tap/Sync
+    juce::StringArray labels;
+    juce::StringArray buttons;
+    verifyTopBarNoOverlap (ed, 96);
+    collectLabelsAndCheckControlsRecursive (ed, true, labels, buttons);
+
+    EXPECT_TRUE (labels.contains ("LPF"));
+    EXPECT_TRUE (labels.contains ("HPF"));
+    EXPECT_TRUE (labels.contains ("PAN"));
+    EXPECT_TRUE (labels.contains ("DB"));
+    EXPECT_TRUE (! labels.contains ("Gain"));
+    EXPECT_TRUE (labels.contains ("Empty"));
+    EXPECT_TRUE (! labels.contains (juce::String::fromUTF8 ("1 \xc2\xb7 Empty")));
+    EXPECT_TRUE (buttons.contains ("Parallel"));
+    EXPECT_TRUE (buttons.contains ("Plugins"));
+    EXPECT_TRUE (! buttons.contains ("Scan"));
+    EXPECT_TRUE (! buttons.contains ("Serial/Parallel"));
+    EXPECT_TRUE (! buttons.contains ("Load"));
+    EXPECT_TRUE (! buttons.contains ("CLR"));
+    EXPECT_TRUE (! buttons.contains ("AutoSleep"));
+    EXPECT_TRUE (buttons.contains ("FX"));
+    EXPECT_TRUE (! buttons.contains ("BYP"));
+    EXPECT_TRUE (! buttons.contains ("IN"));
+    EXPECT_TRUE (! buttons.contains ("P"));
+    EXPECT_TRUE (! buttons.contains ("S") || buttons.contains ("M"));
+    EXPECT_TRUE (! buttons.contains ("GUI"));
+    EXPECT_TRUE (! buttons.contains ("Clr"));
+    EXPECT_TRUE (! buttons.contains ("Byp"));
+    EXPECT_TRUE (! buttons.contains ("In"));
+    EXPECT_TRUE (! buttons.contains ("Tap"));
+    EXPECT_TRUE (! buttons.contains ("Sync"));
+    EXPECT_TRUE (! buttons.contains ("Rows"));
+    EXPECT_TRUE (! buttons.contains ("Cols"));
+
+    // Verify Serial/Parallel button is placed to the right of Mix slider, adjacent to Kill Dry,
+    // and build timestamp font is small (<= 9.0f)
+    juce::Component* serialBtnComp = nullptr;
+    juce::Component* killDryComp = nullptr;
+    juce::Component* mixSliderComp = nullptr;
+    juce::Component* panicBtnComp = nullptr;
+    juce::Component* limLedComp = nullptr;
+    juce::Label* buildTimeLbl = nullptr;
+    for (int i = 0; i < ed.getNumChildComponents(); ++i)
+    {
+        auto* c = ed.getChildComponent (i);
+        if (auto* b = dynamic_cast<juce::TextButton*> (c))
+        {
+            if (b->getButtonText() == "Parallel" || b->getButtonText() == "Serial")
+                serialBtnComp = b;
+            else if (b->getButtonText() == "Kill Dry")
+                killDryComp = b;
+            else if (b->getButtonText() == "Panic")
+                panicBtnComp = b;
+        }
+        else if (auto* s = dynamic_cast<juce::Slider*> (c))
+        {
+            if (s->getTooltip() == "Wet Mix Percent")
+                mixSliderComp = s;
+            else if (s->getTooltip() == "Base Delay Time" || s->getTooltip() == "Feedback Percent")
+                EXPECT_TRUE (true);
+            else
+                EXPECT_TRUE (false);
+        }
+        else if (auto* tt = dynamic_cast<juce::TooltipClient*> (c))
+        {
+            if (tt->getTooltip().startsWith ("LIM:"))
+                limLedComp = c;
+            else if (tt->getTooltip() == "routing")
+            {
+                for (int k = 0; k < c->getNumChildComponents(); ++k)
+                    if (auto* l = dynamic_cast<juce::Label*> (c->getChildComponent (k)))
+                        if (l->getText().containsChar ('-') && l->getText().length() >= 10)
+                            buildTimeLbl = l;
+            }
+        }
+    }
+    EXPECT_TRUE (serialBtnComp != nullptr && killDryComp != nullptr && mixSliderComp != nullptr);
+    if (serialBtnComp != nullptr && killDryComp != nullptr && mixSliderComp != nullptr)
+    {
+        EXPECT_TRUE (serialBtnComp->getX() > mixSliderComp->getRight());
+        EXPECT_TRUE (std::abs (killDryComp->getX() - serialBtnComp->getRight()) <= 12);
+    }
+    EXPECT_TRUE (limLedComp != nullptr && panicBtnComp != nullptr);
+    if (limLedComp != nullptr && panicBtnComp != nullptr)
+        EXPECT_TRUE (std::abs (panicBtnComp->getX() - limLedComp->getRight()) <= 10);
+    EXPECT_TRUE (buildTimeLbl != nullptr);
+    if (buildTimeLbl != nullptr)
+        EXPECT_TRUE (buildTimeLbl->getFont().getHeight() <= 9.0f);
+
+    // Clicking "Parallel" toggles all taps to Serial and updates button label to "Serial"
+    for (int i = 0; i < ed.getNumChildComponents(); ++i)
+        if (auto* b = dynamic_cast<juce::TextButton*> (ed.getChildComponent (i)))
+            if (b->getButtonText() == "Parallel")
+                b->onClick();
+    EXPECT_TRUE (proc.areAllActiveTapsSerial());
+    juce::StringArray afterToggleLabels, afterToggleButtons;
+    collectLabelsAndCheckControlsRecursive (ed, true, afterToggleLabels, afterToggleButtons);
+    EXPECT_TRUE (afterToggleButtons.contains ("Serial"));
+
+    // Verify per-tap CPU/RAM meter, live tap rename on TapStrip, and double-clicking empty tap opens "Load"
+    bool foundResourceMeter = false;
+    proc.setTapCustomName (0, "Tape 1");
+    MegaDelayEditor edNamed (proc);
+    int loadMenuOpenedForTap = -1;
+    edNamed.onShowLoadMenuForTest = [&] (int tapIdx) { loadMenuOpenedForTap = tapIdx; };
+
+    juce::StringArray namedLabels, namedButtons;
+    collectLabelsAndCheckControlsRecursive (edNamed, true, namedLabels, namedButtons);
+    EXPECT_TRUE (namedLabels.contains (juce::String::fromUTF8 ("Tape 1 \xc2\xb7 Empty")));
+    for (int i = 0; i < edNamed.getNumChildComponents(); ++i)
+    {
+        if (auto* vp = dynamic_cast<juce::Viewport*> (edNamed.getChildComponent (i)))
+        {
+            if (auto* cont = vp->getViewedComponent())
+            {
+                if (cont->getNumChildComponents() > 0)
+                {
+                    auto* strip0 = cont->getChildComponent (0);
+                    juce::Label* titleLbl = nullptr;
+                    juce::TextButton* fxBtn = nullptr;
+                    juce::TextButton* sleepBtnComp = nullptr;
+                    bool foundRouteIcon = false;
+
+                    for (int c = 0; c < strip0->getNumChildComponents(); ++c)
+                    {
+                        auto* child = strip0->getChildComponent (c);
+                        if (auto* l = dynamic_cast<juce::Label*> (child))
+                        {
+                            if (l->getText().contains ("Empty"))
+                                titleLbl = l;
+                        }
+                        else if (auto* tb = dynamic_cast<juce::TextButton*> (child))
+                        {
+                            if (tb->getButtonText() == "FX")
+                                fxBtn = tb;
+                            if (tb->getProperties()["chickletIcon"].toString() == "sleep")
+                                sleepBtnComp = tb;
+                            if (tb->getProperties()["chickletIcon"].toString().startsWith ("route_"))
+                                foundRouteIcon = tb->isVisible();
+                        }
+                    }
+                    EXPECT_TRUE (sleepBtnComp != nullptr && ! sleepBtnComp->isVisible() && foundRouteIcon && fxBtn != nullptr);
+
+                    // Toggle FX on Tap 0 -> title becomes "DLY", reveals Load, Sleep, BYP, GUI, VOX, and stacked CPU/RAM cell
+                    if (fxBtn != nullptr && fxBtn->onClick)
+                        fxBtn->onClick();
+
+                    EXPECT_TRUE (fxBtn != nullptr && fxBtn->getButtonText() == "DLY");
+                    EXPECT_TRUE (sleepBtnComp != nullptr && sleepBtnComp->isVisible());
+
+                    juce::StringArray fxLabels, fxButtons;
+                    collectLabelsAndCheckControlsRecursive (*strip0, true, fxLabels, fxButtons);
+                    EXPECT_TRUE (fxButtons.contains ("DLY"));
+                    EXPECT_TRUE (fxButtons.contains ("Load"));
+                    EXPECT_TRUE (fxButtons.contains ("BYP"));
+                    EXPECT_TRUE (fxButtons.contains ("GUI"));
+                    EXPECT_TRUE (fxButtons.contains ("VOX"));
+                    EXPECT_TRUE (! fxButtons.contains ("M"));
+
+                    for (int c = 0; c < strip0->getNumChildComponents(); ++c)
+                    {
+                        auto* child = strip0->getChildComponent (c);
+                        if (auto* tt = dynamic_cast<juce::TooltipClient*> (child))
+                        {
+                            const auto tip = tt->getTooltip();
+                            if (tip.startsWith ("CPU ") && tip.contains ("RAM "))
+                            {
+                                EXPECT_TRUE (countWords (tip) <= 4);
+                                EXPECT_TRUE (! tip.contains (".0%") && ! tip.contains ("KB"));
+                                foundResourceMeter = child->isVisible() && child->getWidth() >= 34 && child->getWidth() <= 56 && child->getHeight() >= 20;
+                            }
+                        }
+                    }
+
+                    EXPECT_TRUE (titleLbl != nullptr);
+                    if (titleLbl != nullptr)
+                    {
+                        auto& desktop = juce::Desktop::getInstance();
+                        auto src = desktop.getMainMouseSource();
+                        const auto mods = juce::ModifierKeys::leftButtonModifier;
+                        const auto now = juce::Time::getCurrentTime();
+                        const auto pt = titleLbl->getBounds().getCentre().toFloat();
+
+                        // Single-clicking the tap title opens StripInlineEditor and live-saves on text change
+                        strip0->mouseDown (juce::MouseEvent (src, pt, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, strip0, strip0, now, pt, now, 1, false));
+                        strip0->mouseUp   (juce::MouseEvent (src, pt, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, strip0, strip0, now, pt, now, 1, false));
+
+                        juce::TextEditor* inlineEd = nullptr;
+                        for (int c = 0; c < strip0->getNumChildComponents(); ++c)
+                            if (auto* te = dynamic_cast<juce::TextEditor*> (strip0->getChildComponent (c)))
+                                inlineEd = te;
+
+                        EXPECT_TRUE (inlineEd != nullptr);
+                        if (inlineEd != nullptr)
+                        {
+                            inlineEd->setText ("Dub Echo", false);
+                            if (inlineEd->onTextChange)
+                                inlineEd->onTextChange();
+                            EXPECT_TRUE (proc.getTapCustomName (0) == "Dub Echo");
+                            if (inlineEd->onReturnKey)
+                                inlineEd->onReturnKey();
+                        }
+
+                        // Single-clicking the Tap number badge ("01") opens Load or Clear menu
+                        loadMenuOpenedForTap = -1;
+                        const juce::Point<float> badgePt (32.0f, static_cast<float> (strip0->getHeight()) * 0.5f);
+                        strip0->mouseDown (juce::MouseEvent (src, badgePt, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, strip0, strip0, now, badgePt, now, 1, false));
+                        strip0->mouseUp   (juce::MouseEvent (src, badgePt, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, strip0, strip0, now, badgePt, now, 1, false));
+                        EXPECT_TRUE (loadMenuOpenedForTap == 0);
+
+                        // Double-clicking an empty tap strip also opens "Load"
+                        loadMenuOpenedForTap = -1;
+                        strip0->mouseDoubleClick (juce::MouseEvent (src, pt, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, strip0, strip0, now, pt, now, 2, false));
+                        EXPECT_TRUE (loadMenuOpenedForTap == 0);
+                    }
+                }
+            }
+        }
+    }
+    EXPECT_TRUE (foundResourceMeter);
+
+    const int eightTapsH = ed.getHeight();
+    EXPECT_TRUE (eightTapsH >= 600);
+
+    // 2. Shrink to 2 taps in Row mode -> max height & window height shrink automatically
+    for (int k = 0; k < 6; ++k)
+    {
+        for (int i = 0; i < ed.getNumChildComponents(); ++i)
+            if (auto* b = dynamic_cast<juce::TextButton*> (ed.getChildComponent (i)))
+                if (b->getButtonText() == "-")
+                    b->onClick();
+    }
+    EXPECT_TRUE (proc.getActiveTapCount() == 2);
+    EXPECT_TRUE (ed.getHeight() <= 380);
+    if (auto* constr = ed.getConstrainer())
+        EXPECT_TRUE (constr->getMaximumHeight() <= 390);
+    verifyTopBarNoOverlap (ed, 96);
+
+    // 3. Switch to Cols mode with 2 taps -> max width & window width shrink automatically, sliders vertical
+    proc.setStackVerticalPref (false);
+    MegaDelayEditor edCols2 (proc);
+    EXPECT_TRUE (edCols2.getWidth() <= 660);
+    if (auto* constr = edCols2.getConstrainer())
+        EXPECT_TRUE (constr->getMaximumWidth() <= 680);
+
+    juce::StringArray colLabels;
+    juce::StringArray colButtons;
+    verifyTopBarNoOverlap (edCols2, 120);
+    collectLabelsAndCheckControlsRecursive (edCols2, false, colLabels, colButtons);
+
+    // 4. Expand to 16 taps in Cols mode -> widens cleanly
+    proc.setActiveTapCount (16);
+    MegaDelayEditor edCols16 (proc);
+    edCols16.setSize (1600, 720);
+    verifyTopBarNoOverlap (edCols16, 96);
+
+    // 5. Verify 80s hardware styling primitives:
+    //    - Toggle chicklet buttons carry "chickletHasLed" property and matte dark cap (not full green flood)
+    //    - Slider readout boxes use recessed dark VFD screen background (#0a0e0c) and green phosphor text (#74c69d)
+    //    - Full editor + VFD timeline offscreen snapshots render cleanly in both Row and Column modes
+    bool foundLedChicklet = false;
+    bool foundVfdSliderReadout = false;
+    for (int i = 0; i < ed.getNumChildComponents(); ++i)
+    {
+        auto* c = ed.getChildComponent (i);
+        if (auto* b = dynamic_cast<juce::TextButton*> (c))
+        {
+            if (b->getButtonText() == "Trails")
+            {
+                foundLedChicklet = static_cast<bool> (b->getProperties()["chickletHasLed"]);
+                EXPECT_TRUE (b->findColour (juce::TextButton::buttonOnColourId) == b->findColour (juce::TextButton::buttonColourId));
+            }
+        }
+        else if (auto* s = dynamic_cast<juce::Slider*> (c))
+        {
+            if (s->getTooltip().containsIgnoreCase ("mix"))
+            {
+                foundVfdSliderReadout = (s->findColour (juce::Slider::textBoxBackgroundColourId) == juce::Colour (0xff0a0e0c))
+                                     && (s->findColour (juce::Slider::textBoxTextColourId) == juce::Colour (0xff74c69d));
+            }
+        }
+    }
+    EXPECT_TRUE (foundLedChicklet);
+    EXPECT_TRUE (foundVfdSliderReadout);
+
+    // Verify zero horizontal overflow in Row mode (even at minW) and zero vertical overflow in Cols mode (even at minH)
+    MegaDelayEditor edRowDefault (proc);
+    proc.setStackVerticalPref (true);
+    proc.setActiveTapCount (8);
+    MegaDelayEditor edRow8 (proc);
+    EXPECT_TRUE (edRow8.getWidth() == 1240);
+    edRow8.setSize (1064, edRow8.getHeight());
+    for (int i = 0; i < edRow8.getNumChildComponents(); ++i)
+        if (auto* vp = dynamic_cast<juce::Viewport*> (edRow8.getChildComponent (i)))
+            if (auto* cont = vp->getViewedComponent())
+                EXPECT_TRUE (cont->getWidth() <= vp->getWidth());
+
+    const int colsMinH = edCols2.getConstrainer() != nullptr ? edCols2.getConstrainer()->getMinimumHeight() : 654;
+    edCols2.setSize (edCols2.getWidth(), colsMinH);
+    for (int i = 0; i < edCols2.getNumChildComponents(); ++i)
+        if (auto* vp = dynamic_cast<juce::Viewport*> (edCols2.getChildComponent (i)))
+            if (auto* cont = vp->getViewedComponent())
+                EXPECT_TRUE (cont->getHeight() <= vp->getHeight());
+
+    const auto rowSnap = ed.createComponentSnapshot (ed.getLocalBounds());
+    const auto colSnap = edCols2.createComponentSnapshot (edCols2.getLocalBounds());
+    EXPECT_TRUE (rowSnap.isValid() && rowSnap.getWidth() == ed.getWidth());
+    EXPECT_TRUE (colSnap.isValid() && colSnap.getWidth() == edCols2.getWidth());
+}
+
+void testNaNAndInfDoNotPoisonTapFilters()
+{
+    MegaDelayProcessor proc;
+    proc.prepareToPlay (48000.0, 256);
+
+    if (auto* t = proc.getAPVTS().getParameter ("timeMs"))
+        t->setValueNotifyingHost (t->convertTo0to1 (1.0f));
+    if (auto* m = proc.getAPVTS().getParameter ("mix"))
+        m->setValueNotifyingHost (1.0f);
+    setBoolParam (proc, "killDry", true);
+
+    juce::AudioBuffer<float> poison (2, 256);
+    poison.clear();
+    poison.setSample (0, 0, std::numeric_limits<float>::quiet_NaN());
+    poison.setSample (1, 0, std::numeric_limits<float>::infinity());
+    poison.setSample (0, 1, -std::numeric_limits<float>::infinity());
+    juce::MidiBuffer midi;
+    proc.processBlock (poison, midi);
+
+    float maxCleanWet = 0.0f;
+    for (int b = 0; b < 6; ++b)
+    {
+        juce::AudioBuffer<float> sig (2, 256);
+        for (int i = 0; i < 256; ++i)
+        {
+            const float v = 0.3f * std::sin (0.1f * static_cast<float> (b * 256 + i));
+            sig.setSample (0, i, v);
+            sig.setSample (1, i, v);
+        }
+        proc.processBlock (sig, midi);
+        for (int i = 0; i < 256; ++i)
+        {
+            const float outSample = sig.getSample (0, i);
+            EXPECT_TRUE (std::isfinite (outSample));
+            maxCleanWet = juce::jmax (maxCleanWet, std::abs (outSample));
+        }
+    }
+    EXPECT_TRUE (maxCleanWet > 0.02f);
+}
+
+struct GestureCounter : public juce::AudioProcessorParameter::Listener
+{
+    int begins = 0;
+    int ends = 0;
+    void parameterValueChanged (int, float) override {}
+    void parameterGestureChanged (int, bool starting) override
+    {
+        if (starting) ++begins;
+        else ++ends;
+    }
+};
+
+void testTimelineDragThresholdAndGestures()
+{
+    MegaDelayProcessor proc;
+    MultitapTimeline tl (proc);
+    tl.setBounds (0, 0, 1200, 104);
+
+    auto* gainParam = proc.getAPVTS().getParameter ("tap0gain");
+    EXPECT_TRUE (gainParam != nullptr);
+    if (gainParam == nullptr)
+        return;
+
+    GestureCounter counter;
+    gainParam->addListener (&counter);
+
+    const float initialGain = getRawParam (proc, "tap0gain");
+    const auto handle = tl.getTapHandlePosition (0);
+
+    auto& desktop = juce::Desktop::getInstance();
+    auto src = desktop.getMainMouseSource();
+    const auto mods = juce::ModifierKeys::leftButtonModifier;
+    const auto now = juce::Time::getCurrentTime();
+
+    // 1 px jitter must NOT change gain or start gesture
+    tl.mouseDown (juce::MouseEvent (src, handle, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &tl, &tl, now, handle, now, 1, false));
+    tl.mouseDrag (juce::MouseEvent (src, handle + juce::Point<float> (1.0f, 1.0f), mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &tl, &tl, now, handle, now, 1, false));
+    tl.mouseUp   (juce::MouseEvent (src, handle + juce::Point<float> (1.0f, 1.0f), juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &tl, &tl, now, handle, now, 1, false));
+    EXPECT_NEAR (getRawParam (proc, "tap0gain"), initialGain, 1e-4);
+    EXPECT_TRUE (counter.begins == 0 && counter.ends == 0);
+
+    // 25 px drag MUST bracket gesture once and update gain
+    tl.mouseDown (juce::MouseEvent (src, handle, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &tl, &tl, now, handle, now, 1, false));
+    tl.mouseDrag (juce::MouseEvent (src, handle + juce::Point<float> (0.0f, -25.0f), mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &tl, &tl, now, handle, now, 1, false));
+    tl.mouseDrag (juce::MouseEvent (src, handle + juce::Point<float> (0.0f, -30.0f), mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &tl, &tl, now, handle, now, 1, false));
+    tl.mouseUp   (juce::MouseEvent (src, handle + juce::Point<float> (0.0f, -30.0f), juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &tl, &tl, now, handle, now, 1, false));
+
+    EXPECT_TRUE (getRawParam (proc, "tap0gain") > initialGain + 0.05f);
+    EXPECT_TRUE (counter.begins == 1 && counter.ends == 1);
+
+    gainParam->removeListener (&counter);
+}
+
+void testRoutingViewToggleSchematicCircularAndInteraction()
+{
+    MegaDelayProcessor proc;
+    proc.setTapCustomName (0, "Tape Echo");
+    proc.setTapCustomName (1, "Chorus");
+    proc.setTapSerialBlendParam (1, 1.0f);
+    proc.setActiveTapCount (2);
+
+    MegaDelayEditor ed (proc);
+    EXPECT_TRUE (! ed.isRoutingViewVisible());
+    EXPECT_TRUE (! ed.isRoutingCircularMode());
+    const int shrunkEditorH = ed.getHeight();
+    EXPECT_TRUE (shrunkEditorH <= 380);
+
+    // Locate unified brand+build badge (tooltip == "routing") and layout mode toggle button
+    juce::Component* brandComp = nullptr;
+    juce::Button* modeBtn = nullptr;
+    RoutingDiagram* routingComp = nullptr;
+    for (int i = 0; i < ed.getNumChildComponents(); ++i)
+    {
+        auto* c = ed.getChildComponent (i);
+        if (auto* r = dynamic_cast<RoutingDiagram*> (c))
+            routingComp = r;
+        else if (auto* tt = dynamic_cast<juce::TooltipClient*> (c))
+            if (tt->getTooltip() == "routing")
+                brandComp = c;
+
+        if (auto* b = dynamic_cast<juce::Button*> (c))
+            if (dynamic_cast<juce::TextButton*> (c) == nullptr)
+                modeBtn = b;
+    }
+    EXPECT_TRUE (brandComp != nullptr && modeBtn != nullptr && routingComp != nullptr);
+    if (brandComp == nullptr || modeBtn == nullptr || routingComp == nullptr)
+        return;
+
+    auto& desktop = juce::Desktop::getInstance();
+    auto src = desktop.getMainMouseSource();
+    const auto mods = juce::ModifierKeys::leftButtonModifier;
+    const auto now = juce::Time::getCurrentTime();
+
+    // 1. Brand+build unit must NOT visually change or underline when clicked
+    const auto badgeImgClosed = brandComp->createComponentSnapshot (brandComp->getLocalBounds());
+    const auto badgePt = brandComp->getLocalBounds().getCentre().toFloat();
+    brandComp->mouseDown (juce::MouseEvent (src, badgePt, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, brandComp, brandComp, now, badgePt, now, 1, false));
+    brandComp->mouseUp   (juce::MouseEvent (src, badgePt, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, brandComp, brandComp, now, badgePt, now, 1, false));
+    const auto badgeImgOpen = brandComp->createComponentSnapshot (brandComp->getLocalBounds());
+
+    EXPECT_TRUE (badgeImgClosed.getWidth() == badgeImgOpen.getWidth() && badgeImgClosed.getHeight() == badgeImgOpen.getHeight());
+    bool anyBadgePixelDiff = false;
+    for (int py = 0; py < badgeImgClosed.getHeight() && ! anyBadgePixelDiff; ++py)
+        for (int px = 0; px < badgeImgClosed.getWidth(); ++px)
+            if (badgeImgClosed.getPixelAt (px, py) != badgeImgOpen.getPixelAt (px, py))
+                anyBadgePixelDiff = true;
+    EXPECT_TRUE (! anyBadgePixelDiff);
+
+    EXPECT_TRUE (ed.isRoutingViewVisible());
+    EXPECT_TRUE (routingComp->isVisible());
+    EXPECT_TRUE (ed.getHeight() >= 480);
+
+    // 1b. Verify 8-tap parallel schematic is horizontally centered (not hugging the far left) and per-tap CPU/RAM/pulse work
+    proc.setAllTapsSerialBlend (0.0f);
+    proc.setActiveTapCount (8);
+    ed.resized();
+    routingComp->setCircularMode (false);
+    const auto parallelBox0 = routingComp->getTapNodeBounds (0);
+    const float diagCentreX = routingComp->getLocalBounds().toFloat().getCentreX();
+    EXPECT_TRUE (std::abs (parallelBox0.getCentreX() - diagCentreX) < 120.0f);
+    EXPECT_TRUE (proc.getTapMemoryBytes (0) > 1024u);
+
+    proc.prepareToPlay (48000.0, 256);
+    if (auto* tParam = proc.getAPVTS().getParameter ("timeMs"))
+        tParam->setValueNotifyingHost (tParam->convertTo0to1 (4.0f));
+    juce::MidiBuffer dummyMidi;
+    for (int blk = 0; blk < 4; ++blk)
+    {
+        juce::AudioBuffer<float> burst (2, 256);
+        for (int s = 0; s < 256; ++s)
+        {
+            const float v = 0.6f * std::sin (0.2f * static_cast<float> (s));
+            burst.setSample (0, s, v);
+            burst.setSample (1, s, v);
+        }
+        proc.processBlock (burst, dummyMidi);
+    }
+    EXPECT_TRUE (proc.getTapCpuPercent (0) >= 0.0f);
+    EXPECT_TRUE (proc.getTap (0).consumeOutputPeak() > 0.01f);
+
+    proc.setTapSerialBlendParam (1, 1.0f);
+    proc.setActiveTapCount (2);
+    if (auto* tParam = proc.getAPVTS().getParameter ("timeMs"))
+        tParam->setValueNotifyingHost (tParam->convertTo0to1 (500.0f));
+    ed.resized();
+
+    // 2. While in Routing View, clicking LayoutModeButton toggles Schematic <-> Circular without altering stackVertical
+    const bool prevStackVert = proc.getStackVerticalPref();
+    if (modeBtn->onClick)
+        modeBtn->onClick();
+    EXPECT_TRUE (ed.isRoutingCircularMode());
+    EXPECT_TRUE (routingComp->isCircularMode());
+    EXPECT_TRUE (proc.getStackVerticalPref() == prevStackVert);
+
+    if (modeBtn->onClick)
+        modeBtn->onClick();
+    EXPECT_TRUE (! ed.isRoutingCircularMode());
+    EXPECT_TRUE (! routingComp->isCircularMode());
+
+    // 3. Verify non-overlapping, in-bounds tap nodes across 2, 8, and 16 taps in both Schematic and Circular modes
+    for (int count : { 2, 8, 16 })
+    {
+        proc.setActiveTapCount (count);
+        ed.resized();
+
+        for (bool circular : { false, true })
+        {
+            routingComp->setCircularMode (circular);
+            const auto diagBounds = routingComp->getLocalBounds().toFloat();
+
+            for (int i = 0; i < count; ++i)
+            {
+                const auto ni = routingComp->getTapNodeBounds (i);
+                EXPECT_TRUE (! ni.isEmpty());
+                EXPECT_TRUE (diagBounds.contains (ni.getCentre()));
+                for (int j = i + 1; j < count; ++j)
+                {
+                    const auto nj = routingComp->getTapNodeBounds (j);
+                    EXPECT_TRUE (! ni.intersects (nj));
+                }
+            }
+        }
+    }
+
+    // 4. Verify tapping playhead opens inline name editing, clicking P/S badge toggles P/S, vertical drag adjusts DB, and double-click opens GUI
+    proc.setActiveTapCount (6);
+    routingComp->setCircularMode (false);
+    int openedTapGui = -1;
+    routingComp->onOpenTapGui = [&] (int idx) { openedTapGui = idx; };
+
+    // 4a. Tapping center of Playhead 1 in Schematic mode opens inline name editor and commits custom name
+    const auto tap1Box = routingComp->getTapNodeBounds (1);
+    const auto tap1Pt = tap1Box.getCentre();
+    routingComp->mouseDown (juce::MouseEvent (src, tap1Pt, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, routingComp, routingComp, now, tap1Pt, now, 1, false));
+    routingComp->mouseUp   (juce::MouseEvent (src, tap1Pt, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, routingComp, routingComp, now, tap1Pt, now, 1, false));
+    EXPECT_TRUE (routingComp->isEditingTapName());
+    EXPECT_TRUE (routingComp->getEditingTapIndex() == 1);
+    if (auto* nameEd = routingComp->getActiveNameEditor())
+        nameEd->setText ("Warm Tape", false);
+    routingComp->commitNameEdit();
+    EXPECT_TRUE (! routingComp->isEditingTapName());
+    EXPECT_TRUE (proc.getTapCustomName (1) == "Warm Tape");
+
+    // 4b. Tapping Playhead 0 in Circular Tape-Loop mode also opens inline name editor and commits custom name
+    routingComp->setCircularMode (true);
+    const auto tap0CircPt = routingComp->getTapNodeBounds (0).getCentre();
+    routingComp->mouseDown (juce::MouseEvent (src, tap0CircPt, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, routingComp, routingComp, now, tap0CircPt, now, 1, false));
+    routingComp->mouseUp   (juce::MouseEvent (src, tap0CircPt, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, routingComp, routingComp, now, tap0CircPt, now, 1, false));
+    EXPECT_TRUE (routingComp->isEditingTapName());
+    if (auto* nameEd0 = routingComp->getActiveNameEditor())
+        nameEd0->setText ("Slap Head", false);
+    routingComp->commitNameEdit();
+    EXPECT_TRUE (proc.getTapCustomName (0) == "Slap Head");
+
+    // 4c. Clicking the P/S badge in the top-right corner of Playhead 1 toggles P <-> S
+    routingComp->setCircularMode (false);
+    const float prevSerial = proc.getTapSerialBlend (1);
+    const auto tap1RouteBadgePt = juce::Point<float> (tap1Box.getRight() - 10.0f, tap1Box.getY() + 8.0f);
+    routingComp->mouseDown (juce::MouseEvent (src, tap1RouteBadgePt, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, routingComp, routingComp, now, tap1RouteBadgePt, now, 1, false));
+    routingComp->mouseUp   (juce::MouseEvent (src, tap1RouteBadgePt, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, routingComp, routingComp, now, tap1RouteBadgePt, now, 1, false));
+    EXPECT_TRUE (std::abs (proc.getTapSerialBlend (1) - prevSerial) > 0.5f);
+
+    auto* gain1 = proc.getAPVTS().getParameter ("tap1gain");
+    GestureCounter gCounter;
+    if (gain1 != nullptr)
+        gain1->addListener (&gCounter);
+    const float initialG1 = getRawParam (proc, "tap1gain");
+    const auto tap1DragPt = routingComp->getTapNodeBounds (1).getCentre();
+    routingComp->mouseDown (juce::MouseEvent (src, tap1DragPt, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, routingComp, routingComp, now, tap1DragPt, now, 1, false));
+    routingComp->mouseDrag (juce::MouseEvent (src, tap1DragPt + juce::Point<float> (0.0f, -30.0f), mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, routingComp, routingComp, now, tap1DragPt, now, 1, false));
+    routingComp->mouseUp   (juce::MouseEvent (src, tap1DragPt + juce::Point<float> (0.0f, -30.0f), juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, routingComp, routingComp, now, tap1DragPt, now, 1, false));
+    EXPECT_TRUE (getRawParam (proc, "tap1gain") > initialG1 + 0.05f);
+    EXPECT_TRUE (gCounter.begins == 1 && gCounter.ends == 1);
+    if (gain1 != nullptr)
+        gain1->removeListener (&gCounter);
+
+    routingComp->mouseDoubleClick (juce::MouseEvent (src, tap1DragPt, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, routingComp, routingComp, now, tap1DragPt, now, 2, false));
+    EXPECT_TRUE (openedTapGui == 1);
+
+    // 5. Clicking brand lockup again returns to normal editor, shrinks back for 2 taps, and timeline handle tap also edits name
+    proc.setActiveTapCount (2);
+    brandComp->mouseDown (juce::MouseEvent (src, badgePt, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, brandComp, brandComp, now, badgePt, now, 1, false));
+    brandComp->mouseUp   (juce::MouseEvent (src, badgePt, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, brandComp, brandComp, now, badgePt, now, 1, false));
+    EXPECT_TRUE (! ed.isRoutingViewVisible());
+    EXPECT_TRUE (ed.getHeight() <= 380);
+
+    if (auto* tl = findTimelineChild (ed))
+    {
+        const auto h0 = tl->getTapHandlePosition (0);
+        tl->mouseDown (juce::MouseEvent (src, h0, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, tl, tl, now, h0, now, 1, false));
+        tl->mouseUp   (juce::MouseEvent (src, h0, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, tl, tl, now, h0, now, 1, false));
+        EXPECT_TRUE (tl->isEditingTapName());
+        if (auto* tlEd = tl->getActiveNameEditor())
+        {
+            tlEd->setText ("Lead Tap", false);
+            if (tlEd->onTextChange)
+                tlEd->onTextChange();
+        }
+        EXPECT_TRUE (proc.getTapCustomName (0) == "Lead Tap");
+        tl->commitNameEdit();
+        EXPECT_TRUE (proc.getTapCustomName (0) == "Lead Tap");
+
+        // Double-clicking an empty tap handle on timeline opens "Load" via MegaDelayEditor
+        int timelineLoadTap = -1;
+        ed.onShowLoadMenuForTest = [&] (int tapIdx) { timelineLoadTap = tapIdx; };
+        const auto h1 = tl->getTapHandlePosition (1);
+        tl->mouseDoubleClick (juce::MouseEvent (src, h1, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, tl, tl, now, h1, now, 2, false));
+        EXPECT_TRUE (timelineLoadTap == 1);
+    }
+}
+
+void testFeedbackSourceAndZoneB()
+{
+    // 1. Feedback tap source: FB Last vs FB All
+    // With 2 taps: Tap 0 at 1/4 (10 ms) and Tap 1 at 1/1 (40 ms), feedback = 0.75:
+    // - In FB Last mode (default false), the first feedback repeat returns after ~40 ms (not at 20 ms!)
+    // - In FB All mode (true), Tap 0 also feeds back, so a repeat appears right around ~20 ms!
+    auto measureEarlyRepeatPeak = [] (bool fbAll) -> float
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (48000.0, 64);
+        p.setActiveTapCount (2);
+        setFloatParam (p, "timeMs", 40.0f);
+        setFloatParam (p, "feedback", 0.78f);
+        setFloatParam (p, "mix", 1.0f);
+        setBoolParam (p, "killDry", true);
+        setChoiceParam (p, "tap0subdiv", 2); // 1/16 -> 10 ms (480 samples)
+        setChoiceParam (p, "tap1subdiv", 8); // 1/4  -> 40 ms (1920 samples)
+        p.setFeedbackAllTaps (fbAll);
+
+        juce::MidiBuffer midi;
+        float peakAt20ms = 0.0f;
+        int sampleCursor = 0;
+        for (int b = 0; b < 24; ++b)
+        {
+            juce::AudioBuffer<float> blk (2, 64);
+            blk.clear();
+            if (b == 0)
+            {
+                for (int s = 0; s < 32; ++s)
+                {
+                    const float v = 0.8f * std::sin (juce::MathConstants<float>::twoPi * static_cast<float> (s) / 16.0f);
+                    blk.setSample (0, s, v);
+                    blk.setSample (1, s, v);
+                }
+            }
+            p.processBlock (blk, midi);
+
+            for (int s = 0; s < 64; ++s)
+            {
+                const int idx = sampleCursor + s;
+                // Window 900..1250 samples (~18.7 ms .. 26 ms): catches 2x Tap 0 (20 ms) before Tap 1 (40 ms)!
+                if (idx >= 900 && idx <= 1250)
+                    peakAt20ms = juce::jmax (peakAt20ms, std::abs (blk.getSample (0, s)));
+            }
+            sampleCursor += 64;
+        }
+        return peakAt20ms;
+    };
+
+    const float earlyLast = measureEarlyRepeatPeak (false);
+    const float earlyAll  = measureEarlyRepeatPeak (true);
+    EXPECT_TRUE (earlyLast < 0.02f);
+    EXPECT_TRUE (earlyAll > 0.20f);
+
+    // 2. Pillar 1: Spacing modes (Golden, Bounce, Euclid), Taper (-1..+1), Drag (5-40 ms cluster)
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (48000.0, 128);
+        p.setActiveTapCount (6);
+        setFloatParam (p, "timeMs", 500.0f);
+
+        setChoiceParam (p, "spacingMode", 1); // Golden
+        const float g0 = p.getTapEffectiveDelayMs (0);
+        const float g5 = p.getTapEffectiveDelayMs (5);
+        EXPECT_TRUE (g0 < g5 && g5 <= 505.0f);
+
+        setChoiceParam (p, "spacingMode", 2); // Bounce
+        EXPECT_TRUE (p.getTapEffectiveDelayMs (1) > p.getTapEffectiveDelayMs (0));
+
+        setChoiceParam (p, "spacingMode", 3); // Euclid
+        EXPECT_TRUE (p.getTapEffectiveDelayMs (5) > p.getTapEffectiveDelayMs (0));
+
+        setFloatParam (p, "drag", 1.0f); // Full cluster: compresses all taps into ~5-40 ms
+        EXPECT_TRUE (p.getTapEffectiveDelayMs (0) >= 4.5f && p.getTapEffectiveDelayMs (5) <= 42.0f);
+        setFloatParam (p, "drag", 0.0f);
+
+        setFloatParam (p, "taper", -1.0f); // Natural decay
+        EXPECT_TRUE (p.getTapTaperedGain (0) > p.getTapTaperedGain (5));
+        setFloatParam (p, "taper", 1.0f); // Reverse swell
+        EXPECT_TRUE (p.getTapTaperedGain (5) > p.getTapTaperedGain (0));
+
+        // Delay Off mode sets effective delay to 0.0 ms
+        setBoolParam (p, "delayOff", true);
+        EXPECT_NEAR (p.getTapEffectiveDelayMs (0), 0.0f, 1e-4);
+        EXPECT_NEAR (p.getTapEffectiveDelayMs (5), 0.0f, 1e-4);
+    }
+
+    // 3. Pillar 2 & Pillar 3: Preamp drive, 12-Bit DAC, 4X Clock, Per-Tap Reverse, +12 Pitch, 24LP Resonance, Dispersion, Attack
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (48000.0, 128);
+        p.setActiveTapCount (2);
+        setFloatParam (p, "timeMs", 20.0f);
+        setFloatParam (p, "mix", 1.0f);
+        setBoolParam (p, "killDry", true);
+        setChoiceParam (p, "preampModel", 1); // EP-3
+        setFloatParam (p, "preampDrive", 0.75f);
+        setChoiceParam (p, "dacModel", 3);    // 12-Bit
+        setChoiceParam (p, "clockMult", 2);   // 4X
+
+        setBoolParam (p, "tap0reverse", true);
+        setChoiceParam (p, "tap0pitch", 6);   // +12 semitones
+        setChoiceParam (p, "tap0fltMode", 1); // 24LP
+        setFloatParam (p, "tap0hiCut", 1800.0f);
+        setFloatParam (p, "tap0res", 0.88f);
+        setFloatParam (p, "tap0disp", 0.7f);
+        setFloatParam (p, "tap0attack", 0.5f);
+        EXPECT_TRUE (p.hasActiveTapZoneBEffects (0));
+        EXPECT_TRUE (! p.hasActiveTapZoneBEffects (1));
+
+        juce::MidiBuffer midi;
+        float peakOut = 0.0f;
+        for (int b = 0; b < 24; ++b)
+        {
+            juce::AudioBuffer<float> sig (2, 128);
+            for (int s = 0; s < 128; ++s)
+            {
+                const float v = (b < 8) ? (0.5f * std::sin (0.12f * static_cast<float> (b * 128 + s))) : 0.0f;
+                sig.setSample (0, s, v);
+                sig.setSample (1, s, v);
+            }
+            p.processBlock (sig, midi);
+            for (int s = 0; s < 128; ++s)
+            {
+                const float outL = sig.getSample (0, s);
+                const float outR = sig.getSample (1, s);
+                EXPECT_TRUE (std::isfinite (outL) && std::isfinite (outR));
+                peakOut = juce::jmax (peakOut, std::abs (outL));
+            }
+        }
+        EXPECT_TRUE (peakOut > 0.01f && peakOut <= 1.05f);
+    }
+
+    // 4. Pillar 4: Freeze buffer sustain + TC 2290 Dynamic Ducking
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (48000.0, 128);
+        p.setActiveTapCount (2);
+        setFloatParam (p, "timeMs", 15.0f);
+        setFloatParam (p, "feedback", 0.0f); // Even with 0% feedback, Freeze holds the buffer indefinitely!
+        setFloatParam (p, "mix", 1.0f);
+        setBoolParam (p, "killDry", true);
+
+        juce::MidiBuffer midi;
+        for (int b = 0; b < 12; ++b)
+        {
+            juce::AudioBuffer<float> sig (2, 128);
+            for (int s = 0; s < 128; ++s)
+            {
+                const float v = 0.6f * std::sin (0.15f * static_cast<float> (b * 128 + s));
+                sig.setSample (0, s, v);
+                sig.setSample (1, s, v);
+            }
+            p.processBlock (sig, midi);
+        }
+
+        setBoolParam (p, "freeze", true);
+        float frozenTailPeak = 0.0f;
+        for (int b = 0; b < 40; ++b)
+        {
+            juce::AudioBuffer<float> silence (2, 128);
+            silence.clear();
+            p.processBlock (silence, midi);
+            if (b >= 30)
+            {
+                for (int s = 0; s < 128; ++s)
+                    frozenTailPeak = juce::jmax (frozenTailPeak, std::abs (silence.getSample (0, s)));
+            }
+        }
+        EXPECT_TRUE (frozenTailPeak > 0.05f);
+
+        // Dynamic ducking attenuates wet signal while hot dry input is present
+        float hotDuckPeak = 0.0f;
+        setFloatParam (p, "duck", 1.0f);
+        for (int b = 0; b < 10; ++b)
+        {
+            juce::AudioBuffer<float> hotDry (2, 128);
+            for (int s = 0; s < 128; ++s)
+            {
+                hotDry.setSample (0, s, 0.9f);
+                hotDry.setSample (1, s, 0.9f);
+            }
+            p.processBlock (hotDry, midi);
+            if (b == 9)
+            {
+                for (int s = 0; s < 128; ++s)
+                    hotDuckPeak = juce::jmax (hotDuckPeak, std::abs (hotDry.getSample (0, s)));
+            }
+        }
+        EXPECT_TRUE (hotDuckPeak < frozenTailPeak * 0.65f);
+    }
+}
+
+void testVoiceDrawerAndPerTapFxUi()
+{
+    MegaDelayProcessor proc;
+    MegaDelayEditor ed (proc);
+
+    // 1. Verify "FB Tap:" label + "Last"/"All" button next to "Trails", and "Voice" right of tap count near Row/Col
+    juce::TextButton* trailsComp = nullptr;
+    juce::Label* fbTapLblComp = nullptr;
+    juce::TextButton* fbSrcComp = nullptr;
+    juce::TextButton* addTapComp = nullptr;
+    juce::TextButton* voiceBtnComp = nullptr;
+    juce::Button* layoutBtnComp = nullptr;
+    juce::Component* brandComp = nullptr;
+    juce::Label* timeLblComp = nullptr;
+    for (int i = 0; i < ed.getNumChildComponents(); ++i)
+    {
+        auto* child = ed.getChildComponent (i);
+        if (auto* b = dynamic_cast<juce::TextButton*> (child))
+        {
+            if (b->getButtonText() == "Trails")
+                trailsComp = b;
+            else if (b->getButtonText() == "Last" || b->getButtonText() == "All")
+                fbSrcComp = b;
+            else if (b->getButtonText() == "+")
+                addTapComp = b;
+            else if (b->getButtonText() == "Tone & Mod")
+                voiceBtnComp = b;
+        }
+        else if (auto* l = dynamic_cast<juce::Label*> (child))
+        {
+            if (l->getText() == "FB Tap:")
+                fbTapLblComp = l;
+            else if (l->getText() == "Time")
+                timeLblComp = l;
+        }
+        else if (auto* btn = dynamic_cast<juce::Button*> (child))
+        {
+            layoutBtnComp = btn;
+        }
+        else if (auto* tt = dynamic_cast<juce::TooltipClient*> (child))
+        {
+            if (tt->getTooltip() == "routing")
+                brandComp = child;
+        }
+    }
+    EXPECT_TRUE (trailsComp != nullptr && fbTapLblComp != nullptr && fbSrcComp != nullptr && voiceBtnComp != nullptr);
+    EXPECT_TRUE (addTapComp != nullptr && layoutBtnComp != nullptr && brandComp != nullptr && timeLblComp != nullptr);
+    if (brandComp != nullptr && timeLblComp != nullptr)
+    {
+        // Generous horizontal buffer between Mega Delay MD-1 badge and Time slider
+        EXPECT_TRUE (timeLblComp->getX() - brandComp->getRight() >= 18);
+    }
+    if (addTapComp != nullptr && layoutBtnComp != nullptr)
+    {
+        // Row/Col layout toggle sits immediately right of tap count editor (+)
+        EXPECT_TRUE (layoutBtnComp->getX() > addTapComp->getRight());
+        EXPECT_TRUE (layoutBtnComp->getX() - addTapComp->getRight() <= 10);
+    }
+    if (trailsComp != nullptr && fbTapLblComp != nullptr && fbSrcComp != nullptr)
+    {
+        EXPECT_TRUE (fbTapLblComp->getX() > trailsComp->getRight());
+        EXPECT_TRUE (fbSrcComp->getX() >= fbTapLblComp->getRight());
+        EXPECT_TRUE (! proc.isFeedbackAllTaps());
+        if (fbSrcComp->onClick)
+            fbSrcComp->onClick();
+        EXPECT_TRUE (proc.isFeedbackAllTaps());
+        EXPECT_TRUE (fbSrcComp->getButtonText() == "All");
+    }
+
+    // 2. Expand Tap 0 FX ("FX" -> "DLY") & VOX sub-row in Row mode, then open Tone & Mod view -> verify invariants
+    for (int i = 0; i < ed.getNumChildComponents(); ++i)
+    {
+        if (auto* vp = dynamic_cast<juce::Viewport*> (ed.getChildComponent (i)))
+        {
+            if (auto* cont = vp->getViewedComponent())
+            {
+                if (cont->getNumChildComponents() > 0)
+                {
+                    auto* strip0 = cont->getChildComponent (0);
+                    // Sleep button is hidden in Delay mode before clicking FX
+                    for (int c = 0; c < strip0->getNumChildComponents(); ++c)
+                        if (auto* b = dynamic_cast<juce::TextButton*> (strip0->getChildComponent (c)))
+                            if (b->getTooltip() == "Auto sleep tap")
+                                EXPECT_TRUE (! b->isVisible());
+
+                    for (int c = 0; c < strip0->getNumChildComponents(); ++c)
+                        if (auto* b = dynamic_cast<juce::TextButton*> (strip0->getChildComponent (c)))
+                            if (b->getButtonText() == "FX" && b->onClick)
+                            {
+                                b->onClick();
+                                EXPECT_TRUE (b->getButtonText() == "DLY");
+                            }
+
+                    // Sleep button is now visible in FX mode
+                    for (int c = 0; c < strip0->getNumChildComponents(); ++c)
+                        if (auto* b = dynamic_cast<juce::TextButton*> (strip0->getChildComponent (c)))
+                            if (b->getTooltip() == "Auto sleep tap")
+                                EXPECT_TRUE (b->isVisible());
+
+                    for (int c = 0; c < strip0->getNumChildComponents(); ++c)
+                        if (auto* b = dynamic_cast<juce::TextButton*> (strip0->getChildComponent (c)))
+                            if (b->getButtonText() == "VOX" && b->onClick)
+                                b->onClick();
+                }
+            }
+        }
+    }
+
+    ed.setSize (1140, ed.getHeight());
+    verifyTopBarNoOverlap (ed, 96);
+    {
+        juce::StringArray rowLabels, rowBtns;
+        collectLabelsAndCheckControlsRecursive (ed, true, rowLabels, rowBtns);
+        EXPECT_TRUE (rowLabels.contains ("PITCH"));
+        EXPECT_TRUE (rowLabels.contains ("RES"));
+        EXPECT_TRUE (rowBtns.contains ("DLY"));
+        EXPECT_TRUE (rowBtns.contains ("VOX"));
+        EXPECT_TRUE (rowBtns.contains ("REV"));
+        EXPECT_TRUE (rowBtns.contains ("MAC"));
+    }
+
+    // Switch to Tone & Mod view via the Mode Rail button and verify consolidated controls + momentary Rubber hold
+    EXPECT_TRUE (! ed.isVoiceDrawerVisible());
+    if (voiceBtnComp != nullptr && voiceBtnComp->onClick)
+        voiceBtnComp->onClick();
+    EXPECT_TRUE (ed.isVoiceDrawerVisible());
+
+    ed.setSize (1180, 668);
+    verifyTopBarNoOverlap (ed, 96);
+    juce::StringArray rowVoiceLabels, rowVoiceBtns;
+    collectLabelsAndCheckControlsRecursive (ed, true, rowVoiceLabels, rowVoiceBtns);
+    EXPECT_TRUE (rowVoiceLabels.contains ("Grid"));
+    EXPECT_TRUE (rowVoiceLabels.contains ("Taper"));
+    EXPECT_TRUE (rowVoiceLabels.contains ("Preamp"));
+    EXPECT_TRUE (rowVoiceLabels.contains ("Ducking"));
+    EXPECT_TRUE (rowVoiceLabels.contains ("VST Macro"));
+    EXPECT_TRUE (rowVoiceLabels.contains ("Crossover"));
+    EXPECT_TRUE (rowVoiceLabels.contains ("Stereo"));
+    EXPECT_TRUE (rowVoiceLabels.contains ("Era"));
+    EXPECT_TRUE (rowVoiceLabels.contains ("Morph A/B"));
+    EXPECT_TRUE (rowVoiceBtns.contains ("Freeze"));
+    EXPECT_TRUE (rowVoiceBtns.contains ("Rubber"));
+    EXPECT_TRUE (rowVoiceBtns.contains ("Map Macro..."));
+    EXPECT_TRUE (rowVoiceBtns.contains ("Set A"));
+    EXPECT_TRUE (rowVoiceBtns.contains ("Set B"));
+
+    // Verify momentary press-and-hold "Rubber" switch sets & clears processor atomic on mouseDown / mouseUp
+    auto& desktop = juce::Desktop::getInstance();
+    auto src = desktop.getMainMouseSource();
+    const auto mods = juce::ModifierKeys::leftButtonModifier;
+    const auto now = juce::Time::getCurrentTime();
+    bool testedRubberHold = false;
+    std::function<void (juce::Component&)> findRubber = [&] (juce::Component& comp)
+    {
+        for (int k = 0; k < comp.getNumChildComponents() && ! testedRubberHold; ++k)
+        {
+            auto* child = comp.getChildComponent (k);
+            if (child == nullptr || ! child->isVisible())
+                continue;
+            if (auto* b = dynamic_cast<juce::TextButton*> (child))
+            {
+                if (b->getButtonText() == "Rubber")
+                {
+                    auto* c = static_cast<juce::Component*> (b);
+                    const auto pt = b->getLocalBounds().getCentre().toFloat();
+                    c->mouseDown (juce::MouseEvent (src, pt, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, c, c, now, pt, now, 1, false));
+                    EXPECT_TRUE (proc.isMomentaryRubber());
+                    c->mouseUp   (juce::MouseEvent (src, pt, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, c, c, now, pt, now, 1, false));
+                    EXPECT_TRUE (! proc.isMomentaryRubber());
+                    testedRubberHold = true;
+                    return;
+                }
+            }
+            findRubber (*child);
+        }
+    };
+    findRubber (ed);
+    EXPECT_TRUE (testedRubberHold);
+
+    // 3. Switch to narrow 2-tap Column mode (580 px) with Tap 0 FX open -> verify compact layout invariants
+    proc.setActiveTapCount (2);
+    proc.setStackVerticalPref (false);
+    MegaDelayEditor edCol (proc);
+    for (int i = 0; i < edCol.getNumChildComponents(); ++i)
+        if (auto* vp = dynamic_cast<juce::Viewport*> (edCol.getChildComponent (i)))
+            if (auto* cont = vp->getViewedComponent())
+                if (cont->getNumChildComponents() > 0)
+                {
+                    auto* strip0 = cont->getChildComponent (0);
+                    for (int c = 0; c < strip0->getNumChildComponents(); ++c)
+                        if (auto* b = dynamic_cast<juce::TextButton*> (strip0->getChildComponent (c)))
+                            if (b->getButtonText() == "FX" && b->onClick)
+                                b->onClick();
+                    for (int c = 0; c < strip0->getNumChildComponents(); ++c)
+                        if (auto* b = dynamic_cast<juce::TextButton*> (strip0->getChildComponent (c)))
+                            if (b->getButtonText() == "VOX" && b->onClick)
+                                b->onClick();
+                }
+
+    edCol.setSize (580, edCol.getHeight());
+    verifyTopBarNoOverlap (edCol, 120);
+    juce::StringArray colVoiceLabels, colVoiceBtns;
+    collectLabelsAndCheckControlsRecursive (edCol, false, colVoiceLabels, colVoiceBtns);
+    EXPECT_TRUE (colVoiceBtns.contains ("DLY"));
+    EXPECT_TRUE (colVoiceBtns.contains ("VOX"));
+    EXPECT_TRUE (colVoiceBtns.contains ("REV"));
+
+    // Verify double-clicking delay readout MS on TapStrip edits free delay time without opening Load menu,
+    // and verify plugin type-to-filter + enable/disable check toggles!
+    {
+        MegaDelayProcessor pEdit;
+        pEdit.prepareToPlay (48000.0, 128);
+        MegaDelayEditor edMs (pEdit);
+        bool loadMenuOpened = false;
+        edMs.onShowLoadMenuForTest = [&] (int) { loadMenuOpened = true; };
+
+        juce::Component* strip0 = nullptr;
+        juce::Label* msLabel = nullptr;
+        for (int i = 0; i < edMs.getNumChildComponents(); ++i)
+            if (auto* vp = dynamic_cast<juce::Viewport*> (edMs.getChildComponent (i)))
+                if (auto* cont = vp->getViewedComponent())
+                    if (cont->getNumChildComponents() > 0)
+                        strip0 = cont->getChildComponent (0);
+
+        EXPECT_TRUE (strip0 != nullptr);
+        if (strip0 != nullptr)
+        {
+            for (int c = 0; c < strip0->getNumChildComponents(); ++c)
+                if (auto* l = dynamic_cast<juce::Label*> (strip0->getChildComponent (c)))
+                    if (l->getText().endsWith (" MS"))
+                        msLabel = l;
+
+            EXPECT_TRUE (msLabel != nullptr);
+            if (msLabel != nullptr)
+            {
+                const auto pt = msLabel->getBounds().getCentre().toFloat();
+                strip0->mouseDoubleClick (juce::MouseEvent (src, pt, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, strip0, strip0, now, pt, now, 2, false));
+                EXPECT_TRUE (! loadMenuOpened);
+
+                juce::TextEditor* delayEd = nullptr;
+                for (int c = 0; c < strip0->getNumChildComponents(); ++c)
+                    if (auto* te = dynamic_cast<juce::TextEditor*> (strip0->getChildComponent (c)))
+                        if (te->getName() == "TapDelayMsEditor")
+                            delayEd = te;
+
+                EXPECT_TRUE (delayEd != nullptr);
+                if (delayEd != nullptr)
+                {
+                    delayEd->setText ("333.5", false);
+                    delayEd->keyPressed (juce::KeyPress (juce::KeyPress::returnKey));
+                }
+                EXPECT_TRUE (pEdit.isTapUsingFreeTime (0));
+                EXPECT_NEAR (pEdit.getTapEffectiveDelayMs (0), 333.5f, 1.0);
+            }
+        }
+
+        // Verify Plugin filtering and check-toggle enable/disable state
+        juce::PluginDescription d1, d2;
+        d1.name = "Vintage Chorus";
+        d1.manufacturerName = "Acme Audio";
+        d1.category = "Modulation";
+        d1.pluginFormatName = "VST3";
+        d1.fileOrIdentifier = "/tmp/fake_chorus.vst3";
+
+        d2.name = "Plate Hall";
+        d2.manufacturerName = "Studio DSP";
+        d2.category = "Reverb";
+        d2.pluginFormatName = "AudioUnit";
+        d2.fileOrIdentifier = "/tmp/fake_plate.component";
+
+        pEdit.getKnownPlugins().addType (d1);
+        pEdit.getKnownPlugins().addType (d2);
+
+        EXPECT_TRUE (pEdit.getFilteredKnownPlugins ("chorus", true).size() >= 1);
+        EXPECT_TRUE (pEdit.getFilteredKnownPlugins ("plate acme", true).isEmpty());
+        EXPECT_TRUE (pEdit.isPluginEnabledForLoad (d1));
+
+        pEdit.setPluginEnabledForLoad (d1, false);
+        EXPECT_TRUE (! pEdit.isPluginEnabledForLoad (d1));
+        EXPECT_TRUE (pEdit.getFilteredKnownPlugins ("vintage chorus", true).isEmpty());
+        EXPECT_TRUE (pEdit.getFilteredKnownPlugins ("vintage chorus", false).size() == 1);
+
+        pEdit.setPluginEnabledForLoad (d1, true);
+        pEdit.getKnownPlugins().removeType (d1);
+        pEdit.getKnownPlugins().removeType (d2);
+    }
+    // Verify MultitapTimeline per-tap output VU meters light up on active taps and stay 0 on muted taps
+    {
+        MegaDelayProcessor pVu;
+        pVu.prepareToPlay (48000.0, 128);
+        pVu.setActiveTapCount (2);
+        setFloatParam (pVu, "timeMs", 8.0f);
+        setBoolParam (pVu, "tap1mute", true);
+        juce::MidiBuffer m;
+        for (int b = 0; b < 6; ++b)
+        {
+            juce::AudioBuffer<float> sig (2, 128);
+            for (int s = 0; s < 128; ++s)
+            {
+                const float v = 0.7f * std::sin (0.18f * static_cast<float> (b * 128 + s));
+                sig.setSample (0, s, v);
+                sig.setSample (1, s, v);
+            }
+            pVu.processBlock (sig, m);
+        }
+        MultitapTimeline tlVu (pVu);
+        tlVu.setBounds (0, 0, 1000, 104);
+        tlVu.advanceMeters (1.0f / 30.0f);
+        EXPECT_TRUE (tlVu.getTapVuLevel (0) > 0.25f);
+        EXPECT_NEAR (tlVu.getTapVuLevel (1), 0.0f, 1e-4);
+    }
+
+    // Verify fluid horizontal tap dragging by default, "Hold Shift to quantize" tooltip, and Shift-quantize snapping
+    {
+        MegaDelayProcessor pFluid;
+        pFluid.prepareToPlay (48000.0, 128);
+        pFluid.setActiveTapCount (2);
+        setFloatParam (pFluid, "timeMs", 500.0f);
+        MultitapTimeline tl (pFluid);
+        tl.setBounds (0, 0, 1000, 104);
+
+        const auto h0 = tl.getTapHandlePosition (0);
+        tl.mouseMove (juce::MouseEvent (src, h0, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &tl, &tl, now, h0, now, 0, false));
+        EXPECT_TRUE (tl.getTooltip() == "Hold Shift to quantize");
+        EXPECT_TRUE (countWords (tl.getTooltip()) <= 4);
+
+        // Axis max for 2 default taps (125 ms & 166.7 ms) is ~175 ms; drag to x=600 (~105.6 ms, mid-way between 1/16T=83.3ms and 1/16=125ms)
+        const juce::Point<float> dragTarget (600.0f, h0.y);
+        tl.mouseDown (juce::MouseEvent (src, h0, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &tl, &tl, now, h0, now, 1, false));
+        tl.mouseDrag (juce::MouseEvent (src, dragTarget, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &tl, &tl, now, h0, now, 1, false));
+        tl.mouseUp   (juce::MouseEvent (src, dragTarget, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &tl, &tl, now, h0, now, 1, false));
+
+        const float fluidMs = pFluid.getTapEffectiveDelayMs (0);
+        EXPECT_TRUE (pFluid.isTapUsingFreeTime (0));
+        EXPECT_TRUE (fluidMs > 90.0f && fluidMs < 118.0f);
+
+        // Now drag with Shift held -> snaps cleanly to subdivision (83.3 ms or 125.0 ms) and clears freeTime!
+        const auto hFluid = tl.getTapHandlePosition (0);
+        const auto shiftMods = juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::shiftModifier);
+        tl.mouseDown (juce::MouseEvent (src, hFluid, shiftMods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &tl, &tl, now, hFluid, now, 1, false));
+        tl.mouseDrag (juce::MouseEvent (src, hFluid + juce::Point<float> (12.0f, 0.0f), shiftMods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &tl, &tl, now, hFluid, now, 1, false));
+        tl.mouseUp   (juce::MouseEvent (src, hFluid + juce::Point<float> (12.0f, 0.0f), juce::ModifierKeys::shiftModifier, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &tl, &tl, now, hFluid, now, 1, false));
+
+        EXPECT_TRUE (! pFluid.isTapUsingFreeTime (0));
+        const float snappedMs = pFluid.getTapEffectiveDelayMs (0);
+        EXPECT_TRUE (std::abs (snappedMs - 83.3f) < 1.0f || std::abs (snappedMs - 125.0f) < 1.0f);
+    }
+
+    // Verify 7-tap serial snake schematic has generous vertical breathing room between rows (>= 40 px)
+    {
+        MegaDelayProcessor pSnake;
+        pSnake.setActiveTapCount (7);
+        pSnake.setAllTapsSerialBlend (1.0f);
+        RoutingDiagram rdSnake (pSnake);
+        rdSnake.setBounds (0, 0, 1200, 480);
+        const auto row1Box = rdSnake.getTapNodeBounds (0);
+        const auto row2Box = rdSnake.getTapNodeBounds (4);
+        EXPECT_TRUE ((row2Box.getY() - row1Box.getBottom()) >= 40.0f);
+    }
+    // Verify 9000 ms maximum delay ceiling & unclipped "9000.0 MS" UI readouts
+    {
+        MegaDelayProcessor pMax;
+        pMax.prepareToPlay (48000.0, 128);
+        setFloatParam (pMax, "timeMs", 9000.0f);
+        EXPECT_NEAR (getRawParam (pMax, "timeMs"), 9000.0f, 0.5);
+        // Tap 4 default subdiv is 1/4 (1.0x) -> 9000 ms; Tap 7 is 1/2. (3.0x) -> clamped at 9000 ms max delay
+        EXPECT_NEAR (pMax.getTapEffectiveDelayMs (4), 9000.0f, 1.0);
+        EXPECT_NEAR (pMax.getTapEffectiveDelayMs (7), 9000.0f, 1.0);
+
+        MegaDelayEditor edMax (pMax);
+        edMax.setSize (1064, edMax.getHeight());
+        juce::StringArray maxLabels, maxBtns;
+        collectLabelsAndCheckControlsRecursive (edMax, true, maxLabels, maxBtns);
+        EXPECT_TRUE (maxLabels.contains ("9000.0 MS"));
+    }
+}
+
+void testFactoryPresetsAndUiMenu()
+{
+    MegaDelayProcessor proc;
+    proc.prepareToPlay (48000.0, 256);
+
+    const int numPresets = proc.getNumPrograms();
+    EXPECT_TRUE (numPresets == 10);
+    EXPECT_TRUE (proc.getCurrentProgram() == 0);
+
+    juce::MidiBuffer midi;
+    for (int i = 0; i < numPresets; ++i)
+    {
+        const auto name = proc.getProgramName (i);
+        EXPECT_TRUE (name.isNotEmpty());
+
+        proc.setCurrentProgram (i);
+        EXPECT_TRUE (proc.getCurrentProgram() == i);
+
+        for (int b = 0; b < 4; ++b)
+        {
+            juce::AudioBuffer<float> buf (2, 256);
+            for (int s = 0; s < 256; ++s)
+            {
+                const float v = 0.5f * std::sin (0.14f * static_cast<float> (b * 256 + s));
+                buf.setSample (0, s, v);
+                buf.setSample (1, s, v);
+            }
+            proc.processBlock (buf, midi);
+
+            for (int ch = 0; ch < 2; ++ch)
+                for (int s = 0; s < 256; ++s)
+                    EXPECT_TRUE (std::isfinite (buf.getSample (ch, s)));
+        }
+    }
+
+    // Verify 4-Slot FX Rack (index 9) activates zero-delay mode & 4 taps, then Clean 8-Tap (index 0) resets cleanly
+    proc.setCurrentProgram (9);
+    EXPECT_TRUE (proc.getActiveTapCount() == 4);
+    EXPECT_TRUE (getRawParam (proc, "delayOff") > 0.5f);
+
+    juce::MemoryBlock savedState;
+    proc.getStateInformation (savedState);
+    MegaDelayProcessor restored;
+    restored.setStateInformation (savedState.getData(), static_cast<int> (savedState.getSize()));
+    EXPECT_TRUE (restored.getCurrentProgram() == 9);
+
+    proc.setCurrentProgram (0);
+    EXPECT_TRUE (proc.getActiveTapCount() == 8);
+    EXPECT_TRUE (getRawParam (proc, "delayOff") < 0.5f);
+    EXPECT_NEAR (getRawParam (proc, "timeMs"), 500.0f, 0.5);
+
+    // Verify UI Preset button & top-bar non-overlap at 980 px (Routing minW), 1064 px, and 1240 px
+    MegaDelayEditor ed (proc);
+    int menuCountObserved = 0;
+    ed.onShowPresetMenuForTest = [&] (int count) { menuCountObserved = count; };
+
+    bool clickedPreset = false;
+    for (int i = 0; i < ed.getNumChildComponents(); ++i)
+    {
+        if (auto* b = dynamic_cast<juce::TextButton*> (ed.getChildComponent (i)))
+        {
+            if (b->getButtonText() == "Preset" && b->onClick)
+            {
+                EXPECT_TRUE (countWords (b->getTooltip()) <= 4);
+                b->onClick();
+                clickedPreset = true;
+            }
+        }
+    }
+    EXPECT_TRUE (clickedPreset);
+    EXPECT_TRUE (menuCountObserved == numPresets);
+
+    ed.toggleRoutingView();
+    ed.setSize (980, 560);
+    verifyTopBarNoOverlap (ed, 120);
+
+    // Verify faint Feedback Percent visualization renders behind taps on MultitapTimeline
+    {
+        MegaDelayProcessor pFbVis;
+        pFbVis.prepareToPlay (48000.0, 256);
+        MultitapTimeline tlFb (pFbVis);
+        tlFb.setBounds (0, 0, 1000, 104);
+
+        setFloatParam (pFbVis, "feedback", 0.0f);
+        EXPECT_NEAR (tlFb.getFeedbackVisualLevel(), 0.0f, 1e-4);
+        const auto snapZero = tlFb.createComponentSnapshot (tlFb.getLocalBounds());
+
+        setFloatParam (pFbVis, "feedback", 0.85f);
+        EXPECT_NEAR (tlFb.getFeedbackVisualLevel(), 0.85f, 0.02);
+        const auto snapHigh = tlFb.createComponentSnapshot (tlFb.getLocalBounds());
+
+        pFbVis.setFeedbackAllTaps (true);
+        const auto snapAll = tlFb.createComponentSnapshot (tlFb.getLocalBounds());
+
+        int diffPixelsHigh = 0;
+        int diffPixelsAll = 0;
+        for (int y = 20; y < 80; ++y)
+        {
+            for (int x = 32; x < 960; ++x)
+            {
+                if (snapZero.getPixelAt (x, y) != snapHigh.getPixelAt (x, y))
+                    ++diffPixelsHigh;
+                if (snapHigh.getPixelAt (x, y) != snapAll.getPixelAt (x, y))
+                    ++diffPixelsAll;
+            }
+        }
+        EXPECT_TRUE (diffPixelsHigh > 200);
+        EXPECT_TRUE (diffPixelsAll > 50);
+    }
+}
+
+void testMacroParameterPickerAndUserPresets()
+{
+    EXPECT_TRUE (juce::String (JucePlugin_VersionString) == "2.0.1");
+
+    MegaDelayProcessor proc;
+    proc.prepareToPlay (48000.0, 128);
+    proc.setActiveTapCount (2);
+
+    auto p0 = std::make_unique<DummyMacroTestPlugin>();
+    auto p1 = std::make_unique<DummyMacroTestPlugin>();
+    auto* rawP0 = p0.get();
+    auto* rawP1 = p1.get();
+
+    juce::PluginDescription desc;
+    rawP0->fillInPluginDescription (desc);
+
+    EXPECT_TRUE (proc.getSlot (0).loadPluginInstance (std::move (p0), desc, 48000.0, 128, &proc.getDeletionPool()));
+    EXPECT_TRUE (proc.getSlot (1).loadPluginInstance (std::move (p1), desc, 48000.0, 128, &proc.getDeletionPool()));
+
+    const auto params0 = proc.getSlot (0).getAutomatableParameters();
+    EXPECT_TRUE (params0.size() == 3);
+    EXPECT_TRUE (params0[0].name == "Drive");
+    EXPECT_TRUE (params0[1].name == "Depth");
+    EXPECT_TRUE (params0[2].name == "Mix");
+
+    // Map Tap 0 MACRO -> Depth (index 1) over [0.20, 0.80]
+    // Map Tap 1 MACRO -> Mix   (index 2) over [0.90, 0.10] (inverted sweep)
+    proc.setTapMacroParamIndex (0, 1);
+    setFloatParam (proc, "tap0macroMin", 0.20f);
+    setFloatParam (proc, "tap0macroMax", 0.80f);
+
+    proc.setTapMacroParamIndex (1, 2);
+    setFloatParam (proc, "tap1macroMin", 0.90f);
+    setFloatParam (proc, "tap1macroMax", 0.10f);
+
+    proc.applyVstMacroEscalation (1.0f);
+
+    // With 2 active taps: Tap 0 ramp = 0.35 -> 0.20 + 0.35 * (0.80 - 0.20) = 0.41
+    //                     Tap 1 ramp = 1.00 -> 0.90 + 1.00 * (0.10 - 0.90) = 0.10
+    EXPECT_NEAR (rawP0->driveParam->get(), 0.0f, 1e-4);
+    EXPECT_NEAR (rawP0->depthParam->get(), 0.41f, 0.015);
+    EXPECT_NEAR (rawP1->driveParam->get(), 0.0f, 1e-4);
+    EXPECT_NEAR (rawP1->mixParam->get(),   0.10f, 0.015);
+
+    // User Preset save / list / load / delete round-trip in isolated temp folder
+    const auto tempDir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                             .getChildFile ("MegaDelayPresetTest_" + juce::Uuid().toString());
+    tempDir.createDirectory();
+    proc.setUserPresetsDirectoryForTest (tempDir);
+
+    setFloatParam (proc, "timeMs", 642.0f);
+    setChoiceParam (proc, "xoverMode", 1);
+    setFloatParam (proc, "xoverFreq", 480.0f);
+    setChoiceParam (proc, "stereoMode", 1);
+    setFloatParam (proc, "stereoWidth", 1.35f);
+    proc.setTapCustomName (0, "Tape Head A");
+
+    juce::File savedFile;
+    EXPECT_TRUE (proc.saveUserPreset ("My Touring Rig", &savedFile));
+    EXPECT_TRUE (savedFile.existsAsFile());
+    EXPECT_TRUE (proc.getUserPresetFiles().size() == 1);
+    EXPECT_TRUE (proc.getActivePresetDisplayName() == "My Touring Rig");
+
+    MegaDelayProcessor loadedProc;
+    loadedProc.prepareToPlay (48000.0, 128);
+    loadedProc.setUserPresetsDirectoryForTest (tempDir);
+    EXPECT_TRUE (loadedProc.loadUserPresetFromFile (savedFile));
+
+    EXPECT_NEAR (getRawParam (loadedProc, "timeMs"), 642.0f, 0.5);
+    EXPECT_TRUE (juce::roundToInt (getRawParam (loadedProc, "xoverMode")) == 1);
+    EXPECT_NEAR (getRawParam (loadedProc, "xoverFreq"), 480.0f, 2.0);
+    EXPECT_TRUE (juce::roundToInt (getRawParam (loadedProc, "stereoMode")) == 1);
+    EXPECT_NEAR (getRawParam (loadedProc, "stereoWidth"), 1.35f, 0.02);
+    EXPECT_TRUE (loadedProc.getTapCustomName (0) == "Tape Head A");
+    EXPECT_TRUE (loadedProc.getTapMacroParamIndex (0) == 1);
+    EXPECT_TRUE (loadedProc.getTapMacroParamIndex (1) == 2);
+    EXPECT_NEAR (getRawParam (loadedProc, "tap0macroMin"), 0.20f, 0.015);
+    EXPECT_NEAR (getRawParam (loadedProc, "tap1macroMax"), 0.10f, 0.015);
+    EXPECT_TRUE (loadedProc.getActivePresetDisplayName() == "My Touring Rig");
+
+    // Verify launching Map Macro and MAC callouts on MegaDelayEditor instantiates cleanly with <= 4-word tooltips
+    {
+        MegaDelayEditor edMacro (proc);
+        edMacro.toggleVoiceDrawer();
+        bool clickedMap = false;
+        std::function<void (juce::Component&)> findAndClickMap = [&] (juce::Component& c)
+        {
+            if (auto* b = dynamic_cast<juce::TextButton*> (&c))
+                if (b->isVisible() && b->getButtonText() == "Map Macro..." && b->onClick)
+                {
+                    b->onClick();
+                    clickedMap = true;
+                    return;
+                }
+            for (int k = 0; k < c.getNumChildComponents(); ++k)
+                if (auto* ch = c.getChildComponent (k))
+                    findAndClickMap (*ch);
+        };
+        findAndClickMap (edMacro);
+        EXPECT_TRUE (clickedMap);
+
+        edMacro.setMainView (MegaDelayEditor::MainView::TapsAndTape);
+
+        bool clickedMac = false;
+        for (int i = 0; i < edMacro.getNumChildComponents(); ++i)
+            if (auto* vp = dynamic_cast<juce::Viewport*> (edMacro.getChildComponent (i)))
+                if (auto* cont = vp->getViewedComponent())
+                    if (cont->getNumChildComponents() > 0)
+                    {
+                        auto* strip0 = cont->getChildComponent (0);
+                        for (int c = 0; c < strip0->getNumChildComponents(); ++c)
+                            if (auto* b = dynamic_cast<juce::TextButton*> (strip0->getChildComponent (c)))
+                                if (b->getButtonText() == "FX" && b->onClick)
+                                    b->onClick();
+                        for (int c = 0; c < strip0->getNumChildComponents(); ++c)
+                            if (auto* b = dynamic_cast<juce::TextButton*> (strip0->getChildComponent (c)))
+                                if (b->getButtonText() == "VOX" && b->onClick)
+                                    b->onClick();
+                        for (int c = 0; c < strip0->getNumChildComponents(); ++c)
+                            if (auto* b = dynamic_cast<juce::TextButton*> (strip0->getChildComponent (c)))
+                                if (b->getButtonText() == "MAC" && b->onClick)
+                                {
+                                    b->onClick();
+                                    clickedMac = true;
+                                }
+                    }
+        EXPECT_TRUE (clickedMac);
+    }
+
+    EXPECT_TRUE (proc.deleteUserPreset (savedFile));
+    EXPECT_TRUE (proc.getUserPresetFiles().isEmpty());
+    tempDir.deleteRecursively();
+}
+
+void testFrequencyCrossoverAndStereoMatrix()
+{
+    constexpr double sr = 48000.0;
+    constexpr int blockSz = 256;
+    juce::MidiBuffer midi;
+
+    auto measureToneMag = [&] (const juce::AudioBuffer<float>& buf, int ch, double freqHz) -> double
+    {
+        const int n = buf.getNumSamples();
+        const float* d = buf.getReadPointer (ch);
+        double re = 0.0, im = 0.0;
+        const double w = juce::MathConstants<double>::twoPi * freqHz / sr;
+        for (int i = 0; i < n; ++i)
+        {
+            re += static_cast<double> (d[i]) * std::cos (w * static_cast<double> (i));
+            im -= static_cast<double> (d[i]) * std::sin (w * static_cast<double> (i));
+        }
+        return std::sqrt (re * re + im * im) / static_cast<double> (juce::jmax (1, n));
+    };
+
+    // 1. Frequency Crossover (Split mode @ 600 Hz: Tap 0 = Low band, Tap 1 = High band)
+    {
+        MegaDelayProcessor proc;
+        proc.prepareToPlay (sr, blockSz);
+        proc.setActiveTapCount (2);
+        setBoolParam (proc, "delayOff", true);
+        setBoolParam (proc, "killDry", true);
+        setFloatParam (proc, "mix", 1.0f);
+        setFloatParam (proc, "feedback", 0.0f);
+        setChoiceParam (proc, "xoverMode", 1); // Split (first half Low, second half High)
+        setFloatParam (proc, "xoverFreq", 600.0f);
+
+        auto runTwoTone = [&] (bool soloTap0, bool soloTap1) -> juce::AudioBuffer<float>
+        {
+            setBoolParam (proc, "tap0solo", soloTap0);
+            setBoolParam (proc, "tap1solo", soloTap1);
+            juce::AudioBuffer<float> lastOut (2, blockSz);
+            int sampleCounter = 0;
+            for (int b = 0; b < 12; ++b)
+            {
+                juce::AudioBuffer<float> buf (2, blockSz);
+                for (int s = 0; s < blockSz; ++s, ++sampleCounter)
+                {
+                    const double t = static_cast<double> (sampleCounter) / sr;
+                    const float v = static_cast<float> (0.45 * std::sin (juce::MathConstants<double>::twoPi * 110.0 * t)
+                                                      + 0.45 * std::sin (juce::MathConstants<double>::twoPi * 4800.0 * t));
+                    buf.setSample (0, s, v);
+                    buf.setSample (1, s, v);
+                }
+                proc.processBlock (buf, midi);
+                if (b == 11)
+                    lastOut.makeCopyOf (buf);
+            }
+            return lastOut;
+        };
+
+        const auto lowOut = runTwoTone (true, false);
+        const double lowTap110  = measureToneMag (lowOut, 0, 110.0);
+        const double lowTap4800 = measureToneMag (lowOut, 0, 4800.0);
+        EXPECT_TRUE (lowTap110 > 0.08);
+        EXPECT_TRUE (lowTap110 > lowTap4800 * 6.0);
+
+        const auto highOut = runTwoTone (false, true);
+        const double highTap110  = measureToneMag (highOut, 0, 110.0);
+        const double highTap4800 = measureToneMag (highOut, 0, 4800.0);
+        EXPECT_TRUE (highTap4800 > 0.08);
+        EXPECT_TRUE (highTap4800 > highTap110 * 6.0);
+    }
+
+    // 2. Ping-Pong Stereo Mode: Tap 0 hard Left, Tap 1 hard Right, and feedback cross-bounces L -> R
+    {
+        MegaDelayProcessor proc;
+        proc.prepareToPlay (sr, blockSz);
+        proc.setActiveTapCount (2);
+        setFloatParam (proc, "timeMs", 20.0f); // 1/4 = 20 ms -> 960 samples @ 48 kHz
+        setChoiceParam (proc, "tap0subdiv", 8); // 1.0x = 20 ms
+        setChoiceParam (proc, "tap1subdiv", 11); // 2.0x = 40 ms
+        setBoolParam (proc, "killDry", true);
+        setFloatParam (proc, "mix", 1.0f);
+        setFloatParam (proc, "feedback", 0.75f);
+        setBoolParam (proc, "fbAllTaps", false);
+        setChoiceParam (proc, "stereoMode", 1); // PingPong
+        setBoolParam (proc, "tap1mute", true);  // Isolate single Tap 0 with Ping-Pong feedback!
+
+        // Feed 1 block of signal (256 samples = 5.3 ms), then silence; pass 1 @ ~20ms = Left, pass 2 @ ~40ms = Right!
+        double pass1L = 0.0, pass1R = 0.0, pass2L = 0.0, pass2R = 0.0;
+        for (int b = 0; b < 12; ++b)
+        {
+            juce::AudioBuffer<float> buf (2, blockSz);
+            buf.clear();
+            if (b == 0)
+            {
+                for (int s = 0; s < blockSz; ++s)
+                {
+                    const float v = 0.6f * std::sin (0.2f * static_cast<float> (s));
+                    buf.setSample (0, s, v);
+                    buf.setSample (1, s, v);
+                }
+            }
+            proc.processBlock (buf, midi);
+            const int startSamp = b * blockSz;
+            for (int s = 0; s < blockSz; ++s)
+            {
+                const int idx = startSamp + s;
+                const double eL = static_cast<double> (buf.getSample (0, s)) * static_cast<double> (buf.getSample (0, s));
+                const double eR = static_cast<double> (buf.getSample (1, s)) * static_cast<double> (buf.getSample (1, s));
+                if (idx >= 900 && idx < 1300) { pass1L += eL; pass1R += eR; }
+                if (idx >= 1850 && idx < 2350) { pass2L += eL; pass2R += eR; }
+            }
+        }
+        EXPECT_TRUE (pass1L > 0.5 && pass1R < 0.02);
+        EXPECT_TRUE (pass2R > 0.1 && pass2L < 0.02);
+    }
+
+    // 3. Mid/Side Mode: Left-only input -> Tap 0 (Mid) outputs L == R, Tap 1 (Side) outputs L == -R
+    {
+        MegaDelayProcessor proc;
+        proc.prepareToPlay (sr, blockSz);
+        proc.setActiveTapCount (2);
+        setBoolParam (proc, "delayOff", true);
+        setBoolParam (proc, "killDry", true);
+        setFloatParam (proc, "mix", 1.0f);
+        setFloatParam (proc, "feedback", 0.0f);
+        setChoiceParam (proc, "stereoMode", 3); // Mid/Side
+
+        setBoolParam (proc, "tap0solo", true);
+        setBoolParam (proc, "tap1solo", false);
+        juce::AudioBuffer<float> midBuf (2, blockSz);
+        for (int b = 0; b < 4; ++b)
+        {
+            midBuf.clear();
+            for (int s = 0; s < blockSz; ++s)
+                midBuf.setSample (0, s, 0.6f * std::sin (0.15f * static_cast<float> (s))); // Left only!
+            proc.processBlock (midBuf, midi);
+        }
+        double midDiff = 0.0, midEnergy = 0.0;
+        for (int s = 0; s < blockSz; ++s)
+        {
+            const float l = midBuf.getSample (0, s);
+            const float r = midBuf.getSample (1, s);
+            midDiff += std::abs (l - r);
+            midEnergy += std::abs (l);
+        }
+        EXPECT_TRUE (midEnergy > 5.0);
+        EXPECT_TRUE (midDiff < 1e-3);
+
+        setBoolParam (proc, "tap0solo", false);
+        setBoolParam (proc, "tap1solo", true);
+        juce::AudioBuffer<float> sideBuf (2, blockSz);
+        for (int b = 0; b < 24; ++b)
+        {
+            sideBuf.clear();
+            for (int s = 0; s < blockSz; ++s)
+                sideBuf.setSample (0, s, 0.6f * std::sin (0.15f * static_cast<float> (s))); // Left only!
+            proc.processBlock (sideBuf, midi);
+        }
+        double sideMonoSum = 0.0, sideEnergy = 0.0;
+        for (int s = 0; s < blockSz; ++s)
+        {
+            const float l = sideBuf.getSample (0, s);
+            const float r = sideBuf.getSample (1, s);
+            sideMonoSum += std::abs (l + r);
+            sideEnergy += std::abs (l);
+        }
+        EXPECT_TRUE (sideEnergy > 5.0);
+        EXPECT_TRUE ((sideMonoSum / static_cast<double> (blockSz)) < 5e-4);
+    }
+
+    // 4. Haas & Dim-W create stereo difference from pure mono input, and Width=0% collapses to mono
+    for (int mode : { 4, 5 }) // 4 = Haas, 5 = Dim-W
+    {
+        MegaDelayProcessor proc;
+        proc.prepareToPlay (sr, blockSz);
+        proc.setActiveTapCount (2);
+        setBoolParam (proc, "delayOff", true);
+        setBoolParam (proc, "killDry", true);
+        setFloatParam (proc, "mix", 1.0f);
+        setChoiceParam (proc, "stereoMode", mode);
+        setFloatParam (proc, "stereoWidth", 1.0f);
+
+        double stereoDiff = 0.0;
+        for (int b = 0; b < 8; ++b)
+        {
+            juce::AudioBuffer<float> buf (2, blockSz);
+            for (int s = 0; s < blockSz; ++s)
+            {
+                const float v = 0.5f * std::sin (0.21f * static_cast<float> (b * blockSz + s));
+                buf.setSample (0, s, v);
+                buf.setSample (1, s, v);
+            }
+            proc.processBlock (buf, midi);
+            if (b >= 4)
+                for (int s = 0; s < blockSz; ++s)
+                    stereoDiff += std::abs (buf.getSample (0, s) - buf.getSample (1, s));
+        }
+        EXPECT_TRUE (stereoDiff > 2.0);
+
+        // Now set stereoWidth = 0.0f -> collapses wet stereo to pure mono once smoother & 20 Hz DC blocker settle!
+        setFloatParam (proc, "stereoWidth", 0.0f);
+        double collapsedDiff = 0.0;
+        for (int b = 0; b < 24; ++b)
+        {
+            juce::AudioBuffer<float> buf (2, blockSz);
+            for (int s = 0; s < blockSz; ++s)
+            {
+                const float v = 0.5f * std::sin (0.21f * static_cast<float> (b * blockSz + s));
+                buf.setSample (0, s, v);
+                buf.setSample (1, s, v);
+            }
+            proc.processBlock (buf, midi);
+            if (b == 23)
+                for (int s = 0; s < blockSz; ++s)
+                    collapsedDiff += std::abs (buf.getSample (0, s) - buf.getSample (1, s));
+        }
+        EXPECT_TRUE ((collapsedDiff / static_cast<double> (blockSz)) < 5e-4);
+    }
+}
+
+void testGrooveSkewAndTapShaping()
+{
+    MegaDelayProcessor proc;
+    proc.prepareToPlay (48000.0, 128);
+    proc.setActiveTapCount (4);
+    setFloatParam (proc, "timeMs", 400.0f);
+    // Give taps 0..3 evenly spaced free ratios: 0.25, 0.50, 0.75, 1.00 -> 100, 200, 300, 400 ms
+    proc.setTapFreeDelayMs (0, 100.0f);
+    proc.setTapFreeDelayMs (1, 200.0f);
+    proc.setTapFreeDelayMs (2, 300.0f);
+    proc.setTapFreeDelayMs (3, 400.0f);
+
+    const float base0 = proc.getTapEffectiveDelayMs (0);
+    const float base1 = proc.getTapEffectiveDelayMs (1);
+    const float base2 = proc.getTapEffectiveDelayMs (2);
+    const float base3 = proc.getTapEffectiveDelayMs (3);
+    EXPECT_NEAR (base0, 100.0f, 1.0);
+    EXPECT_NEAR (base1, 200.0f, 1.0);
+    EXPECT_NEAR (base2, 300.0f, 1.0);
+    EXPECT_NEAR (base3, 400.0f, 1.0);
+
+    // 1. Groove Swing: shifts odd-indexed taps (1, 3) later when positive and earlier when negative
+    setFloatParam (proc, "grooveSwing", 0.75f);
+    EXPECT_NEAR (proc.getTapEffectiveDelayMs (0), base0, 0.5);
+    EXPECT_TRUE (proc.getTapEffectiveDelayMs (1) > base1 + 12.0f);
+    EXPECT_NEAR (proc.getTapEffectiveDelayMs (2), base2, 0.5);
+    setFloatParam (proc, "grooveSwing", -0.75f);
+    EXPECT_TRUE (proc.getTapEffectiveDelayMs (1) < base1 - 12.0f);
+    setFloatParam (proc, "grooveSwing", 0.0f);
+
+    // 2. Groove Feel: positive drags all taps later, negative rushes all taps earlier
+    setFloatParam (proc, "grooveFeel", 1.0f);
+    EXPECT_TRUE (proc.getTapEffectiveDelayMs (0) > base0 + 20.0f);
+    EXPECT_TRUE (proc.getTapEffectiveDelayMs (3) > base3 + 20.0f);
+    setFloatParam (proc, "grooveFeel", -1.0f);
+    EXPECT_TRUE (proc.getTapEffectiveDelayMs (0) < base0 - 20.0f);
+    setFloatParam (proc, "grooveFeel", 0.0f);
+
+    // 3. ÜberMod Spread: 1.0 = full span (300 ms), 0.05 = tightly stacked around cluster center
+    setFloatParam (proc, "tapSpread", 0.05f);
+    const float spanCompressed = proc.getTapEffectiveDelayMs (3) - proc.getTapEffectiveDelayMs (0);
+    EXPECT_TRUE (spanCompressed < 30.0f);
+    setFloatParam (proc, "tapSpread", 1.0f);
+
+    // 4. ÜberMod Skew: negative crowds interior taps earlier; positive pushes interior taps later
+    setFloatParam (proc, "tapSkew", -0.85f);
+    const float earlySkewMid = proc.getTapEffectiveDelayMs (1);
+    setFloatParam (proc, "tapSkew", 0.85f);
+    const float lateSkewMid = proc.getTapEffectiveDelayMs (1);
+    EXPECT_TRUE (earlySkewMid < base1 - 20.0f);
+    EXPECT_TRUE (lateSkewMid > base1 + 20.0f);
+    setFloatParam (proc, "tapSkew", 0.0f);
+
+    // 5. ÜberMod Random: deterministic non-zero jitter per tap, stable across consecutive queries
+    setFloatParam (proc, "tapRandom", 1.0f);
+    const float rand1A = proc.getTapEffectiveDelayMs (1);
+    const float rand1B = proc.getTapEffectiveDelayMs (1);
+    EXPECT_NEAR (rand1A, rand1B, 1e-4);
+    EXPECT_TRUE (std::abs (rand1A - base1) > 2.0f);
+}
+
+void testLooperOverdubHalfReverseAndMorph()
+{
+    constexpr double sr = 48000.0;
+    constexpr int blockSz = 256;
+    juce::MidiBuffer midi;
+
+    auto toneMag = [&] (const juce::AudioBuffer<float>& buf, double freqHz) -> double
+    {
+        const int n = buf.getNumSamples();
+        const float* d = buf.getReadPointer (0);
+        double re = 0.0, im = 0.0;
+        const double w = juce::MathConstants<double>::twoPi * freqHz / sr;
+        for (int i = 0; i < n; ++i)
+        {
+            re += static_cast<double> (d[i]) * std::cos (w * static_cast<double> (i));
+            im -= static_cast<double> (d[i]) * std::sin (w * static_cast<double> (i));
+        }
+        return std::sqrt (re * re + im * im) / static_cast<double> (juce::jmax (1, n));
+    };
+
+    // 1. Freeze Lock vs Overdub vs Replace + Half-Speed (octave down)
+    {
+        MegaDelayProcessor proc;
+        proc.prepareToPlay (sr, blockSz);
+        proc.setActiveTapCount (2);
+        setFloatParam (proc, "timeMs", 80.0f); // 3840 samples @ 48 kHz
+        setChoiceParam (proc, "tap0subdiv", 8); // 1.0x = 80 ms
+        setBoolParam (proc, "tap0solo", true);
+        setBoolParam (proc, "killDry", true);
+        setFloatParam (proc, "mix", 1.0f);
+        setFloatParam (proc, "feedback", 0.0f);
+
+        // Record 880 Hz into buffer for 20 blocks (~106 ms)
+        int sampleIdx = 0;
+        for (int b = 0; b < 20; ++b)
+        {
+            juce::AudioBuffer<float> buf (2, blockSz);
+            for (int s = 0; s < blockSz; ++s, ++sampleIdx)
+            {
+                const float v = 0.45f * static_cast<float> (std::sin (juce::MathConstants<double>::twoPi * 880.0 * static_cast<double> (sampleIdx) / sr));
+                buf.setSample (0, s, v);
+                buf.setSample (1, s, v);
+            }
+            proc.processBlock (buf, midi);
+        }
+
+        // Engage Freeze in Lock mode (0) and feed 1760 Hz -> 1760 Hz must NOT enter locked loop!
+        setBoolParam (proc, "freeze", true);
+        setChoiceParam (proc, "freezeMode", 0);
+        for (int b = 0; b < 18; ++b)
+        {
+            juce::AudioBuffer<float> buf (2, blockSz);
+            for (int s = 0; s < blockSz; ++s, ++sampleIdx)
+            {
+                const float v = 0.45f * static_cast<float> (std::sin (juce::MathConstants<double>::twoPi * 1760.0 * static_cast<double> (sampleIdx) / sr));
+                buf.setSample (0, s, v);
+                buf.setSample (1, s, v);
+            }
+            proc.processBlock (buf, midi);
+        }
+
+        juce::AudioBuffer<float> lockOut (2, blockSz);
+        lockOut.clear();
+        proc.processBlock (lockOut, midi);
+        EXPECT_TRUE (toneMag (lockOut, 880.0) > 0.05);
+        EXPECT_TRUE (toneMag (lockOut, 1760.0) < 0.015);
+
+        // Switch freezeMode to Overdub (1) and feed 1760 Hz -> BOTH 880 Hz and 1760 Hz stay in loop!
+        setChoiceParam (proc, "freezeMode", 1);
+        for (int b = 0; b < 16; ++b)
+        {
+            juce::AudioBuffer<float> buf (2, blockSz);
+            for (int s = 0; s < blockSz; ++s, ++sampleIdx)
+            {
+                const float v = 0.40f * static_cast<float> (std::sin (juce::MathConstants<double>::twoPi * 1760.0 * static_cast<double> (sampleIdx) / sr));
+                buf.setSample (0, s, v);
+                buf.setSample (1, s, v);
+            }
+            proc.processBlock (buf, midi);
+        }
+        setChoiceParam (proc, "freezeMode", 0); // Lock overdubbed result and feed silence
+        juce::AudioBuffer<float> dubOut (2, blockSz);
+        for (int b = 0; b < 18; ++b)
+        {
+            dubOut.clear();
+            proc.processBlock (dubOut, midi);
+        }
+        EXPECT_TRUE (toneMag (dubOut, 880.0) > 0.04);
+        EXPECT_TRUE (toneMag (dubOut, 1760.0) > 0.04);
+
+        // Engage loopHalfSpeed -> 880 Hz drops one octave to 440 Hz!
+        setBoolParam (proc, "loopHalfSpeed", true);
+        juce::AudioBuffer<float> halfOut (2, blockSz);
+        for (int b = 0; b < 20; ++b)
+        {
+            halfOut.clear();
+            proc.processBlock (halfOut, midi);
+        }
+        EXPECT_TRUE (toneMag (halfOut, 440.0) > 0.03);
+        setBoolParam (proc, "loopHalfSpeed", false);
+
+        // Engage loopReverse -> still outputs sustained loop energy cleanly without NaNs
+        setBoolParam (proc, "loopReverse", true);
+        double revEnergy = 0.0;
+        for (int b = 0; b < 20; ++b)
+        {
+            juce::AudioBuffer<float> revOut (2, blockSz);
+            revOut.clear();
+            proc.processBlock (revOut, midi);
+            if (b >= 16)
+                for (int s = 0; s < blockSz; ++s)
+                    revEnergy += std::abs (revOut.getSample (0, s));
+        }
+        EXPECT_TRUE (revEnergy > 5.0);
+        setBoolParam (proc, "loopReverse", false);
+
+        // Switch freezeMode to Replace (2) with silent input -> loop clears cleanly!
+        setChoiceParam (proc, "freezeMode", 2);
+        double repPeak = 0.0;
+        for (int b = 0; b < 24; ++b)
+        {
+            juce::AudioBuffer<float> repOut (2, blockSz);
+            repOut.clear();
+            proc.processBlock (repOut, midi);
+            if (b == 23)
+                repPeak = repOut.getMagnitude (0, blockSz);
+        }
+        EXPECT_TRUE (repPeak < 0.02);
+    }
+
+    // 2. A/B State Morph capture, interpolation, and state persistence
+    {
+        MegaDelayProcessor proc;
+        proc.prepareToPlay (sr, blockSz);
+        setFloatParam (proc, "timeMs", 200.0f);
+        setFloatParam (proc, "feedback", 0.20f);
+        setFloatParam (proc, "mix", 0.25f);
+        proc.captureMorphSnapshot (0); // Set A
+
+        setFloatParam (proc, "timeMs", 800.0f);
+        setFloatParam (proc, "feedback", 0.80f);
+        setFloatParam (proc, "mix", 0.75f);
+        proc.captureMorphSnapshot (1); // Set B
+
+        EXPECT_TRUE (proc.hasMorphSnapshot (0) && proc.hasMorphSnapshot (1));
+
+        proc.applyMorphPosition (0.5f);
+        EXPECT_NEAR (getRawParam (proc, "timeMs"), 500.0f, 35.0);
+        EXPECT_NEAR (getRawParam (proc, "feedback"), 0.50f, 0.03);
+        EXPECT_NEAR (getRawParam (proc, "mix"), 0.50f, 0.03);
+
+        juce::MemoryBlock stateBlob;
+        proc.getStateInformation (stateBlob);
+
+        MegaDelayProcessor loaded;
+        loaded.prepareToPlay (sr, blockSz);
+        loaded.setStateInformation (stateBlob.getData(), static_cast<int> (stateBlob.getSize()));
+        EXPECT_TRUE (loaded.hasMorphSnapshot (0) && loaded.hasMorphSnapshot (1));
+
+        loaded.applyMorphPosition (0.0f);
+        EXPECT_NEAR (getRawParam (loaded, "timeMs"), 200.0f, 2.0);
+        loaded.applyMorphPosition (1.0f);
+        EXPECT_NEAR (getRawParam (loaded, "timeMs"), 800.0f, 2.0);
+    }
+}
+
+void testEchoVerbDensityAndEraVoicing()
+{
+    constexpr double sr = 48000.0;
+    constexpr int blockSz = 256;
+    juce::MidiBuffer midi;
+
+    // 1. EchoVerb Density: spreads a sparse impulse into a dense stereo reflection cloud
+    auto countActiveSamplesForDensity = [&] (float densityVal, double& sideEnergyOut) -> int
+    {
+        MegaDelayProcessor proc;
+        proc.prepareToPlay (sr, blockSz);
+        proc.setActiveTapCount (4);
+        setFloatParam (proc, "timeMs", 60.0f);
+        setBoolParam (proc, "killDry", true);
+        setFloatParam (proc, "mix", 1.0f);
+        setFloatParam (proc, "feedback", 0.45f);
+        setFloatParam (proc, "echoDensity", densityVal);
+
+        int activeCount = 0;
+        sideEnergyOut = 0.0;
+        for (int b = 0; b < 32; ++b)
+        {
+            juce::AudioBuffer<float> buf (2, blockSz);
+            buf.clear();
+            if (b == 0)
+            {
+                buf.setSample (0, 0, 0.9f);
+                buf.setSample (1, 0, 0.9f);
+            }
+            proc.processBlock (buf, midi);
+            for (int s = 0; s < blockSz; ++s)
+            {
+                const float l = buf.getSample (0, s);
+                const float r = buf.getSample (1, s);
+                if (std::abs (l) > 5.0e-3f || std::abs (r) > 5.0e-3f)
+                    ++activeCount;
+                sideEnergyOut += std::abs (l - r);
+            }
+        }
+        return activeCount;
+    };
+
+    double sideZero = 0.0, sideDense = 0.0;
+    const int sparseSamples = countActiveSamplesForDensity (0.0f, sideZero);
+    const int denseSamples  = countActiveSamplesForDensity (0.85f, sideDense);
+    EXPECT_TRUE (denseSamples > sparseSamples * 3);
+    EXPECT_TRUE (sideDense > 0.25);
+
+    // 2. Era Voicing: Past (1) warms/rolls off HF vs Present (0), Future (2) adds crisp HF vs LF tilt
+    auto measureEraRatio = [&] (int eraChoice) -> double
+    {
+        MegaDelayProcessor proc;
+        proc.prepareToPlay (sr, blockSz);
+        proc.setActiveTapCount (2);
+        setBoolParam (proc, "delayOff", true);
+        setBoolParam (proc, "killDry", true);
+        setFloatParam (proc, "mix", 1.0f);
+        setFloatParam (proc, "feedback", 0.0f);
+        setChoiceParam (proc, "eraMode", eraChoice);
+
+        juce::AudioBuffer<float> last (2, blockSz);
+        int nIdx = 0;
+        for (int b = 0; b < 12; ++b)
+        {
+            juce::AudioBuffer<float> buf (2, blockSz);
+            for (int s = 0; s < blockSz; ++s, ++nIdx)
+            {
+                const double t = static_cast<double> (nIdx) / sr;
+                const float v = static_cast<float> (0.40 * std::sin (juce::MathConstants<double>::twoPi * 180.0 * t)
+                                                  + 0.40 * std::sin (juce::MathConstants<double>::twoPi * 7500.0 * t));
+                buf.setSample (0, s, v);
+                buf.setSample (1, s, v);
+            }
+            proc.processBlock (buf, midi);
+            if (b == 11)
+                last.makeCopyOf (buf);
+        }
+
+        auto dftMag = [&] (double fHz) -> double
+        {
+            const float* d = last.getReadPointer (0);
+            double re = 0.0, im = 0.0;
+            const double w = juce::MathConstants<double>::twoPi * fHz / sr;
+            for (int i = 0; i < blockSz; ++i)
+            {
+                re += static_cast<double> (d[i]) * std::cos (w * static_cast<double> (i));
+                im -= static_cast<double> (d[i]) * std::sin (w * static_cast<double> (i));
+            }
+            return std::sqrt (re * re + im * im) / static_cast<double> (blockSz);
+        };
+
+        return dftMag (7500.0) / juce::jmax (1e-6, dftMag (180.0));
+    };
+
+    const double hfRatioPresent = measureEraRatio (0);
+    const double hfRatioPast    = measureEraRatio (1);
+    const double hfRatioFuture  = measureEraRatio (2);
+    EXPECT_TRUE (hfRatioPast < hfRatioPresent * 0.65);
+    EXPECT_TRUE (hfRatioFuture > hfRatioPresent * 1.25);
+
+    // 3. Verify Shape and Loop callouts launch cleanly on MegaDelayEditor
+    {
+        MegaDelayProcessor pUi;
+        MegaDelayEditor ed (pUi);
+        ed.toggleVoiceDrawer();
+        ed.setToneModTab (0);
+        juce::StringArray coreLbls, coreBtns;
+        collectLabelsAndCheckControlsRecursive (ed, true, coreLbls, coreBtns);
+        EXPECT_TRUE (coreLbls.contains ("Era") && coreLbls.contains ("Spread"));
+
+        ed.setToneModTab (1);
+        juce::StringArray spaceLbls, spaceBtns;
+        collectLabelsAndCheckControlsRecursive (ed, true, spaceLbls, spaceBtns);
+        EXPECT_TRUE (spaceLbls.contains ("Density"));
+
+        ed.setToneModTab (3);
+        juce::StringArray loopLbls, loopBtns;
+        collectLabelsAndCheckControlsRecursive (ed, true, loopLbls, loopBtns);
+        EXPECT_TRUE (loopBtns.contains ("1/2 Speed") && loopBtns.contains ("Reverse"));
+    }
+}
+
+void testUiPolishAndPresetSizeGuard()
+{
+    // 1. Tone & Mod Mode Rail button stays lit when on Taps & Tape view if any Tone/Mod stage is active
+    MegaDelayProcessor proc;
+    EXPECT_TRUE (! proc.hasActiveGlobalZoneBEffects());
+    MegaDelayEditor ed (proc);
+
+    juce::TextButton* toneModBtn = nullptr;
+    for (int i = 0; i < ed.getNumChildComponents(); ++i)
+    {
+        if (auto* b = dynamic_cast<juce::TextButton*> (ed.getChildComponent (i)))
+            if (b->getButtonText() == "Tone & Mod")
+                toneModBtn = b;
+    }
+    EXPECT_TRUE (toneModBtn != nullptr);
+    if (toneModBtn != nullptr)
+        EXPECT_TRUE (! static_cast<bool> (toneModBtn->getProperties()["chickletLedOn"]));
+
+    setChoiceParam (proc, "preampModel", 1); // FET
+    EXPECT_TRUE (proc.hasActiveGlobalZoneBEffects());
+    ed.refreshUiForTest();
+    if (toneModBtn != nullptr)
+        EXPECT_TRUE (static_cast<bool> (toneModBtn->getProperties()["chickletLedOn"]));
+
+    // 2. Switching between Taps & Tape and Tone & Mod cleanly toggles view state and restores Column height
+    proc.setStackVerticalPref (false);
+    ed.refreshUiForTest();
+    const int baseColH = ed.getHeight();
+    ed.toggleVoiceDrawer();
+    EXPECT_TRUE (ed.getMainView() == MegaDelayEditor::MainView::ToneAndMod);
+    ed.toggleVoiceDrawer();
+    EXPECT_TRUE (ed.getMainView() == MegaDelayEditor::MainView::TapsAndTape);
+    EXPECT_TRUE (ed.getHeight() <= baseColH + 8);
+
+    // 3. Empty and malformed/null preset/state inputs are rejected cleanly
+    const auto tmpEmpty = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                              .getChildFile ("megadelay_empty_test.mdpreset");
+    tmpEmpty.replaceWithData (nullptr, 0);
+    EXPECT_TRUE (! proc.loadUserPresetFromFile (tmpEmpty));
+    tmpEmpty.deleteFile();
+
+    proc.setStateInformation (nullptr, 0);
+    proc.setStateInformation ("x", 70 * 1024 * 1024);
+}
+
+void testAuditFixes()
+{
+    // Host bypass passes the input through, even with Kill Dry on
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (48000.0, 128);
+        setBoolParam (p, "killDry", true);
+        setBoolParam (p, "trails", false);
+        juce::MidiBuffer midi;
+        juce::AudioBuffer<float> buf (2, 128);
+        for (int ch = 0; ch < 2; ++ch)
+            for (int s = 0; s < 128; ++s)
+                buf.setSample (ch, s, 0.5f);
+        p.processBlockBypassed (buf, midi);
+        EXPECT_NEAR (buf.getSample (0, 64), 0.5f, 1.0e-6);
+        EXPECT_NEAR (buf.getSample (1, 64), 0.5f, 1.0e-6);
+    }
+
+    // Reported tail covers the echoes even with Trails off
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (48000.0, 128);
+        setBoolParam (p, "trails", false);
+        setFloatParam (p, "feedback", 0.5f);
+        EXPECT_TRUE (p.getTailLengthSeconds() > 0.1);
+        EXPECT_TRUE (p.getTailLengthSeconds() <= 60.0);
+    }
+
+    // XML that is not a MegaDelay state is rejected
+    {
+        MegaDelayProcessor p;
+        const auto bogus = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("megadelay_bogus_test.mdpreset");
+        bogus.replaceWithText ("<NotAMegaDelayState/>");
+        EXPECT_TRUE (! p.loadUserPresetFromFile (bogus));
+        bogus.deleteFile();
+    }
+
+    // Names that map to the same legal file name do not overwrite each other
+    {
+        MegaDelayProcessor p;
+        const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("megadelay_collision_test");
+        dir.deleteRecursively();
+        dir.createDirectory();
+        p.setUserPresetsDirectoryForTest (dir);
+        juce::File f1, f2;
+        EXPECT_TRUE (p.saveUserPreset ("A/B", &f1));
+        EXPECT_TRUE (p.saveUserPreset ("A:B", &f2));
+        EXPECT_TRUE (f1 != f2);
+        EXPECT_TRUE (p.getUserPresetFiles().size() == 2);
+        // Saving the same name again reuses its own file
+        juce::File f3;
+        EXPECT_TRUE (p.saveUserPreset ("A/B", &f3));
+        EXPECT_TRUE (f3 == f1);
+        dir.deleteRecursively();
+    }
+}
+
+struct GestureCountListener : public juce::AudioProcessorParameter::Listener
+{
+    void parameterValueChanged (int, float) override {}
+    void parameterGestureChanged (int, bool gestureIsStarting) override
+    {
+        if (gestureIsStarting)
+            ++begins;
+        else
+            ++ends;
+    }
+    int begins = 0;
+    int ends = 0;
+};
+
+
+void testRemainingAuditFixes17To25()
+{
+    // #17: HostedSlot::loadPluginInstance uses latest prepared rate/block if prepare() ran before swap
+    {
+        HostedSlot slot;
+        slot.prepare (96000.0, 256);
+        auto plug = std::make_unique<DummyLatencyTestPlugin> (0);
+        auto* rawPlug = plug.get();
+        juce::PluginDescription desc;
+        rawPlug->fillInPluginDescription (desc);
+        EXPECT_TRUE (slot.loadPluginInstance (std::move (plug), desc, 44100.0, 512, nullptr));
+        EXPECT_NEAR (rawPlug->lastPreparedRate, 96000.0, 1.0e-3);
+        EXPECT_TRUE (rawPlug->lastPreparedBlock == 256);
+    }
+
+    // #19: Uncompensated hosted plugin latency (e.g. in delayOff mode) is reported to host and dry/wet align
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (48000.0, 128);
+        p.setActiveTapCount (2);
+        setBoolParam (p, "delayOff", true);
+        setFloatParam (p, "feedback", 0.0f);
+        setFloatParam (p, "mix", 0.5f);
+        setBoolParam (p, "killDry", false);
+        setFloatParam (p, "tap0gain", 1.0f);
+        setFloatParam (p, "tap1gain", 0.0f);
+
+        auto plug = std::make_unique<DummyLatencyTestPlugin> (64);
+        juce::PluginDescription desc;
+        plug->fillInPluginDescription (desc);
+        EXPECT_TRUE (p.getSlot (0).loadPluginInstance (std::move (plug), desc, 48000.0, 128, &p.getDeletionPool()));
+
+        // Settle smoothers for one silent block first
+        juce::MidiBuffer midi;
+        juce::AudioBuffer<float> warm (2, 128);
+        warm.clear();
+        p.processBlock (warm, midi);
+        EXPECT_TRUE (p.getLatencySamples() == 64);
+
+        juce::AudioBuffer<float> imp (2, 128);
+        imp.clear();
+        imp.setSample (0, 0, 0.7f);
+        imp.setSample (1, 0, 0.7f);
+        p.processBlock (imp, midi);
+
+        // Dry signal must NOT leak un-delayed at sample 0; dry + wet arrive aligned at sample 64
+        EXPECT_TRUE (std::abs (imp.getSample (0, 0)) < 0.02f);
+        EXPECT_TRUE (std::abs (imp.getSample (0, 64)) > 0.45f);
+    }
+
+    // #20: Host program display reflects the active user preset name
+    {
+        MegaDelayProcessor p;
+        const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("megadelay_progdisplay_test");
+        dir.deleteRecursively();
+        dir.createDirectory();
+        p.setUserPresetsDirectoryForTest (dir);
+        juce::File saved;
+        EXPECT_TRUE (p.saveUserPreset ("My Tape Custom", &saved));
+        EXPECT_TRUE (p.loadUserPresetFromFile (saved));
+        EXPECT_TRUE (p.getProgramName (p.getCurrentProgram()) == "My Tape Custom");
+        p.setCurrentProgram (0);
+        EXPECT_TRUE (p.getProgramName (0) == "Clean 8-Tap");
+        dir.deleteRecursively();
+    }
+
+    // #21: FB Tap: All does not self-oscillate at 55% feedback when many taps are active
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (48000.0, 128);
+        p.setActiveTapCount (12);
+        setFloatParam (p, "timeMs", 36.0f);
+        setFloatParam (p, "feedback", 0.55f);
+        setFloatParam (p, "mix", 1.0f);
+        setBoolParam (p, "killDry", true);
+        setBoolParam (p, "fbAllTaps", true);
+        setBoolParam (p, "fbComp", false);
+        for (int t = 0; t < 12; ++t)
+            setChoiceParam (p, "tap" + juce::String (t) + "subdiv", 2); // 1/16 -> 9 ms each
+
+        juce::MidiBuffer midi;
+        float earlyPeak = 0.0f;
+        float latePeak = 0.0f;
+        for (int b = 0; b < 85; ++b)
+        {
+            juce::AudioBuffer<float> blk (2, 128);
+            blk.clear();
+            if (b == 0)
+            {
+                for (int s = 0; s < 64; ++s)
+                {
+                    const float v = 0.6f * std::sin (0.2f * static_cast<float> (s));
+                    blk.setSample (0, s, v);
+                    blk.setSample (1, s, v);
+                }
+            }
+            p.processBlock (blk, midi);
+            for (int s = 0; s < 128; ++s)
+            {
+                const float a = std::abs (blk.getSample (0, s));
+                if (b >= 6 && b <= 18)
+                    earlyPeak = juce::jmax (earlyPeak, a);
+                if (b >= 70 && b <= 84)
+                    latePeak = juce::jmax (latePeak, a);
+            }
+        }
+        EXPECT_TRUE (earlyPeak > 0.05f);
+        EXPECT_TRUE (latePeak < earlyPeak * 0.75f);
+    }
+
+    // #22: Ducking release timing is consistent across sample rates (48 kHz vs 192 kHz)
+    {
+        auto measureDuckRecovery = [] (double sr) -> float
+        {
+            Layer4Safety safety;
+            safety.prepare (sr, 256);
+            const int burstSamples = static_cast<int> (std::round (sr * 0.040));   // 40 ms hot dry
+            const int releaseSamples = static_cast<int> (std::round (sr * 0.035)); // 35 ms silence
+            juce::AudioBuffer<float> dry (2, 128), wet (2, 128), out (2, 128);
+            for (int ch = 0; ch < 2; ++ch)
+                for (int s = 0; s < 128; ++s)
+                    wet.setSample (ch, s, 0.3f);
+
+            int rem = burstSamples;
+            while (rem > 0)
+            {
+                const int n = juce::jmin (128, rem);
+                for (int ch = 0; ch < 2; ++ch)
+                    for (int s = 0; s < n; ++s)
+                        dry.setSample (ch, s, 0.8f);
+                safety.processMasterOutput (out, dry, wet, n, 1.0f, true, 1.0f, 0, 1.0f);
+                rem -= n;
+            }
+
+            dry.clear();
+            float lastSample = 0.0f;
+            rem = releaseSamples;
+            while (rem > 0)
+            {
+                const int n = juce::jmin (128, rem);
+                safety.processMasterOutput (out, dry, wet, n, 1.0f, true, 1.0f, 0, 1.0f);
+                lastSample = out.getSample (0, n - 1);
+                rem -= n;
+            }
+            return lastSample;
+        };
+
+        const float rec48  = measureDuckRecovery (48000.0);
+        const float rec192 = measureDuckRecovery (192000.0);
+        EXPECT_NEAR (rec48, rec192, 0.04);
+    }
+
+    // #23: CLK combo fits inside Voice drawer at 932 px editor width, and Row mode has no horizontal scrollbar at 1064 px
+    {
+        MegaDelayProcessor pCol;
+        pCol.setStackVerticalPref (false);
+        pCol.setActiveTapCount (6);
+        MegaDelayEditor edCol (pCol);
+        edCol.toggleVoiceDrawer();
+        edCol.setSize (932, edCol.getHeight());
+
+        std::vector<juce::ComboBox*> combos;
+        collectComboBoxesRecursive (edCol, combos);
+        EXPECT_TRUE (! combos.empty());
+        for (auto* cb : combos)
+        {
+            if (auto* parent = cb->getParentComponent())
+            {
+                EXPECT_TRUE (cb->getWidth() >= 46);
+                EXPECT_TRUE (cb->getRight() <= parent->getWidth() - 4);
+            }
+        }
+
+        MegaDelayProcessor pRow;
+        pRow.setStackVerticalPref (true);
+        pRow.setActiveTapCount (16);
+        MegaDelayEditor edRow (pRow);
+        edRow.setSize (1064, 500);
+        bool foundVp = false;
+        for (int i = 0; i < edRow.getNumChildComponents(); ++i)
+        {
+            if (auto* vp = dynamic_cast<juce::Viewport*> (edRow.getChildComponent (i)))
+            {
+                foundVp = true;
+                EXPECT_TRUE (vp->getVerticalScrollBar().isVisible());
+                EXPECT_TRUE (! vp->getHorizontalScrollBar().isVisible());
+            }
+        }
+        EXPECT_TRUE (foundVp);
+    }
+
+    // #24: Direct processor helpers used by UI buttons send parameter change gestures
+    {
+        MegaDelayProcessor p;
+        GestureCountListener listener;
+        auto* numTapsParam = p.getAPVTS().getParameter ("numTaps");
+        auto* fbAllParam   = p.getAPVTS().getParameter ("fbAllTaps");
+        EXPECT_TRUE (numTapsParam != nullptr && fbAllParam != nullptr);
+        numTapsParam->addListener (&listener);
+        fbAllParam->addListener (&listener);
+
+        p.setActiveTapCount (6);
+        p.setFeedbackAllTaps (true);
+
+        numTapsParam->removeListener (&listener);
+        fbAllParam->removeListener (&listener);
+        EXPECT_TRUE (listener.begins == 2);
+        EXPECT_TRUE (listener.ends == 2);
+    }
+}
+
+void testCopicatBottomHeadsAndHeadTimeDrag()
+{
+    MegaDelayProcessor proc;
+    proc.prepareToPlay (48000.0, 128);
+    proc.setActiveTapCount (6);
+    setFloatParam (proc, "timeMs", 500.0f);
+
+    RoutingDiagram rd (proc);
+    rd.setBounds (0, 0, 1200, 500);
+    rd.setCircularMode (true);
+    (void) rd.createComponentSnapshot (rd.getLocalBounds());
+
+    // 1. All playback heads sit along the bottom run of the tape loop (ordered left-to-right with increasing delay),
+    //    and none sit on the upper half of the tape loop.
+    float prevHeadX = -1.0f;
+    for (int i = 0; i < 6; ++i)
+    {
+        const auto hp = rd.getTapHeadPosition (i);
+        EXPECT_TRUE (hp.y >= 180.0f);
+        EXPECT_TRUE (hp.x > prevHeadX);
+        prevHeadX = hp.x;
+    }
+
+    auto& desktop = juce::Desktop::getInstance();
+    auto src = desktop.getMainMouseSource();
+    const auto leftBtn = juce::ModifierKeys::leftButtonModifier;
+    const auto shiftLeftBtn = juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::shiftModifier);
+    const auto now = juce::Time::getCurrentTime();
+
+    // 2. Dragging playback head 1 rightward along the tape loop changes its delay time (free ms), NOT its gain!
+    const float gainBefore = getRawParam (proc, "tap1gain");
+    const float msBefore = proc.getTapEffectiveDelayMs (1);
+    const auto head1Start = rd.getTapHeadPosition (1);
+    const auto dragRightPt = head1Start + juce::Point<float> (140.0f, 0.0f);
+
+    rd.mouseDown (juce::MouseEvent (src, head1Start, leftBtn, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &rd, &rd, now, head1Start, now, 1, false));
+    rd.mouseDrag (juce::MouseEvent (src, dragRightPt, leftBtn, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &rd, &rd, now, head1Start, now, 1, false));
+    rd.mouseUp   (juce::MouseEvent (src, dragRightPt, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &rd, &rd, now, head1Start, now, 1, false));
+
+    EXPECT_TRUE (proc.isTapUsingFreeTime (1));
+    EXPECT_TRUE (proc.getTapEffectiveDelayMs (1) > msBefore + 60.0f);
+    EXPECT_NEAR (getRawParam (proc, "tap1gain"), gainBefore, 1.0e-4);
+
+    // 3. Shift-dragging playback head 1 quantizes it back to a musical subdivision (clears free-time override)
+    const auto head1FreePos = rd.getTapHeadPosition (1);
+    const auto dragSnapLeft = head1FreePos + juce::Point<float> (-110.0f, 0.0f);
+    rd.mouseDown (juce::MouseEvent (src, head1FreePos, shiftLeftBtn, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &rd, &rd, now, head1FreePos, now, 1, false));
+    rd.mouseDrag (juce::MouseEvent (src, dragSnapLeft, shiftLeftBtn, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &rd, &rd, now, head1FreePos, now, 1, false));
+    rd.mouseUp   (juce::MouseEvent (src, dragSnapLeft, juce::ModifierKeys (juce::ModifierKeys::shiftModifier), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &rd, &rd, now, head1FreePos, now, 1, false));
+
+    EXPECT_TRUE (! proc.isTapUsingFreeTime (1));
+    const float snappedMs = proc.getTapEffectiveDelayMs (1);
+    bool matchesSubdiv = false;
+    for (int s = 0; s < kNumSubdivs; ++s)
+        if (std::abs (snappedMs - 500.0f * kSubdivTable[static_cast<size_t> (s)].multiplier) < 1.0f)
+            matchesSubdiv = true;
+    EXPECT_TRUE (matchesSubdiv);
+}
