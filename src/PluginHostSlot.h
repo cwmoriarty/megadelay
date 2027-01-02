@@ -13,6 +13,8 @@ struct LoadedPluginHandle
     struct LatencyListener : public juce::AudioProcessorListener
     {
         LoadedPluginHandle* owner = nullptr;
+        std::atomic<bool> detached { false };
+        juce::CriticalSection callbackLock;
         std::function<void()> onLatencyChanged;
 
         void audioProcessorParameterChanged (juce::AudioProcessor*, int, float) override {}

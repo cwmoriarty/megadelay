@@ -190,6 +190,19 @@ public:
 struct EditorOwnedCallout : public juce::Component
 {
     virtual void detachFromProcessor() = 0;
+
+    bool keyPressed (const juce::KeyPress& key) override
+    {
+        if (key == juce::KeyPress::escapeKey)
+        {
+            if (auto* box = findParentComponentOfClass<juce::CallOutBox>())
+            {
+                box->dismiss();
+                return true;
+            }
+        }
+        return false;
+    }
 };
 
 void applyCalloutLabelMetrics (juce::Component& root);

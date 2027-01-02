@@ -1,5 +1,6 @@
 #include "PluginEditor.h"
 #include "EditorUiHelpers.h"
+#include "OutOfProcessScanner.h"
 #if __has_include("MegaDelayBuildStamp.h")
  #include "MegaDelayBuildStamp.h"
 #endif
@@ -1684,7 +1685,7 @@ public:
         configureSmallLabel (shortcutsLbl, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextPrimary));
         addAndMakeVisible (shortcutsLbl);
 
-        licenseLbl.setText ("License: GPL-3.0-or-later (see LICENSE & THIRD_PARTY_NOTICES.md)", juce::dontSendNotification);
+        licenseLbl.setText ("License: AGPL-3.0-or-later (JUCE 9) / GPL-3.0-or-later", juce::dontSendNotification);
         configureSmallLabel (licenseLbl, juce::Justification::centredLeft, 10.0f, juce::Colour (kTextSecond));
         addAndMakeVisible (licenseLbl);
 
@@ -1704,6 +1705,27 @@ public:
         };
         addAndMakeVisible (presetsBtn);
 
+        configureActionButton (diagBtn);
+        diagBtn.setTooltip ("Copy diagnostic report");
+        diagBtn.onClick = [this]
+        {
+            if (proc == nullptr)
+                return;
+            const auto scanner = megadelay::oop::findScannerHelperExecutable();
+            const juce::String report =
+                "MegaDelay MD-1 v" + juce::String (JucePlugin_VersionString) + " (" + juce::String (MEGADELAY_BUILD_TIME) + ")\n"
+                "OS: " + juce::SystemStats::getOperatingSystemName() + "\n"
+                "CPU: " + juce::SystemStats::getCpuModel() + " (" + juce::String (juce::SystemStats::getNumCpus()) + " cores)\n"
+                "SampleRate: " + juce::String (proc->getPreparedSampleRate(), 1) + " Hz\n"
+                "Scanner: " + (scanner.existsAsFile() ? scanner.getFullPathName() : juce::String ("MISSING")) + "\n"
+                "KnownPlugins: " + juce::String (proc->getKnownPlugins().getNumTypes())
+                + " | Blacklisted: " + juce::String (proc->getKnownPlugins().getBlacklistedFiles().size()) + "\n"
+                "DataDir: " + proc->getAppDataDir().getFullPathName();
+            juce::SystemClipboard::copyTextToClipboard (report);
+            diagBtn.setButtonText ("Copied");
+        };
+        addAndMakeVisible (diagBtn);
+
         configureActionButton (closeBtn);
         closeBtn.setTooltip ("Close about dialog");
         closeBtn.onClick = [this]
@@ -1713,7 +1735,7 @@ public:
         };
         addAndMakeVisible (closeBtn);
 
-        setSize (380, 198);
+        setSize (404, 198);
     }
 
     ~AboutCallout() override { detachFromProcessor(); }
@@ -1721,6 +1743,7 @@ public:
     void detachFromProcessor() override
     {
         presetsBtn.onClick = nullptr;
+        diagBtn.onClick = nullptr;
         closeBtn.onClick = nullptr;
         proc = nullptr;
         setLookAndFeel (nullptr);
@@ -1749,13 +1772,15 @@ public:
         trademarksLbl.setBounds (r);
 
         closeBtn.setBounds (footer.removeFromRight (64));
-        presetsBtn.setBounds (footer.removeFromLeft (118));
+        presetsBtn.setBounds (footer.removeFromLeft (114));
+        footer.removeFromLeft (8);
+        diagBtn.setBounds (footer.removeFromLeft (124));
     }
 
 private:
     juce::WeakReference<MegaDelayProcessor> proc;
     juce::Label titleLbl, buildLbl, shortcutsLbl, licenseLbl, trademarksLbl;
-    juce::TextButton presetsBtn { "Presets Folder" }, closeBtn { "Close" };
+    juce::TextButton presetsBtn { "Presets Folder" }, diagBtn { "Copy Diagnostics" }, closeBtn { "Close" };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AboutCallout)
 };

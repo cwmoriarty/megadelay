@@ -152,6 +152,7 @@ private:
     public:
         IoPeakMeter() = default;
         void updatePeaks (float inL, float inR, float outL, float outR) noexcept;
+        void mouseDown (const juce::MouseEvent& e) override;
         void paint (juce::Graphics& g) override;
 
     private:
@@ -159,6 +160,7 @@ private:
         std::array<float, 4> holdNorm {};
         std::array<int, 4> holdTicks {};
         std::array<int, 4> clipTicks {};
+        std::array<bool, 4> clipLatched {};
     };
 
     class TapResourceMeter : public juce::Component,

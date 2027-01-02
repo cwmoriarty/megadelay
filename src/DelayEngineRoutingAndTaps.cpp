@@ -1990,7 +1990,7 @@ void Layer3TapStrip::processAttackSoftener (juce::AudioBuffer<float>& buf, int n
         const float sR = r[i];
         const float pk = juce::jmax (std::abs (sL), std::abs (sR));
         if (pk > fastEnv * 2.3f + 0.012f)
-            atkGain = 0.0f;
+            atkGain *= 0.65f; // Smooth ~3 ms attack softening instead of 1-sample click to 0.0f
         fastEnv = (pk > fastEnv) ? (tapFastAtt * fastEnv + oneMinusAtt * pk)
                                  : (tapFastRel * fastEnv + oneMinusRel * pk);
         atkGain += riseCoeff * (1.0f - atkGain);
@@ -2340,10 +2340,20 @@ void Layer3TapStrip::processBlock (juce::AudioBuffer<float>& stereoBuffer,
         }
 
         const int outMode = (filterMode == 3) ? 1 : ((filterMode == 2) ? 2 : 0);
-        if (safeRes > 0.12f)
-            hiCutFilter.processCascadedSaturatedMode (synthFilter2, fltL, fltR, n, outMode, 0.70f + safeRes * 1.05f, true);
+        if (safeRes > 0.01f)
+            hiCutFilter.processCascadedSaturatedMode (synthFilter2, fltL, fltR, n, outMode, 0.25f + safeRes * 1.45f, true);
         else
             hiCutFilter.processCascadedLinearMode (synthFilter2, fltL, fltR, n, outMode, true);
+        if (outMode == 2)
+        {
+            // Normalize cascaded 24 dB/oct bandpass peak gain (Q1 * Q2) so resonance sweeps stay at ~0 dB peak.
+            const float bpNorm = juce::jlimit (0.01f, 2.8f, 1.0f / juce::jmax (0.35f, qVal * qVal * 0.75f));
+            for (int s = 0; s < n; ++s)
+            {
+                fltL[s] *= bpNorm;
+                fltR[s] *= bpNorm;
+            }
+        }
     }
 
     // 3. Tera-style All-Pass Dispersion

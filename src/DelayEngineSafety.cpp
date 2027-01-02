@@ -1041,7 +1041,7 @@ void Layer4Safety::processEchoVerbDiffusion (juce::AudioBuffer<float>& wetBuffer
             sz = smoothDiffSize.getNextValue();
             sin0 = oscSin;
             cos0 = oscCos;
-            modSpan = safeModDepth * 14.0f;
+            modSpan = safeModDepth * static_cast<float> (currentSampleRate * 0.000292);
 
             // Stage 1: 2-stage stereo input all-pass smear (breaks up sharp click transients)
             dL = runInputAp (inL, bufL, echoDiffOffset[0][0], echoDiffAllocMask[0][0], echoDiffWriteIdx[0][0],
@@ -2205,7 +2205,7 @@ void Layer4Safety::processSpectralFx (juce::AudioBuffer<float>& wetBuffer,
         float* mL = magicBuffer.getWritePointer (0);
         float* mR = magicBuffer.getWritePointer (1);
         const int bLen = magicBufLen;
-        const double win = static_cast<double> (juce::jmin (1536, bLen / 3));
+        const double win = static_cast<double> (juce::jlimit (64, bLen / 3, juce::roundToInt (currentSampleRate * 0.032)));
         const double incUp = (1.0 - 1.189207) / win;   // +3 semitone shimmer cascade
         const double incDn = (1.0 - 0.943874) / win;   // -1 semitone choral tension
         const float mFb = 0.25f + 0.62f * magic;

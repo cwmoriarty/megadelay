@@ -87,6 +87,16 @@ public:
         addFileBtn.onClick = [this] { browseAndAddPluginFile(); };
         addAndMakeVisible (addFileBtn);
 
+        configureActionButton (resetBlacklistBtn);
+        resetBlacklistBtn.setTooltip ("Clear skipped/crashed plugin blacklist");
+        resetBlacklistBtn.onClick = [this]
+        {
+            proc.getKnownPlugins().clearBlacklistedFiles();
+            proc.saveKnownPluginsCache();
+            refreshList();
+        };
+        addAndMakeVisible (resetBlacklistBtn);
+
         listBox.setModel (this);
         listBox.setRowHeight (28);
         listBox.setColour (juce::ListBox::backgroundColourId, juce::Colour (kBgVfdScreen));
@@ -142,6 +152,21 @@ public:
         g.drawText ("MANUFACTURER", header.getX() + 38 + nameW, header.getY(), mfgW, header.getHeight(), juce::Justification::centredLeft, false);
         g.drawText ("CATEGORY", header.getX() + 38 + nameW + mfgW, header.getY(), w - 134 - nameW - mfgW, header.getHeight(), juce::Justification::centredLeft, false);
         g.drawText ("FORMAT", header.getRight() - 88, header.getY(), 80, header.getHeight(), juce::Justification::centredRight, false);
+        // Progress bar above status line while scanning
+        if (manualScanRunning)
+        {
+            float frac = 0.0f;
+            if (oopScanner != nullptr)
+                frac = oopScanner->getProgress();
+            else if (activeScanner != nullptr)
+                frac = activeScanner->getProgress();
+            const auto bar = juce::Rectangle<float> (static_cast<float> (lb.getX()), static_cast<float> (lb.getBottom() + 2),
+                                                     static_cast<float> (lb.getWidth()), 3.0f);
+            g.setColour (juce::Colour (kBgVfdScreen));
+            g.fillRoundedRectangle (bar, 1.0f);
+            g.setColour (juce::Colour (kAccentGreen));
+            g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * juce::jlimit (0.02f, 1.0f, frac)), 1.0f);
+        }
     }
 
     void resized() override
@@ -149,13 +174,15 @@ public:
         auto r = getLocalBounds().reduced (12);
         auto top = r.removeFromTop (30);
 
-        addFileBtn.setBounds (top.removeFromRight (84));
+        addFileBtn.setBounds (top.removeFromRight (80));
         top.removeFromRight (6);
-        scanFoldersBtn.setBounds (top.removeFromRight (104));
+        resetBlacklistBtn.setBounds (top.removeFromRight (104));
         top.removeFromRight (6);
-        uncheckAllBtn.setBounds (top.removeFromRight (52));
+        scanFoldersBtn.setBounds (top.removeFromRight (98));
+        top.removeFromRight (6);
+        uncheckAllBtn.setBounds (top.removeFromRight (48));
         top.removeFromRight (4);
-        checkAllBtn.setBounds (top.removeFromRight (46));
+        checkAllBtn.setBounds (top.removeFromRight (42));
         top.removeFromRight (8);
         filterBox.setBounds (top);
 
@@ -307,8 +334,11 @@ private:
             if (proc.isPluginEnabledForLoad (d))
                 ++enabledTotal;
 
+        const auto blCount = proc.getKnownPlugins().getBlacklistedFiles().size();
+        resetBlacklistBtn.setEnabled (blCount > 0 && ! manualScanRunning);
+        const juce::String blText = blCount > 0 ? ("  |  " + juce::String (blCount) + " blacklisted") : juce::String();
         statusLabel.setText (juce::String (rows.size()) + " shown  |  "
-                             + juce::String (enabledTotal) + " of " + juce::String (all.size()) + " enabled in Load menu",
+                             + juce::String (enabledTotal) + " of " + juce::String (all.size()) + " enabled" + blText,
                              juce::dontSendNotification);
     }
 
@@ -410,11 +440,21 @@ private:
 
             if (oopScanner->hasFinished())
             {
+                if (oopScanner->wasHelperBlocked())
+                {
+                    const auto err = oopScanner->getHelperError();
+                    stopManualScan ("Scanner blocked: " + (err.isNotEmpty() ? err : "check OS security settings"));
+                    return;
+                }
                 const int skipped = oopScanner->getCrashedOrTimedOutCount();
                 const auto msg = skipped > 0
                                      ? ("Scan complete (" + juce::String (skipped) + " skipped)")
                                      : juce::String ("Scan complete");
                 stopManualScan (msg);
+            }
+            else
+            {
+                repaint();
             }
             return;
         }
@@ -494,6 +534,7 @@ private:
     juce::TextButton checkAllBtn { "All" };
     juce::TextButton uncheckAllBtn { "None" };
     juce::TextButton scanFoldersBtn { "Scan Folders" };
+    juce::TextButton resetBlacklistBtn { "Reset Blacklist" };
     juce::TextButton addFileBtn { "Add File..." };
     juce::ListBox listBox { "ScannerPluginList" };
     juce::Label statusLabel { {}, "" };

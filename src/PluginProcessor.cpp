@@ -83,7 +83,20 @@ struct SharedPluginEnvironment : private juce::ChangeListener
         const bool gotLock = ipLock.enter (500);
         if (! gotLock)
             return;
-        if (auto xml = knownPlugins.createXml())
+
+        // Merge with any plugins added/updated by another MegaDelay instance on disk before writing.
+        juce::KnownPluginList merged;
+        if (knownPluginsXmlFile.existsAsFile())
+        {
+            if (auto diskXml = parseXmlFileSafely (knownPluginsXmlFile))
+                merged.recreateFromXml (*diskXml);
+        }
+        for (const auto& t : knownPlugins.getTypes())
+            merged.addType (t);
+        for (const auto& b : knownPlugins.getBlacklistedFiles())
+            merged.addToBlacklist (b);
+
+        if (auto xml = merged.createXml())
             xml->writeTo (knownPluginsXmlFile);
         ipLock.exit();
     }
@@ -100,6 +113,91 @@ struct SharedPluginEnvironment : private juce::ChangeListener
     bool isAutoScanning() const noexcept;
     void startDefaultPluginScanIfEmpty();
 
+    struct SingleFileScanJob
+    {
+        juce::File file;
+        juce::String path;
+        int timeoutMs = 12000;
+        std::function<void (megadelay::oop::ScanResult)> deliver;
+    };
+
+    class SingleFileScanWorker final : private juce::Thread
+    {
+    public:
+        SingleFileScanWorker() : juce::Thread ("MegaDelaySingleScan") {}
+        ~SingleFileScanWorker() override { shutdown(); }
+
+        void enqueue (SingleFileScanJob job)
+        {
+            if (shuttingDown.load (std::memory_order_acquire))
+                return;
+            {
+                const juce::ScopedLock sl (lock);
+                queue.push_back (std::move (job));
+            }
+            startThread (juce::Thread::Priority::background);
+            notify();
+        }
+
+        void shutdown()
+        {
+            shuttingDown.store (true, std::memory_order_release);
+            cancelFlag.store (true, std::memory_order_release);
+            signalThreadShouldExit();
+            notify();
+            if (isThreadRunning())
+                stopThread (4000);
+            const juce::ScopedLock sl (lock);
+            queue.clear();
+        }
+
+    private:
+        void run() override
+        {
+            while (! threadShouldExit() && ! shuttingDown.load (std::memory_order_acquire))
+            {
+                SingleFileScanJob job;
+                bool hasJob = false;
+                {
+                    const juce::ScopedLock sl (lock);
+                    if (! queue.empty())
+                    {
+                        job = std::move (queue.front());
+                        queue.erase (queue.begin());
+                        hasJob = true;
+                    }
+                }
+                if (! hasJob)
+                {
+                    wait (200);
+                    continue;
+                }
+
+                megadelay::oop::ScanResult res;
+                if (megadelay::oop::findScannerHelperExecutable().existsAsFile())
+                {
+                    juce::StringArray args;
+                    args.add ("--scan-any");
+                    args.add (job.path);
+                    res = megadelay::oop::runHelperCommand (args, job.timeoutMs, &cancelFlag);
+                }
+                else
+                {
+                    res.status = megadelay::oop::ScanResult::Status::HelperMissing;
+                    res.errorMessage = "MegaDelayScanner helper not found.";
+                }
+
+                if (! shuttingDown.load (std::memory_order_acquire) && job.deliver != nullptr)
+                    job.deliver (std::move (res));
+            }
+        }
+
+        juce::CriticalSection lock;
+        std::vector<SingleFileScanJob> queue;
+        std::atomic<bool> cancelFlag { false };
+        std::atomic<bool> shuttingDown { false };
+    };
+
     juce::AudioPluginFormatManager formatManager;
     juce::KnownPluginList knownPlugins;
     std::unique_ptr<juce::PropertiesFile> scannerProps;
@@ -112,6 +210,7 @@ struct SharedPluginEnvironment : private juce::ChangeListener
     juce::CriticalSection callbackLock;
     std::atomic<bool> shuttingDown { false };
     std::unique_ptr<SharedAutoPluginScanner> autoScanner;
+    SingleFileScanWorker singleFileScanWorker;
 };
 
 class SharedAutoPluginScanner : private juce::Timer
@@ -254,8 +353,17 @@ private:
 SharedPluginEnvironment::~SharedPluginEnvironment()
 {
     shuttingDown.store (true, std::memory_order_release);
+    singleFileScanWorker.shutdown();
     autoScanner.reset();
     knownPlugins.removeChangeListener (this);
+    {
+        juce::InterProcessLock ipLock ("MegaDelaySettingsLock");
+        const bool gotLock = ipLock.enter (250);
+        if (scannerProps != nullptr)
+            scannerProps->saveIfNeeded();
+        if (gotLock)
+            ipLock.exit();
+    }
     const juce::ScopedLock sl (callbackLock);
 }
 
@@ -1010,24 +1118,18 @@ void MegaDelayProcessor::scanPluginFileAsync (
         return;
     }
 
-    // Run out-of-process scan off the UI thread so slow/hung third-party plugins never stall the DAW.
-    // Never dereference `this` on the worker thread; only use `this` on the message thread under `gate->lock`.
+    // Run out-of-process scan on a tracked, cancellable worker thread owned by SharedPluginEnvironment
+    // so DAW quit / DLL unload can never hit a detached thread executing unmapped code pages.
     auto gate = asyncLifeGate;
-    std::thread ([this, gate, file, path, timeoutMs, cb = std::move (onComplete)]() mutable
+    SharedPluginEnvironment::SingleFileScanJob job;
+    job.file = file;
+    job.path = path;
+    job.timeoutMs = timeoutMs;
+    job.deliver = [this, gate, file, path, timeoutMs, cb = std::move (onComplete)] (megadelay::oop::ScanResult res) mutable
     {
-        megadelay::oop::ScanResult res;
-        if (megadelay::oop::findScannerHelperExecutable().existsAsFile())
-        {
-            juce::StringArray args;
-            args.add ("--scan-any");
-            args.add (path);
-            res = megadelay::oop::runHelperCommand (args, timeoutMs, nullptr);
-        }
-        else
-        {
-            res.status = megadelay::oop::ScanResult::Status::HelperMissing;
-            res.errorMessage = "MegaDelayScanner helper not found.";
-        }
+        if (res.status == megadelay::oop::ScanResult::Status::Cancelled)
+            return;
+
         const bool helperMissing = (res.status == megadelay::oop::ScanResult::Status::HelperMissing);
 
         juce::Array<juce::PluginDescription> scannedDescs;
@@ -1072,6 +1174,13 @@ void MegaDelayProcessor::scanPluginFileAsync (
                     return;
                 }
 
+                if (status == megadelay::oop::ScanResult::Status::Failed)
+                {
+                    if (doneCb != nullptr)
+                        doneCb (false, {}, errMsg.isNotEmpty() ? errMsg : "MegaDelayScanner failed to launch.");
+                    return;
+                }
+
                 bool anyAdded = false;
                 for (const auto& d : descs)
                 {
@@ -1085,7 +1194,8 @@ void MegaDelayProcessor::scanPluginFileAsync (
                     doneCb (anyAdded, std::move (descs), anyAdded ? juce::String() : (errMsg.isNotEmpty() ? errMsg : "No supported plugins found in file."));
             });
         }
-    }).detach();
+    };
+    sharedEnv->env->singleFileScanWorker.enqueue (std::move (job));
 }
 
 bool MegaDelayProcessor::isPluginEnabledForLoad (const juce::PluginDescription& desc) const
@@ -1113,6 +1223,7 @@ void MegaDelayProcessor::setPluginEnabledForLoad (const juce::PluginDescription&
         juce::InterProcessLock ipLock ("MegaDelaySettingsLock");
         if (ipLock.enter (500))
         {
+            props->reload();
             const juce::ScopedLock sl (sharedEnv->env->prefsLock);
             const auto serialized = sharedEnv->env->disabledPluginIds.joinIntoString ("|");
             props->setValue ("disabledPluginIds", serialized);
@@ -1304,9 +1415,8 @@ void MegaDelayProcessor::clearAllDelayState (bool clearPdcRings) noexcept
 
 void MegaDelayProcessor::reset()
 {
-    clearAllDelayState (true);
-    wasBypassedLastBlock = false;
-    inputSendNeedsSnap = true;
+    // Safe from any thread (including real-time CLAP/VST3/AU reset calls): consumed at top of next processChunk().
+    resetRequested.store (true, std::memory_order_release);
 }
 
 void MegaDelayProcessor::syncReportedLatencyOnMessageThread()
@@ -1477,10 +1587,14 @@ size_t MegaDelayProcessor::getLazyBufferBytes() const noexcept
 
 void MegaDelayProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
-    const double sr = sampleRate > 0.0 ? sampleRate : 44100.0;
+    const double sr = (std::isfinite (sampleRate) && sampleRate > 0.0)
+                          ? juce::jlimit (8000.0, 384000.0, sampleRate)
+                          : 44100.0;
     const int safeBlock = juce::jmax (64, samplesPerBlock);
     constexpr int kChunkCap = kMaxInternalChunk;
 
+    resourcesReleased.store (false, std::memory_order_release);
+    resetRequested.store (false, std::memory_order_release);
     preparedSampleRate.store (sr, std::memory_order_release);
     preparedBlockSize.store (samplesPerBlock > 0 ? samplesPerBlock : 512, std::memory_order_release);
     allocatedBlockSize = safeBlock;
@@ -1587,11 +1701,17 @@ void MegaDelayProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
         portalDcY1[p] = { 0.0f, 0.0f };
     }
     dryPdcValidSamples = 0;
+    dryPdcLastDelay = 0;
     adtPdcValidSamples = 0;
+    adtPdcLastDelay = 0;
     bypassPdcValidSamples = 0;
+    bypassPdcLastDelay = 0;
     tapAlignValidSamples.fill (0);
+    tapAlignLastDelay.fill (0);
     globalSlotDryAlignValidSamples.fill (0);
+    globalSlotDryAlignLastDelay.fill (0);
     oddEvenAlignValidSamples.fill (0);
+    oddEvenAlignLastDelay.fill (0);
     hostBpmEverSeen = false;
     trailsSilentSamples = 0;
     trailsSleeping = false;
@@ -1635,13 +1755,16 @@ void MegaDelayProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     brokenTapNeedsSnap = true;
     cachedBpValid = false;
     wasBypassedLastBlock = false;
-    resetAllClapModulation();
-    syncReportedLatencyOnMessageThread();
+    if (auto* mm = juce::MessageManager::getInstanceWithoutCreating(); mm != nullptr && mm->isThisTheMessageThread())
+        syncReportedLatencyOnMessageThread();
+    else
+        latencySyncNeeded.store (true, std::memory_order_release);
     lastReportedHostLatency = pendingReportedLatency.load (std::memory_order_acquire);
 }
 
 void MegaDelayProcessor::releaseResources()
 {
+    resourcesReleased.store (true, std::memory_order_release);
     resetAllClapModulation();
     clearAllDelayState (true);
     reclaimLazyBuffersOffThread();
@@ -2497,6 +2620,7 @@ void MegaDelayProcessor::togglePresetFavorite (const juce::String& presetKey)
         juce::InterProcessLock ipLock ("MegaDelaySettingsLock");
         if (ipLock.enter (500))
         {
+            props->reload();
             const juce::ScopedLock sl (sharedEnv->env->prefsLock);
             const auto serialized = sharedEnv->env->favoritePresetKeys.joinIntoString ("|");
             props->setValue ("favoritePresetKeys", serialized);
@@ -2517,6 +2641,7 @@ void MegaDelayProcessor::setUiZoomFactor (float zoom, bool persist)
             juce::InterProcessLock ipLock ("MegaDelaySettingsLock");
             if (ipLock.enter (500))
             {
+                props->reload();
                 const juce::ScopedLock sl (sharedEnv->env->prefsLock);
                 props->setValue ("uiZoom", static_cast<double> (clamped));
                 props->saveIfNeeded();
@@ -2542,6 +2667,7 @@ void MegaDelayProcessor::setLightThemeEnabled (bool light, bool persist)
             juce::InterProcessLock ipLock ("MegaDelaySettingsLock");
             if (ipLock.enter (500))
             {
+                props->reload();
                 const juce::ScopedLock sl (sharedEnv->env->prefsLock);
                 props->setValue ("uiLightTheme", light);
                 props->saveIfNeeded();

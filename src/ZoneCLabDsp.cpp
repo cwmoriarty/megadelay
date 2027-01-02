@@ -974,7 +974,9 @@ void MicroLoopAndSlicerEngine::processWetBlock (juce::AudioBuffer<float>& wetBuf
                 trimGateTimer = 1.0f;
             trimEnv = juce::jmax (pk, trimEnv * trimRel);
             trimGateTimer = juce::jmax (0.0f, trimGateTimer - trimTimerStep);
-            const float trimWin = juce::jlimit (0.0f, 1.0f, trimGateTimer * 4.0f);
+            const float openWin = juce::jlimit (0.0f, 1.0f, trimGateTimer * 4.0f);
+            const float riseWin = juce::jlimit (0.0f, 1.0f, (1.0f - trimGateTimer) * 16.0f);
+            const float trimWin = juce::jmin (openWin, riseWin);
             const float tGain = (1.0f - safeTrim) + safeTrim * trimWin;
             sL *= tGain;
             sR *= tGain;
@@ -1301,11 +1303,12 @@ void KarplusModalCombEngine::processBlock (juce::AudioBuffer<float>& buffer,
                 filtR = filtR * (1.0f - 0.35f * glimmer) + octR * (0.42f * glimmer);
             }
 
-            // DC blocker inside comb loop (3.8 Hz cutoff -> <0.1% phase shift for exact 1V/Oct tuning)
-            float dcL = filtL - dcX1[vi][0] + 0.9995f * dcY1[vi][0];
+            // SR-scaled DC blocker inside comb loop (3.8 Hz cutoff at all sample rates for exact 1V/Oct tuning)
+            const float dcPole = static_cast<float> (std::exp (-juce::MathConstants<double>::twoPi * 3.8 / juce::jmax (8000.0, sr)));
+            float dcL = filtL - dcX1[vi][0] + dcPole * dcY1[vi][0];
             if (! std::isfinite (dcL) || std::abs (dcL) < 1.0e-20f) dcL = 0.0f;
             dcX1[vi][0] = filtL; dcY1[vi][0] = dcL;
-            float dcR = filtR - dcX1[vi][1] + 0.9995f * dcY1[vi][1];
+            float dcR = filtR - dcX1[vi][1] + dcPole * dcY1[vi][1];
             if (! std::isfinite (dcR) || std::abs (dcR) < 1.0e-20f) dcR = 0.0f;
             dcX1[vi][1] = filtR; dcY1[vi][1] = dcR;
 
@@ -1553,11 +1556,15 @@ void SpringTankAndEnsemble::processSpring (juce::AudioBuffer<float>& buffer, int
         sanitizeBlockIfNeeded (outL, outR, numSamples);
 
     // Hoist 16-stage chirp states & 8-stage allpass pointers into register-resident locals
+    // SR-scaled first-order chirp allpass pole (matches -0.62f @ 48 kHz; keeps spring drip frequency constant at 96/192 kHz)
+    constexpr double kRefTan = (1.0 - 0.62) / (1.0 + 0.62); // tan(pi*fc/48000)
+    const double scaledTan = kRefTan * (48000.0 / juce::jmax (8000.0, sr));
+    const float chirpA = static_cast<float> ((scaledTan - 1.0) / (scaledTan + 1.0));
    #if MEGADELAY_NEON
     float32x2_t cSt[kNumChirpAp];
     for (size_t c = 0; c < kNumChirpAp; ++c)
         cSt[c] = { chirpState[0][c], chirpState[1][c] };
-    const float32x2_t vChirpA = vdup_n_f32 (-0.62f);
+    const float32x2_t vChirpA = vdup_n_f32 (chirpA);
     const float32x2_t vG = vdup_n_f32 (kG);
    #else
     float cStL[kNumChirpAp], cStR[kNumChirpAp];
@@ -1618,7 +1625,7 @@ void SpringTankAndEnsemble::processSpring (juce::AudioBuffer<float>& buffer, int
        #else
         float sigL = inL + fbR * 0.35f + fbL * 0.65f;
         float sigR = inR + fbL * 0.35f + fbR * 0.65f;
-        constexpr float kChirpA = -0.62f;
+        const float kChirpA = chirpA;
         for (size_t c = 0; c < kNumChirpAp; ++c)
         {
             const float yL = kChirpA * sigL + cStL[c];
@@ -2044,7 +2051,8 @@ void CircuitBentReelEngine::processWetBlock (juce::AudioBuffer<float>& wetBuf,
                 if (cdSkipping)
                 {
                     cdSkipAnchor = reelWrite;
-                    cdSkipLen = juce::jlimit (128, juce::jmin (4096, reelSize / 8),
+                    const int maxCdLen = juce::jmin (reelSize / 8, juce::jmax (128, juce::roundToInt (sr * 0.085)));
+                    cdSkipLen = juce::jlimit (128, maxCdLen,
                                               static_cast<int> (std::round (sr / juce::jmax (2.0f, cfg.cdSkipRateHz * 1.8f))));
                     cdSkipReadOff = 0;
                 }
@@ -2063,22 +2071,30 @@ void CircuitBentReelEngine::processWetBlock (juce::AudioBuffer<float>& wetBuf,
             }
         }
 
-        // 4. Bastl Basil / Qu-Bit Prism 2x Unfiltered Half-Speed Blur + IME Tyme Sefari RAM Scrub
+        // 4. Dual Hann-windowed 0.5x half-speed blur + RAM scrub (click-free wrap instead of 360 ms hard jump)
         if (hasReelBuf && (safeBlur > 0.001f || safeScrub > 0.001f))
         {
             halfSpeedRead += 0.5;
             if (halfSpeedRead >= blurModSpan)
                 halfSpeedRead -= blurModSpan;
+            const double pA = halfSpeedRead / blurModSpan;
+            const double pB = (pA >= 0.5) ? (pA - 0.5) : (pA + 0.5);
+            const float wA = fastHannSq (pA);
+            const float wB = 1.0f - wA;
             const float scrubOff = safeScrub * static_cast<float> (sr * 0.45);
-            const float blurDelay = juce::jlimit (2.0f, static_cast<float> (reelSize - 16),
-                                                  scrubOff + static_cast<float> (halfSpeedRead));
-            // Intentional nearest-neighbor ZOH lookup (unfiltered half-speed aliasing blur!)
-            int idx = reelWrite - static_cast<int> (blurDelay);
-            while (idx < 0) idx += reelSize;
-            if (idx >= reelSize) idx %= reelSize;
+            const float dA = juce::jlimit (2.0f, static_cast<float> (reelSize - 16), scrubOff + static_cast<float> (pA * blurModSpan));
+            const float dB = juce::jlimit (2.0f, static_cast<float> (reelSize - 16), scrubOff + static_cast<float> (pB * blurModSpan));
+            int iA = reelWrite - static_cast<int> (dA);
+            while (iA < 0) iA += reelSize;
+            if (iA >= reelSize) iA %= reelSize;
+            int iB = reelWrite - static_cast<int> (dB);
+            while (iB < 0) iB += reelSize;
+            if (iB >= reelSize) iB %= reelSize;
+            const float bL = rL[iA] * wA + rL[iB] * wB;
+            const float bR = rR[iA] * wA + rR[iB] * wB;
             const float bMix = juce::jmax (safeBlur, safeScrub * 0.75f);
-            sL = sL * (1.0f - bMix) + rL[idx] * bMix;
-            sR = sR * (1.0f - bMix) + rR[idx] * bMix;
+            sL = sL * (1.0f - bMix) + bL * bMix;
+            sR = sR * (1.0f - bMix) + bR * bMix;
         }
 
         // 5. IME Tyme Sefari 8-Bit Linear / ITU-T G.711 A-Law Companded RAM + Bit-Flip Bend

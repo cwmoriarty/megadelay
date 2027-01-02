@@ -146,10 +146,12 @@ for bundle in "${BUNDLES[@]}"; do
     BUNDLE_ENTITLEMENTS="${ENTITLEMENTS_PLUGIN}"
   fi
   echo "==> Signing $(basename "${bundle}")..."
-  # Sign nested helper Mach-O binaries (e.g. Contents/Helpers/*) BEFORE signing the main executable/bundle
+  # Sign nested helper Mach-O binaries (e.g. Contents/Helpers/MegaDelayScanner) BEFORE signing main bundle.
+  # Always use plugin entitlements (never microphone entitlement) and explicit scanner identifier.
   while IFS= read -r -d '' macho; do
     codesign ${CODESIGN_KC_ARGS[@]+"${CODESIGN_KC_ARGS[@]}"} --force --timestamp --options runtime \
-      --entitlements "${BUNDLE_ENTITLEMENTS}" \
+      --identifier "com.cwmoriarty.MegaDelay.scanner" \
+      --entitlements "${ENTITLEMENTS_PLUGIN}" \
       --sign "${APP_IDENTITY}" \
       "${macho}"
   done < <(find "${bundle}/Contents" -type f -perm +111 ! -path "${bundle}/Contents/MacOS/*" -print0 2>/dev/null)

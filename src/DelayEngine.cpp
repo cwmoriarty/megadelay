@@ -798,7 +798,7 @@ void Layer1Clock::beginBlock (const float* dryL,
                 swellFastEnv = (peak > swellFastEnv) ? (cachedFastAtt * swellFastEnv + (1.0f - cachedFastAtt) * peak)
                                                      : (cachedFastRel * swellFastEnv + (1.0f - cachedFastRel) * peak);
                 if (peak > swellSlowEnv * 2.4f + 0.015f)
-                    swellGain = 0.0f;
+                    swellGain *= 0.65f; // Smooth ~3 ms duck instead of 1-sample click to 0.0f
                 swellSlowEnv = cachedSwellSlowDecay * swellSlowEnv + (1.0f - cachedSwellSlowDecay) * peak;
                 swellGain += hqSwellRiseC * (1.0f - swellGain);
                 const float effSwell = (1.0f - inputSwell) + inputSwell * swellGain;
@@ -1366,7 +1366,7 @@ void Layer1Clock::beginBlock (const float* dryL,
                 swellFastEnv = (peak > swellFastEnv) ? (fastAtt * swellFastEnv + (1.0f - fastAtt) * peak)
                                                      : (fastRel * swellFastEnv + (1.0f - fastRel) * peak);
                 if (peak > swellSlowEnv * 2.4f + 0.015f)
-                    swellGain = 0.0f;
+                    swellGain *= 0.65f; // Smooth ~3 ms duck instead of 1-sample click to 0.0f
                 swellSlowEnv = swellSlowDecay * swellSlowEnv + (1.0f - swellSlowDecay) * peak;
                 swellGain += swellRiseCoeff * (1.0f - swellGain);
                 const float effSwell = (1.0f - inputSwell) + inputSwell * swellGain;
@@ -1644,8 +1644,8 @@ void Layer1Clock::beginBlock (const float* dryL,
 
                     if (++shCapturePos >= freezeLoopLen)
                     {
-                        // Smooth raised-cosine convergence of loop tail toward head sample fl[0] (zero wrap jump)
-                        const int seam = juce::jmin (24, freezeLoopLen / 6);
+                        // Smooth raised-cosine convergence of loop tail toward head sample fl[0] (SR-scaled ~4 ms seam)
+                        const int seam = juce::jmin (juce::jmax (24, juce::roundToInt (sampleRate * 0.004)), freezeLoopLen / 6);
                         const float headL = flL[0];
                         const float headR = flR[0];
                         for (int k = 0; k < seam; ++k)

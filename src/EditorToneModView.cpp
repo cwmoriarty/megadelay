@@ -245,9 +245,12 @@ public:
         auto sl = std::make_unique<MidiLearnSlider>();
         addAndMakeVisible (*sl);
         configureLinearSlider (*sl, juce::Slider::LinearHorizontal, 56, 20);
+        sl->setScrollWheelEnabled (false);
         sl->setTooltip (tooltip);
         sl->getProperties().set ("clapParamId", paramId);
         auto att = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.getAPVTS(), paramId, *sl);
+        if (auto* p = proc.getAPVTS().getParameter (paramId))
+            sl->setDoubleClickReturnValue (true, p->convertFrom0to1 (p->getDefaultValue()));
         applySliderFormatting (*sl, fmt);
         editor.registerMidiLearnTarget (*sl, paramId);
 
@@ -1283,6 +1286,7 @@ void ToneModView::setActiveTab (int tabIndex)
     activeTab = juce::jlimit (0, kNumTabs - 1, tabIndex);
     auto* page = pages[static_cast<size_t> (activeTab)].get();
     viewport.setViewedComponent (page, false);
+    viewport.setViewPosition (0, 0);
     resized();
     refreshLiveState();
 }

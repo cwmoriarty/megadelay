@@ -209,14 +209,15 @@ struct ClapModuleHandle
 {
     static std::mutex& registryMutex()
     {
-        static std::mutex m;
-        return m;
+        // Intentional immortal allocation avoids static destruction order UB during DAW DLL unload.
+        static auto* m = new std::mutex();
+        return *m;
     }
 
     static std::unordered_map<std::string, std::weak_ptr<ClapModuleHandle>>& registry()
     {
-        static std::unordered_map<std::string, std::weak_ptr<ClapModuleHandle>> map;
-        return map;
+        static auto* map = new std::unordered_map<std::string, std::weak_ptr<ClapModuleHandle>>();
+        return *map;
     }
 
     static std::shared_ptr<ClapModuleHandle> acquireFromFile (const juce::File& clapPath, juce::String& errorOut)
@@ -336,17 +337,26 @@ struct ClapModuleHandle
 
     ~ClapModuleHandle()
     {
-        std::lock_guard<std::mutex> lock (registryMutex());
-        if (initialized && entry != nullptr && entry->deinit != nullptr)
-            entry->deinit();
-        initialized = false;
-        factory = nullptr;
-        entry = nullptr;
-        if (registered && ! registryKey.empty())
+        const clap_plugin_entry_t* localEntry = nullptr;
+        bool shouldDeinit = false;
         {
-            auto& reg = registry();
-            if (auto it = reg.find (registryKey); it != reg.end() && it->second.expired())
-                reg.erase (it);
+            std::lock_guard<std::mutex> lock (registryMutex());
+            localEntry = entry;
+            shouldDeinit = initialized && localEntry != nullptr && localEntry->deinit != nullptr;
+            initialized = false;
+            factory = nullptr;
+            entry = nullptr;
+            if (registered && ! registryKey.empty())
+            {
+                auto& reg = registry();
+                if (auto it = reg.find (registryKey); it != reg.end() && it->second.expired())
+                    reg.erase (it);
+            }
+        }
+        // Run third-party entry->deinit() and dlclose/FreeLibrary outside registryMutex to avoid deadlocks.
+        if (shouldDeinit)
+        {
+            try { localEntry->deinit(); } catch (...) {}
         }
         if (ownsLibrary)
             library.close();
@@ -685,6 +695,7 @@ public:
 
     bool handlePluginResizeRequest (uint32_t width, uint32_t height);
     void detachAndDestroyGui();
+    bool isGuiCreated() const noexcept { return guiCreated; }
 
 private:
     void tryAttachToPeer();
@@ -749,7 +760,11 @@ public:
         rawHostBox->host.name = "MegaDelay";
         rawHostBox->host.vendor = "cwmoriarty";
         rawHostBox->host.url = "https://megadelay.com";
+       #ifdef MEGADELAY_VERSION_STRING
+        rawHostBox->host.version = MEGADELAY_VERSION_STRING;
+       #else
         rawHostBox->host.version = "2.0.1";
+       #endif
         rawHostBox->host.get_extension = &ClapHostedPluginInstance::hostGetExtension;
         rawHostBox->host.request_restart = &ClapHostedPluginInstance::hostRequestRestart;
         rawHostBox->host.request_process = &ClapHostedPluginInstance::hostRequestProcess;
@@ -932,13 +947,26 @@ public:
         {
             if (plugin->start_processing != nullptr)
             {
-                if (! plugin->start_processing (plugin))
+                bool started = false;
+                try { started = plugin->start_processing (plugin); } catch (...) { started = false; }
+                if (! started)
                 {
                     buffer.clear();
                     return;
                 }
             }
             isProcessing.store (true, std::memory_order_release);
+        }
+
+        size_t mainInIdx = 0;
+        for (size_t p = 0; p < inputPortSpecs.size(); ++p)
+        {
+            if (inputPortSpecs[p].isMain) { mainInIdx = p; break; }
+        }
+        size_t mainOutIdx = 0;
+        for (size_t p = 0; p < outputPortSpecs.size(); ++p)
+        {
+            if (outputPortSpecs[p].isMain) { mainOutIdx = p; break; }
         }
 
         const uint32_t chunkCap = juce::jmax (1u, preparedMaxFrames);
@@ -959,11 +987,11 @@ public:
                 for (int ch = 0; ch < portCh; ++ch)
                 {
                     float* dst = portBuf.getWritePointer (ch);
-                    if (p == 0 && ch < juceInCh)
+                    if (p == mainInIdx && ch < juceInCh)
                     {
                         std::memcpy (dst, buffer.getReadPointer (ch) + sampleOffset, chunkFrames * sizeof (float));
                     }
-                    else if (p == 0 && juceInCh == 1)
+                    else if (p == mainInIdx && juceInCh == 1)
                     {
                         std::memcpy (dst, buffer.getReadPointer (0) + sampleOffset, chunkFrames * sizeof (float));
                     }
@@ -989,13 +1017,19 @@ public:
                 clapOutputs[p].constant_mask = 0;
             }
 
-            // 3. Gather parameter & MIDI input events (zero allocations).
+            // 3. Gather parameter & MIDI input events (zero allocations; preserve overflow dirty params for next chunk).
             inputEventList.clear();
 
             if (! pushedParamChanges && anyParamDirty.exchange (false, std::memory_order_acq_rel))
             {
+                bool overflowed = false;
                 for (auto* param : hostedParams)
                 {
+                    if (inputEventList.count + 2u > inputEventList.slots.size())
+                    {
+                        overflowed = true;
+                        break;
+                    }
                     double plainVal = 0.0;
                     if (param->consumeDirtyForAudio (plainVal))
                         inputEventList.pushParamValue (0u, param->getClapId(), param->getCookie(), plainVal);
@@ -1003,7 +1037,10 @@ public:
                     if (param->consumeModDirtyForAudio (modAmount))
                         inputEventList.pushParamMod (0u, param->getClapId(), param->getCookie(), modAmount);
                 }
-                pushedParamChanges = true;
+                if (overflowed)
+                    anyParamDirty.store (true, std::memory_order_release);
+                else
+                    pushedParamChanges = true;
             }
 
             if (! midiMessages.isEmpty())
@@ -1043,7 +1080,8 @@ public:
             proc.in_events = &inEv;
             proc.out_events = &outEv;
 
-            const clap_process_status status = plugin->process (plugin, &proc);
+            clap_process_status status = CLAP_PROCESS_ERROR;
+            try { status = plugin->process (plugin, &proc); } catch (...) { status = CLAP_PROCESS_ERROR; }
             steadySampleTime += static_cast<int64_t> (chunkFrames);
 
             // 5. Copy main output port back to JUCE buffer.
@@ -1054,7 +1092,7 @@ public:
             }
             else
             {
-                const auto& mainOut = outputPortBuffers[0];
+                const auto& mainOut = outputPortBuffers[mainOutIdx];
                 const int outCh = mainOut.getNumChannels();
                 const int dstCh = buffer.getNumChannels();
                 for (int ch = 0; ch < dstCh; ++ch)
@@ -1091,6 +1129,15 @@ public:
 
     juce::AudioProcessorEditor* createEditor() override
     {
+        auto tryCreateNative = [this] (const char* api, bool floating) -> juce::AudioProcessorEditor*
+        {
+            auto ed = std::make_unique<ClapHostedEditor> (*this, plugin, guiExt, api, floating);
+            if (! ed->isGuiCreated())
+                return nullptr;
+            activeEditor = ed.get();
+            return ed.release();
+        };
+
         if (guiExt != nullptr && plugin != nullptr && guiExt->is_api_supported != nullptr)
         {
            #if JUCE_LINUX
@@ -1098,38 +1145,22 @@ public:
             const bool hasX11Display  = juce::SystemStats::getEnvironmentVariable ("DISPLAY", {}).isNotEmpty();
 
             if ((! waylandSession || hasX11Display) && guiExt->is_api_supported (plugin, CLAP_WINDOW_API_X11, false))
-            {
-                auto* ed = new ClapHostedEditor (*this, plugin, guiExt, CLAP_WINDOW_API_X11, false);
-                activeEditor = ed;
-                return ed;
-            }
+                if (auto* ed = tryCreateNative (CLAP_WINDOW_API_X11, false))
+                    return ed;
             // Wayland / non-embeddable X11 fallback: launch CLAP floating window if supported.
             for (const char* floatApi : { CLAP_WINDOW_API_WAYLAND, CLAP_WINDOW_API_X11, "" })
-            {
                 if (guiExt->is_api_supported (plugin, floatApi, true))
-                {
-                    auto* ed = new ClapHostedEditor (*this, plugin, guiExt, floatApi, true);
-                    activeEditor = ed;
-                    return ed;
-                }
-            }
+                    if (auto* ed = tryCreateNative (floatApi, true))
+                        return ed;
            #else
             const char* api = getNativeGuiApi();
             if (api != nullptr && guiExt->is_api_supported (plugin, api, false))
-            {
-                auto* ed = new ClapHostedEditor (*this, plugin, guiExt, api, false);
-                activeEditor = ed;
-                return ed;
-            }
-            for (const char* floatApi : { api != nullptr ? api : "", "" })
-            {
-                if (guiExt->is_api_supported (plugin, floatApi, true))
-                {
-                    auto* ed = new ClapHostedEditor (*this, plugin, guiExt, floatApi, true);
-                    activeEditor = ed;
+                if (auto* ed = tryCreateNative (api, false))
                     return ed;
-                }
-            }
+            for (const char* floatApi : { api != nullptr ? api : "", "" })
+                if (guiExt->is_api_supported (plugin, floatApi, true))
+                    if (auto* ed = tryCreateNative (floatApi, true))
+                        return ed;
            #endif
         }
         return new juce::GenericAudioProcessorEditor (*this);
@@ -1297,6 +1328,8 @@ private:
         {
             stopTimer();
         }
+
+        void cancel() { stopTimer(); }
 
     private:
         void timerCallback() override
@@ -1618,20 +1651,20 @@ private:
         if (pos.getIsRecording()) tr.flags |= CLAP_TRANSPORT_IS_RECORDING;
         if (pos.getIsLooping())   tr.flags |= CLAP_TRANSPORT_IS_LOOP_ACTIVE;
 
-        if (const auto bpm = pos.getBpm(); bpm.hasValue() && *bpm > 0.0)
+        if (const auto bpm = pos.getBpm(); bpm.hasValue() && std::isfinite (*bpm) && *bpm > 0.0)
         {
             tr.flags |= CLAP_TRANSPORT_HAS_TEMPO;
             tr.tempo = *bpm;
         }
-        if (const auto ppq = pos.getPpqPosition(); ppq.hasValue())
+        if (const auto ppq = pos.getPpqPosition(); ppq.hasValue() && std::isfinite (*ppq))
         {
             tr.flags |= CLAP_TRANSPORT_HAS_BEATS_TIMELINE;
-            tr.song_pos_beats = static_cast<clap_beattime> (std::llround (*ppq * static_cast<double> (CLAP_BEATTIME_FACTOR)));
+            tr.song_pos_beats = static_cast<clap_beattime> (std::llround (juce::jlimit (-1.0e8, 1.0e8, *ppq) * static_cast<double> (CLAP_BEATTIME_FACTOR)));
         }
-        if (const auto sec = pos.getTimeInSeconds(); sec.hasValue())
+        if (const auto sec = pos.getTimeInSeconds(); sec.hasValue() && std::isfinite (*sec))
         {
             tr.flags |= CLAP_TRANSPORT_HAS_SECONDS_TIMELINE;
-            tr.song_pos_seconds = static_cast<clap_sectime> (std::llround (*sec * static_cast<double> (CLAP_SECTIME_FACTOR)));
+            tr.song_pos_seconds = static_cast<clap_sectime> (std::llround (juce::jlimit (-1.0e8, 1.0e8, *sec) * static_cast<double> (CLAP_SECTIME_FACTOR)));
         }
         if (const auto ts = pos.getTimeSignature(); ts.hasValue())
         {
@@ -1639,14 +1672,15 @@ private:
             tr.tsig_num = static_cast<uint16_t> (juce::jmax (1, ts->numerator));
             tr.tsig_denom = static_cast<uint16_t> (juce::jmax (1, ts->denominator));
         }
-        if (const auto barStart = pos.getPpqPositionOfLastBarStart(); barStart.hasValue())
-            tr.bar_start = static_cast<clap_beattime> (std::llround (*barStart * static_cast<double> (CLAP_BEATTIME_FACTOR)));
+        if (const auto barStart = pos.getPpqPositionOfLastBarStart(); barStart.hasValue() && std::isfinite (*barStart))
+            tr.bar_start = static_cast<clap_beattime> (std::llround (juce::jlimit (-1.0e8, 1.0e8, *barStart) * static_cast<double> (CLAP_BEATTIME_FACTOR)));
         if (const auto barNum = pos.getBarCount(); barNum.hasValue())
             tr.bar_number = static_cast<int32_t> (*barNum);
-        if (const auto loopPts = pos.getLoopPoints(); loopPts.hasValue())
+        if (const auto loopPts = pos.getLoopPoints(); loopPts.hasValue()
+            && std::isfinite (loopPts->ppqStart) && std::isfinite (loopPts->ppqEnd))
         {
-            tr.loop_start_beats = static_cast<clap_beattime> (std::llround (loopPts->ppqStart * static_cast<double> (CLAP_BEATTIME_FACTOR)));
-            tr.loop_end_beats = static_cast<clap_beattime> (std::llround (loopPts->ppqEnd * static_cast<double> (CLAP_BEATTIME_FACTOR)));
+            tr.loop_start_beats = static_cast<clap_beattime> (std::llround (juce::jlimit (-1.0e8, 1.0e8, loopPts->ppqStart) * static_cast<double> (CLAP_BEATTIME_FACTOR)));
+            tr.loop_end_beats = static_cast<clap_beattime> (std::llround (juce::jlimit (-1.0e8, 1.0e8, loopPts->ppqEnd) * static_cast<double> (CLAP_BEATTIME_FACTOR)));
         }
 
         return &tr;
@@ -1685,16 +1719,27 @@ private:
         if (plugin != nullptr && timerExt != nullptr && timerExt->on_timer != nullptr
             && alive != nullptr && alive->alive.load (std::memory_order_acquire))
         {
+            ++timerCallbackDepth;
             try
             {
                 timerExt->on_timer (plugin, timerId);
             }
             catch (...) {}
+            --timerCallbackDepth;
+
+            if (timerCallbackDepth == 0 && ! pendingUnregisterTimers.empty())
+            {
+                auto toErase = std::move (pendingUnregisterTimers);
+                pendingUnregisterTimers.clear();
+                for (const auto id : toErase)
+                    timers.erase (id);
+            }
         }
     }
 
     void clearAllTimers()
     {
+        pendingUnregisterTimers.clear();
         timers.clear();
     }
 
@@ -1871,7 +1916,18 @@ private:
                         auto* self = fromHost (h);
                         if (self == nullptr || ! self->isCurrentlyMainThread())
                             return false;
-                        return self->timers.erase (timerId) > 0;
+                        auto it = self->timers.find (timerId);
+                        if (it == self->timers.end())
+                            return false;
+                        // Defer erasing ClapTimerEntry if called re-entrantly from inside on_timer() to prevent UAF.
+                        if (self->timerCallbackDepth > 0)
+                        {
+                            it->second->cancel();
+                            self->pendingUnregisterTimers.push_back (timerId);
+                            return true;
+                        }
+                        self->timers.erase (it);
+                        return true;
                     }
                     catch (...) { return false; }
                 }
@@ -1903,12 +1959,10 @@ private:
                 },
                 [] (const clap_host_t*) -> bool { return true; },
                 [] (const clap_host_t*) -> bool { return false; },
-                [] (const clap_host_t* h, bool wasDestroyed)
+                [] (const clap_host_t* h, bool /*wasDestroyed*/)
                 {
                     try
                     {
-                        if (! wasDestroyed)
-                            return;
                         if (auto* self = fromHost (h))
                         {
                             self->dispatchOnMainThread ([] (ClapHostedPluginInstance& inst)
@@ -2002,6 +2056,8 @@ private:
     std::atomic<double> cachedTailSeconds { 0.0 };
 
     clap_id nextTimerId = 1;
+    int timerCallbackDepth = 0;
+    std::vector<clap_id> pendingUnregisterTimers;
     std::map<clap_id, std::unique_ptr<ClapTimerEntry>> timers;
 
     ClapHostedEditor* activeEditor = nullptr;
@@ -2369,6 +2425,9 @@ juce::FileSearchPath ClapHostPluginFormat::getDefaultLocationsToSearch()
    #elif JUCE_LINUX
     searchPath.addIfNotAlreadyThere (juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile (".clap"));
     searchPath.addIfNotAlreadyThere (juce::File ("/usr/lib/clap"));
+    searchPath.addIfNotAlreadyThere (juce::File ("/usr/lib64/clap"));
+    searchPath.addIfNotAlreadyThere (juce::File ("/usr/lib/x86_64-linux-gnu/clap"));
+    searchPath.addIfNotAlreadyThere (juce::File ("/usr/lib/aarch64-linux-gnu/clap"));
     searchPath.addIfNotAlreadyThere (juce::File ("/usr/local/lib/clap"));
    #endif
 

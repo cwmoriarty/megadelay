@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       git_ref:
-        description: "Git tag or commit ref to build (e.g. v1.8.2)"
+        description: "Git tag or commit ref to build (e.g. v2.0.1)"
         required: true
         type: string
       version:
-        description: "Version string for archive naming (e.g. 1.8.2)"
+        description: "Version string for archive naming (e.g. 2.0.1)"
         required: true
         type: string
       target:
@@ -64,7 +64,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ~/clap-juce-extensions
-          key: clap-juce-ext-${{ env.CLAP_JUCE_EXT_COMMIT }}
+          key: clap-juce-ext-${{ runner.os }}-${{ env.CLAP_JUCE_EXT_COMMIT }}
 
       - name: Clone clap-juce-extensions
         if: steps.cache-clap-mac.outputs.cache-hit != 'true'
@@ -180,7 +180,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}/clap-juce-extensions
-          key: clap-juce-ext-${{ env.CLAP_JUCE_EXT_COMMIT }}
+          key: clap-juce-ext-${{ runner.os }}-${{ env.CLAP_JUCE_EXT_COMMIT }}
 
       - name: Clone clap-juce-extensions
         if: steps.cache-clap-win.outputs.cache-hit != 'true'
@@ -228,16 +228,30 @@ jobs:
         shell: pwsh
         run: |
           $art = if (Test-Path "build/MegaDelay_artefacts/Release") { "build/MegaDelay_artefacts/Release" } else { "build/MegaDelay_artefacts" }
-          New-Item -ItemType Directory -Force -Path stage_win | Out-Null
-          Copy-Item -Recurse "$art/VST3" "stage_win/VST3"
-          Copy-Item -Recurse "$art/Standalone" "stage_win/Standalone"
-          if (Test-Path "$art/CLAP") { Copy-Item -Recurse "$art/CLAP" "stage_win/CLAP" }
+          New-Item -ItemType Directory -Force -Path stage_win/VST3, stage_win/CLAP, stage_win/Standalone, stage_win/Helper | Out-Null
+          Copy-Item -Recurse "$art/VST3/MegaDelay MD-1.vst3" "stage_win/VST3/MegaDelay MD-1.vst3"
+          Copy-Item "$art/Standalone/MegaDelay MD-1.exe" "stage_win/Standalone/"
+          if (Test-Path "$art/CLAP/MegaDelay MD-1.clap") {
+            Copy-Item "$art/CLAP/MegaDelay MD-1.clap" "stage_win/CLAP/"
+          }
+          $scannerExe = @(
+            "build/MegaDelayScanner_artefacts/Release/MegaDelayScanner.exe",
+            "build/MegaDelayScanner_artefacts/MegaDelayScanner.exe",
+            "$art/Standalone/MegaDelayScanner.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $scannerExe) { Write-Error "MegaDelayScanner.exe not found"; exit 1 }
+          Copy-Item $scannerExe "stage_win/Helper/MegaDelayScanner.exe"
+          Copy-Item $scannerExe "stage_win/Standalone/MegaDelayScanner.exe"
+          # Ensure no linker junk (.lib/.exp/.pdb) enters the release archives
+          Get-ChildItem -Recurse stage_win -Include *.lib,*.exp,*.pdb,*.ilk | Remove-Item -Force
           if (Test-Path "repo/LICENSE") { Copy-Item "repo/LICENSE" "stage_win/" }
           if (Test-Path "repo/THIRD_PARTY_NOTICES.md") { Copy-Item "repo/THIRD_PARTY_NOTICES.md" "stage_win/" }
           7z a -tzip "MegaDelay-${{ inputs.version }}-windows_x64.zip" "./stage_win/*"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
           $stageAbs = (Resolve-Path "stage_win").Path
           $outAbs = (Resolve-Path ".").Path
           iscc "/DAppVersion=${{ inputs.version }}" "/DStageDir=$stageAbs" "/DOutputDir=$outAbs" "repo/scripts/windows-installer.iss"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
           Get-ChildItem "MegaDelay-${{ inputs.version }}-windows_x64*"
 
       - name: Upload windows_x64 artifacts
@@ -252,7 +266,8 @@ jobs:
   linux_x64:
     if: ${{ inputs.target == 'all' || inputs.target == 'linux_x64' || inputs.target == '' }}
     name: Build linux_x64 (${{ inputs.version }})
-    runs-on: ubuntu-latest
+    # Pin Ubuntu 22.04 LTS baseline (glibc 2.35) so binaries run across Ubuntu 22.04/24.04, Debian 12/13, Mint, Fedora, and Arch
+    runs-on: ubuntu-22.04
     steps:
       - name: Checkout target ref
         uses: actions/checkout@v6
@@ -294,7 +309,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ~/clap-juce-extensions
-          key: clap-juce-ext-${{ env.CLAP_JUCE_EXT_COMMIT }}
+          key: clap-juce-ext-${{ runner.os }}-${{ env.CLAP_JUCE_EXT_COMMIT }}
 
       - name: Clone clap-juce-extensions
         if: steps.cache-clap-lin.outputs.cache-hit != 'true'
@@ -333,19 +348,34 @@ jobs:
             echo "MegaDelayTests binary not found" && exit 1
           fi
 
-      - name: Package linux_x64 tar.gz
+      - name: Package linux_x64 tar.gz and verify GLIBC compatibility
         run: |
           if [ -d build/MegaDelay_artefacts/Release ]; then
             ART="build/MegaDelay_artefacts/Release"
           else
             ART="build/MegaDelay_artefacts"
           fi
-          mkdir -p stage_linux
+          mkdir -p stage_linux/Helper
           cp -R "$ART/VST3" stage_linux/
           cp -R "$ART/Standalone" stage_linux/
           if [ -d "$ART/CLAP" ]; then cp -R "$ART/CLAP" stage_linux/; fi
+          if [ -f "$ART/Standalone/MegaDelayScanner" ]; then
+            cp "$ART/Standalone/MegaDelayScanner" stage_linux/Helper/MegaDelayScanner
+          fi
+          cp repo/scripts/install-linux.sh stage_linux/install-linux.sh
+          cp repo/scripts/uninstall-linux.sh stage_linux/uninstall-linux.sh
+          chmod +x stage_linux/install-linux.sh stage_linux/uninstall-linux.sh
           if [ -f repo/LICENSE ]; then cp repo/LICENSE stage_linux/; fi
           if [ -f repo/THIRD_PARTY_NOTICES.md ]; then cp repo/THIRD_PARTY_NOTICES.md stage_linux/; fi
+          # Verify max required GLIBC version is <= 2.35 for broad distro compatibility
+          for bin in "stage_linux/Standalone/MegaDelay MD-1" "stage_linux/Helper/MegaDelayScanner" "stage_linux/CLAP/MegaDelay MD-1.clap"; do
+            if [ -f "$bin" ]; then
+              BAD_GLIBC=$(objdump -T "$bin" 2>/dev/null | grep -oE 'GLIBC_2\.[0-9]+' | sort -uV | awk -F. '$2 > 35' || true)
+              if [ -n "$BAD_GLIBC" ]; then
+                echo "Error: $bin requires newer GLIBC than 2.35: $BAD_GLIBC" && exit 1
+              fi
+            fi
+          done
           tar -czf "MegaDelay-${{ inputs.version }}-linux_x64.tar.gz" -C stage_linux .
           ls -lh "MegaDelay-${{ inputs.version }}-linux_x64.tar.gz"
 

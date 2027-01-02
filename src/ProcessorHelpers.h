@@ -6,6 +6,9 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#if ! JUCE_WINDOWS
+ #include <sys/stat.h>
+#endif
 
 inline juce::String tapParamId (int tapIndex, const char* suffix)
 {
@@ -17,19 +20,45 @@ inline juce::String tapParamName (int tapIndex, const char* suffix)
     return "Tap " + juce::String (tapIndex + 1) + " " + suffix;
 }
 
+inline bool isMegaDelayExactNameOrId (const juce::String& text)
+{
+    const auto trimmed = text.trim();
+    if (trimmed.isEmpty())
+        return false;
+    if (trimmed.containsIgnoreCase ("Mdly,Cwma")
+        || trimmed.containsIgnoreCase ("com.cwmoriarty.MegaDelay"))
+        return true;
+
+    // Match exact MegaDelay product / bundle names without false-positiving on arbitrary user folders.
+    auto stem = trimmed;
+    for (const char* ext : { ".vst3", ".component", ".clap", ".app", ".exe", ".so", ".dll" })
+        if (stem.endsWithIgnoreCase (ext))
+            stem = stem.dropLastCharacters (static_cast<int> (std::strlen (ext))).trim();
+
+    return stem.startsWithIgnoreCase ("MegaDelay");
+}
+
 inline bool isMegaDelayPluginIdentifier (const juce::String& text)
 {
     if (text.isEmpty())
         return false;
-    return text.containsIgnoreCase ("MegaDelay")
-        || text.containsIgnoreCase ("Mdly,Cwma")
-        || text.containsIgnoreCase ("com.cwmoriarty.MegaDelay");
+    if (isMegaDelayExactNameOrId (text))
+        return true;
+
+    // If `text` looks like a filesystem path, inspect only its final path component (basename)
+    // rather than parent directories (e.g. /Users/alice/MegaDelay/OtherPlugin.vst3 must be allowed).
+    if (text.containsChar ('/') || text.containsChar ('\\'))
+    {
+        const auto f = juce::File::createFileWithoutCheckingPath (text);
+        return isMegaDelayExactNameOrId (f.getFileName());
+    }
+    return false;
 }
 
 inline bool isMegaDelayPluginDescription (const juce::PluginDescription& desc)
 {
-    if (isMegaDelayPluginIdentifier (desc.name)
-        || isMegaDelayPluginIdentifier (desc.descriptiveName)
+    if (isMegaDelayExactNameOrId (desc.name)
+        || isMegaDelayExactNameOrId (desc.descriptiveName)
         || isMegaDelayPluginIdentifier (desc.fileOrIdentifier))
     {
         return true;
@@ -38,25 +67,140 @@ inline bool isMegaDelayPluginDescription (const juce::PluginDescription& desc)
     if (desc.fileOrIdentifier.isNotEmpty())
     {
         const auto f = juce::File::createFileWithoutCheckingPath (desc.fileOrIdentifier);
-        if (isMegaDelayPluginIdentifier (f.getFileName()))
+        if (isMegaDelayExactNameOrId (f.getFileName()))
             return true;
         if (f.exists())
         {
             const auto target = f.getLinkedTarget();
-            if (isMegaDelayPluginIdentifier (target.getFileName())
-                || isMegaDelayPluginIdentifier (target.getFullPathName()))
+            if (isMegaDelayExactNameOrId (target.getFileName()))
                 return true;
         }
     }
     return false;
 }
 
-// Bounded XML file reader rejecting DTD / entity-expansion bombs and oversized files.
+// Fast O(N) tag-nesting depth pre-check to prevent recursive juce::parseXML() stack overflow DoS.
+inline bool xmlNestingWithinLimit (const juce::String& text, int maxDepth = 64) noexcept
+{
+    const char* p = text.toRawUTF8();
+    const size_t len = text.getNumBytesAsUTF8();
+    int depth = 0;
+    bool inQuote = false;
+    char quoteChar = 0;
+
+    for (size_t i = 0; i < len; ++i)
+    {
+        const char c = p[i];
+        if (inQuote)
+        {
+            if (c == quoteChar)
+                inQuote = false;
+            continue;
+        }
+
+        if (c == '<')
+        {
+            if (i + 1 >= len)
+                return false;
+            const char next = p[i + 1];
+            if (next == '!' && i + 3 < len && p[i + 2] == '-' && p[i + 3] == '-')
+            {
+                // Skip XML comment <!-- ... -->
+                i += 4;
+                while (i + 2 < len && ! (p[i] == '-' && p[i + 1] == '-' && p[i + 2] == '>'))
+                    ++i;
+                i += 2;
+                continue;
+            }
+            if (next == '!' && i + 8 < len && std::memcmp (p + i + 2, "[CDATA[", 7) == 0)
+            {
+                i += 9;
+                while (i + 2 < len && ! (p[i] == ']' && p[i + 1] == ']' && p[i + 2] == '>'))
+                    ++i;
+                i += 2;
+                continue;
+            }
+            if (next == '?' || next == '!')
+                continue;
+
+            if (next == '/')
+            {
+                if (depth > 0)
+                    --depth;
+                // Advance to '>'
+                while (i < len && p[i] != '>')
+                    ++i;
+                continue;
+            }
+
+            // Opening tag: scan to '>' tracking quotes and self-closing '/>'
+            char prev = 0;
+            bool tagInQuote = false;
+            char tagQuote = 0;
+            while (i < len)
+            {
+                const char tc = p[i];
+                if (tagInQuote)
+                {
+                    if (tc == tagQuote)
+                        tagInQuote = false;
+                }
+                else
+                {
+                    if (tc == '"' || tc == '\'')
+                    {
+                        tagInQuote = true;
+                        tagQuote = tc;
+                    }
+                    else if (tc == '>')
+                    {
+                        break;
+                    }
+                }
+                prev = tc;
+                ++i;
+            }
+            if (prev != '/')
+            {
+                if (++depth > maxDepth)
+                    return false;
+            }
+        }
+        else if (c == '"' || c == '\'')
+        {
+            inQuote = true;
+            quoteChar = c;
+        }
+    }
+    return true;
+}
+
+inline std::unique_ptr<juce::XmlElement> parseXmlStringSafely (const juce::String& text,
+                                                               size_t maxBytes = 16u * 1024u * 1024u)
+{
+    if (text.isEmpty() || text.getNumBytesAsUTF8() > maxBytes)
+        return nullptr;
+    if (text.containsIgnoreCase ("<!DOCTYPE") || text.containsIgnoreCase ("<!ENTITY"))
+        return nullptr;
+    if (! xmlNestingWithinLimit (text, 64))
+        return nullptr;
+    return juce::parseXML (text);
+}
+
+// Bounded XML file reader rejecting DTD / entity-expansion bombs, deep nesting, non-regular files, and oversized files.
 inline std::unique_ptr<juce::XmlElement> parseXmlFileSafely (const juce::File& file,
                                                              size_t maxBytes = 16u * 1024u * 1024u)
 {
     if (! file.existsAsFile())
         return nullptr;
+
+   #if ! JUCE_WINDOWS
+    {
+        struct stat st {};
+        if (stat (file.getFullPathName().toRawUTF8(), &st) != 0 || ! S_ISREG (st.st_mode))
+            return nullptr;
+    }
+   #endif
 
     std::unique_ptr<juce::FileInputStream> stream (file.createInputStream());
     if (stream == nullptr || ! stream->openedOk())
@@ -78,20 +222,7 @@ inline std::unique_ptr<juce::XmlElement> parseXmlFileSafely (const juce::File& f
         return nullptr;
 
     const auto text = juce::String::fromUTF8 (static_cast<const char*> (raw.getData()), bytesRead);
-    if (text.containsIgnoreCase ("<!DOCTYPE") || text.containsIgnoreCase ("<!ENTITY"))
-        return nullptr;
-
-    return juce::parseXML (text);
-}
-
-inline std::unique_ptr<juce::XmlElement> parseXmlStringSafely (const juce::String& text,
-                                                               size_t maxBytes = 16u * 1024u * 1024u)
-{
-    if (text.isEmpty() || text.getNumBytesAsUTF8() > maxBytes)
-        return nullptr;
-    if (text.containsIgnoreCase ("<!DOCTYPE") || text.containsIgnoreCase ("<!ENTITY"))
-        return nullptr;
-    return juce::parseXML (text);
+    return parseXmlStringSafely (text, maxBytes);
 }
 
 inline std::unique_ptr<juce::XmlElement> parseBinaryXmlSafely (const void* data,

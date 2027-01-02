@@ -132,7 +132,7 @@ public:
         addAndMakeVisible (listBox);
 
         configureSmallLabel (detailLabel, juce::Justification::centredLeft, 10.5f, juce::Colour (kTextSecond));
-        detailLabel.setText ("Click an item to audition, double-click or press Enter to keep.", juce::dontSendNotification);
+        detailLabel.setText ("", juce::dontSendNotification);
         addAndMakeVisible (detailLabel);
 
         configureActionButton (starBtn);
@@ -576,6 +576,12 @@ private:
         }
     }
 
+    void returnKeyPressed (int lastRowSelected) override
+    {
+        if (lastRowSelected >= 0 && lastRowSelected < static_cast<int> (filteredIndices.size()))
+            loadRow (lastRowSelected, true);
+    }
+
     void updateFooterForRow (int row)
     {
         const bool valid = (proc != nullptr && row >= 0 && row < static_cast<int> (filteredIndices.size()));
@@ -584,7 +590,7 @@ private:
         {
             deleteBtn.setEnabled (false);
             starBtn.setButtonText ("Star");
-            detailLabel.setText ("No matching presets.", juce::dontSendNotification);
+            detailLabel.setText ("", juce::dontSendNotification);
             return;
         }
         const auto& e = allEntries[filteredIndices[static_cast<size_t> (row)]];

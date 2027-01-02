@@ -194,6 +194,8 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
     lpSlider.getProperties().set ("clapParamId", paramId ("hiCut"));
     addAndMakeVisible (lpSlider);
     lpAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramId ("hiCut"), lpSlider);
+    if (auto* p = apvts.getParameter (paramId ("hiCut")))
+        lpSlider.setDoubleClickReturnValue (true, p->convertFrom0to1 (p->getDefaultValue()));
     configureFreqSliderFormatting (lpSlider);
     lpSlider.updateText();
 
@@ -204,6 +206,8 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
     hpSlider.getProperties().set ("clapParamId", paramId ("loCut"));
     addAndMakeVisible (hpSlider);
     hpAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramId ("loCut"), hpSlider);
+    if (auto* p = apvts.getParameter (paramId ("loCut")))
+        hpSlider.setDoubleClickReturnValue (true, p->convertFrom0to1 (p->getDefaultValue()));
     configureFreqSliderFormatting (hpSlider);
     hpSlider.updateText();
 
@@ -214,16 +218,21 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
     pnSlider.getProperties().set ("clapParamId", paramId ("pan"));
     addAndMakeVisible (pnSlider);
     pnAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramId ("pan"), pnSlider);
+    if (auto* p = apvts.getParameter (paramId ("pan")))
+        pnSlider.setDoubleClickReturnValue (true, p->convertFrom0to1 (p->getDefaultValue()));
     configurePanSliderFormatting (pnSlider);
     pnSlider.updateText();
 
     configureSmallLabel (gainLabel, juce::Justification::centredLeft, 11.0f, juce::Colour (kTextSecond));
     addAndMakeVisible (gainLabel);
     configureLinearSlider (gainSlider, juce::Slider::LinearHorizontal, 46, 18);
+    gainSlider.setScrollWheelEnabled (false);
     gainSlider.setTooltip ("Tap output level");
     gainSlider.getProperties().set ("clapParamId", paramId ("gain"));
     addAndMakeVisible (gainSlider);
     gainAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramId ("gain"), gainSlider);
+    if (auto* p = apvts.getParameter (paramId ("gain")))
+        gainSlider.setDoubleClickReturnValue (true, p->convertFrom0to1 (p->getDefaultValue()));
     configureDbGainSliderFormatting (gainSlider);
     gainSlider.updateText();
 
@@ -282,6 +291,8 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
     resSlider.getProperties().set ("clapParamId", paramId ("res"));
     addAndMakeVisible (resSlider);
     resAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramId ("res"), resSlider);
+    if (auto* p = apvts.getParameter (paramId ("res")))
+        resSlider.setDoubleClickReturnValue (true, p->convertFrom0to1 (p->getDefaultValue()));
     configurePercentSliderFormatting (resSlider);
     resSlider.updateText();
 
@@ -292,6 +303,8 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
     dispSlider.getProperties().set ("clapParamId", paramId ("disp"));
     addChildComponent (dispSlider);
     dispAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramId ("disp"), dispSlider);
+    if (auto* p = apvts.getParameter (paramId ("disp")))
+        dispSlider.setDoubleClickReturnValue (true, p->convertFrom0to1 (p->getDefaultValue()));
     configurePercentSliderFormatting (dispSlider);
     dispSlider.updateText();
 
@@ -302,6 +315,8 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
     atkSlider.getProperties().set ("clapParamId", paramId ("attack"));
     addChildComponent (atkSlider);
     atkAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramId ("attack"), atkSlider);
+    if (auto* p = apvts.getParameter (paramId ("attack")))
+        atkSlider.setDoubleClickReturnValue (true, p->convertFrom0to1 (p->getDefaultValue()));
     configurePercentSliderFormatting (atkSlider);
     atkSlider.updateText();
 
@@ -312,6 +327,8 @@ MegaDelayEditor::TapStrip::TapStrip (MegaDelayEditor& ownerEditor, MegaDelayProc
     vstMixSlider.getProperties().set ("clapParamId", paramId ("vstMix"));
     addChildComponent (vstMixSlider);
     vstMixAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramId ("vstMix"), vstMixSlider);
+    if (auto* p = apvts.getParameter (paramId ("vstMix")))
+        vstMixSlider.setDoubleClickReturnValue (true, p->convertFrom0to1 (p->getDefaultValue()));
     configurePercentSliderFormatting (vstMixSlider);
     vstMixSlider.updateText();
 
@@ -1471,9 +1488,34 @@ void MegaDelayEditor::TapStrip::triggerLoadOrClear()
     const auto& slot = proc.getSlot (index);
     if (slot.hasInstance() || slot.isMissing())
     {
-        editor.closeHostWindow (index);
-        proc.clearPluginOnTap (index);
-        refreshDynamicState (false);
+        // Show compact action menu instead of immediately wiping hosted plugin patch state on one stray click.
+        juce::PopupMenu menu;
+        if (slot.hasInstance())
+            menu.addItem (1, "Open Editor");
+        menu.addItem (2, "Replace Plugin...");
+        if (slot.isMissing())
+            menu.addItem (3, "Scan Plugins...");
+        menu.addSeparator();
+        menu.addItem (4, "Clear Plugin");
+
+        juce::Component::SafePointer<TapStrip> safeThis (this);
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this), [safeThis] (int choice)
+        {
+            if (safeThis == nullptr || choice <= 0)
+                return;
+            if (choice == 1)
+                safeThis->editor.openHostWindow (safeThis->index);
+            else if (choice == 2)
+                safeThis->showLoadMenu();
+            else if (choice == 3)
+                safeThis->editor.openScannerDialog();
+            else if (choice == 4)
+            {
+                safeThis->editor.closeHostWindow (safeThis->index);
+                safeThis->proc.clearPluginOnTap (safeThis->index);
+                safeThis->refreshDynamicState (false);
+            }
+        });
         return;
     }
 

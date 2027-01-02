@@ -918,9 +918,17 @@ void MultitapTimeline::paint (juce::Graphics& g)
             g.fillRect (vuWell.getX() + 1.0f, juce::jmax (innerTop, sy), vuWell.getWidth() - 2.0f, segH);
         }
 
-        // Squared VFD block marker ("01".."16")
+        // Squared VFD block marker ("01".."16") — amber outline when hosted plugin is missing
+        const bool isMissingPlugin = proc.getSlot (i).isMissing();
         const juce::Rectangle<float> cap (pos.x - 9.0f, pos.y - 7.5f, 18.0f, 15.0f);
-        if (audible)
+        if (isMissingPlugin)
+        {
+            g.setColour (juce::Colour (kSoloAmber).withAlpha (0.28f));
+            g.fillRoundedRectangle (cap.expanded (1.4f), 2.0f);
+            g.setColour (juce::Colour (kSoloAmber));
+            g.fillRoundedRectangle (cap, 1.5f);
+        }
+        else if (audible)
         {
             g.setColour (juce::Colour (kTlAccentGreen).withAlpha (0.2f));
             g.fillRoundedRectangle (cap.expanded (1.2f), 2.0f);

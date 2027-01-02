@@ -1,6 +1,6 @@
 ; MegaDelay MD-1 Windows x64 Inno Setup Installer
 ; Usage:
-;   iscc /DAppVersion=1.8.2 /DStageDir=stage_win /DOutputDir=. scripts/windows-installer.iss
+;   iscc /DAppVersion=2.0.1 /DStageDir=stage_win /DOutputDir=. scripts/windows-installer.iss
 
 #ifndef AppVersion
   #define AppVersion "2.0.1"
@@ -30,8 +30,12 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 WizardStyle=modern
 PrivilegesRequired=admin
+PrivilegesRequiredOverridesAllowed=dialog
+CloseApplications=yes
+CloseApplicationsFilter=*.exe,*.dll,*.vst3,*.clap
+RestartApplications=no
 LicenseFile=..\LICENSE
-UninstallDisplayIcon={app}\MegaDelay MD-1.exe
+UninstallDisplayIcon={uninstallexe}
 
 [Types]
 #if DirExists(StageDir + "\\CLAP")
@@ -53,12 +57,24 @@ Name: "standalone"; Description: "Standalone Application"; Types: full custom
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut for Standalone app"; GroupDescription: "Additional shortcuts:"; Components: standalone; Flags: unchecked
 
+[InstallDelete]
+; Clean up linker artifacts and loose helper binaries left in shared plugin folders by older builds
+Type: files; Name: "{commoncf64}\VST3\MegaDelay MD-1.lib"
+Type: files; Name: "{commoncf64}\VST3\MegaDelay MD-1.exp"
+Type: files; Name: "{commoncf64}\CLAP\MegaDelay MD-1.lib"
+Type: files; Name: "{commoncf64}\CLAP\MegaDelay MD-1.exp"
+Type: files; Name: "{commoncf64}\CLAP\MegaDelayScanner.exe"
+
 [Files]
-Source: "{#StageDir}\VST3\*"; DestDir: "{commoncf64}\VST3"; Components: vst3; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#StageDir}\VST3\MegaDelay MD-1.vst3\*"; DestDir: "{commoncf64}\VST3\MegaDelay MD-1.vst3"; Components: vst3; Flags: ignoreversion restartreplace recursesubdirs createallsubdirs
 #if DirExists(StageDir + "\\CLAP")
-Source: "{#StageDir}\CLAP\*"; DestDir: "{commoncf64}\CLAP"; Components: clap; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#StageDir}\CLAP\MegaDelay MD-1.clap"; DestDir: "{commoncf64}\CLAP"; Components: clap; Flags: ignoreversion restartreplace
 #endif
-Source: "{#StageDir}\Standalone\*"; DestDir: "{app}"; Components: standalone; Flags: ignoreversion recursesubdirs createallsubdirs
+; Shared out-of-process scanner helper (found automatically by VST3, CLAP, and Standalone)
+#if FileExists(StageDir + "\\Helper\\MegaDelayScanner.exe")
+Source: "{#StageDir}\Helper\MegaDelayScanner.exe"; DestDir: "{commoncf64}\CWMFX\MegaDelay"; Flags: ignoreversion restartreplace
+#endif
+Source: "{#StageDir}\Standalone\MegaDelay MD-1.exe"; DestDir: "{app}"; Components: standalone; Flags: ignoreversion restartreplace
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 

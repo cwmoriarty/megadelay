@@ -1056,24 +1056,31 @@ private:
     std::atomic<float> inputPeakLinearR { 0.0f };
 
     static constexpr int kMaxPdcRingSamples = 65536;
-    static constexpr int kMaxSerialAlignSamples = 8192;
+    static constexpr int kMaxSerialAlignSamples = 65536;
     LazyAudioBuffer dryPdcRing;
     int dryPdcWritePos = 0;
     int dryPdcValidSamples = 0;
+    int dryPdcLastDelay = 0;
     LazyAudioBuffer adtPdcRing;
     int adtPdcWritePos = 0;
     int adtPdcValidSamples = 0;
+    int adtPdcLastDelay = 0;
     LazyAudioBuffer bypassPdcRing;
     int bypassPdcWritePos = 0;
     int bypassPdcValidSamples = 0;
+    int bypassPdcLastDelay = 0;
     std::array<LazyAudioBuffer, kNumTaps> tapAlignRings;
     std::array<int, kNumTaps> tapAlignWritePos {};
     std::array<int, kNumTaps> tapAlignValidSamples {};
+    std::array<int, kNumTaps> tapAlignLastDelay {};
     int lastReportedHostLatency = 0;
     juce::CriticalSection latencyReportLock;
     std::atomic<int> pendingReportedLatency { 0 };
     std::atomic<bool> latencySyncNeeded { false };
+    std::atomic<bool> resetRequested { false };
+    std::atomic<bool> resourcesReleased { false };
     std::atomic<bool> inProcessBlockFlag { false };
+    juce::CriticalSection stateTreeLock;
     std::atomic<int> activeEditorCount { 0 };
     std::atomic<uint64_t> stateRevision { 1u };
     std::atomic<uint64_t> rigVersion { 1u };
@@ -1100,9 +1107,11 @@ private:
     std::array<LazyAudioBuffer, kNumGlobalSlots> globalSlotDryAlignRings;
     std::array<int, kNumGlobalSlots> globalSlotDryAlignWritePos {};
     std::array<int, kNumGlobalSlots> globalSlotDryAlignValidSamples {};
+    std::array<int, kNumGlobalSlots> globalSlotDryAlignLastDelay {};
     std::array<LazyAudioBuffer, 2> oddEvenAlignRings;
     std::array<int, 2> oddEvenAlignWritePos {};
     std::array<int, 2> oddEvenAlignValidSamples {};
+    std::array<int, 2> oddEvenAlignLastDelay {};
     juce::MidiBuffer scratchMidi;
 
     double psModLfoPhase = 0.0;

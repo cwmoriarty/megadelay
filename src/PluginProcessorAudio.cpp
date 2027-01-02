@@ -500,6 +500,15 @@ void MegaDelayProcessor::processInternal (juce::AudioBuffer<float>& buffer, juce
         return;
     }
 
+    // If a host (e.g. FL Studio / Reaper) resumes processBlock after releaseResources() without prepareToPlay(),
+    // avoid invoking released third-party plugins and pass clean dry audio.
+    if (resourcesReleased.load (std::memory_order_acquire))
+    {
+        if (! midi.isEmpty())
+            processMidiRange (midi, std::numeric_limits<int>::min(), std::numeric_limits<int>::max(), false);
+        return;
+    }
+
     const bool trailsEnabled = rawGlobal.trails->load (std::memory_order_relaxed) > 0.5f;
 
     if (! isBypassed)
@@ -600,6 +609,18 @@ void MegaDelayProcessor::processInternal (juce::AudioBuffer<float>& buffer, juce
     }
 
     wasBypassedLastBlock = isBypassed;
+
+    // During offline bounces, advance sample-clocked Rig Macros, Morph, Meta-Scan, Sequencer & Robots
+    // before snapshotting block parameters (wall-clock 30 Hz Timer cannot keep pace with fast bounces).
+    if (isNonRealtime())
+    {
+        const double srOffline = preparedSampleRate.load (std::memory_order_acquire);
+        const double dtSec = static_cast<double> (totalSamples) / (srOffline > 0.0 ? srOffline : 44100.0);
+        pollRigMacroAutomation();
+        pollMorphAutomation();
+        pollMetaScanAutomation();
+        pollSequencerAndRobots (dtSec);
+    }
 
     // Hoist block-invariant parameters once per stateRevision/clapModRevision change (eliminates ~150 atomic loads per 32-sample block).
     // CLAP-modulatable parameters read non-destructive effective values (base + CLAP_EVENT_PARAM_MOD).
@@ -1031,10 +1052,61 @@ void MegaDelayProcessor::processInternal (juce::AudioBuffer<float>& buffer, juce
     const bool hasValidScBus = useExtSc && scBusChannels > 0 && scStartCh >= 0 && (scStartCh + scBusChannels) <= numHostCh;
     const bool hasMidi = ! midi.isEmpty();
 
+    // Lightweight stack-allocated AudioPlayHead wrapper advancing sample/time/PPQ across 128-sample chunks
+    // so tempo-synced hosted plugins never see frozen transport positions during large host buffers.
+    struct OffsetPlayHead final : juce::AudioPlayHead
+    {
+        juce::AudioPlayHead* base = nullptr;
+        int64_t sampleOffset = 0;
+        double sr = 44100.0;
+        mutable PositionInfo cached {};
+        mutable bool hasBase = false;
+        mutable bool cachedValid = false;
+
+        juce::Optional<PositionInfo> getPosition() const override
+        {
+            if (base == nullptr)
+                return juce::nullopt;
+            if (! cachedValid)
+            {
+                if (auto opt = base->getPosition())
+                {
+                    cached = *opt;
+                    hasBase = true;
+                }
+                cachedValid = true;
+            }
+            if (! hasBase)
+                return juce::nullopt;
+            PositionInfo info = cached;
+            if (sampleOffset > 0 && sr > 0.0)
+            {
+                const double dtSec = static_cast<double> (sampleOffset) / sr;
+                if (auto s = info.getTimeInSamples(); s.hasValue())
+                    info.setTimeInSamples (*s + sampleOffset);
+                if (auto sec = info.getTimeInSeconds(); sec.hasValue())
+                    info.setTimeInSeconds (*sec + dtSec);
+                if (auto ppq = info.getPpqPosition(); ppq.hasValue())
+                {
+                    if (auto bpm = info.getBpm(); bpm.hasValue() && std::isfinite (*bpm) && *bpm > 0.0 && info.getIsPlaying())
+                        info.setPpqPosition (*ppq + dtSec * (*bpm / 60.0));
+                }
+            }
+            return info;
+        }
+    };
+
+    const double srForOffset = preparedSampleRate.load (std::memory_order_acquire);
     int offset = 0;
     while (offset < totalSamples)
     {
         const int chunk = juce::jmin (kMaxInternalChunk, totalSamples - offset);
+
+        OffsetPlayHead offsetPh;
+        offsetPh.base = activePlayHead;
+        offsetPh.sampleOffset = static_cast<int64_t> (offset);
+        offsetPh.sr = srForOffset > 0.0 ? srForOffset : 44100.0;
+        juce::AudioPlayHead* chunkPlayHead = (activePlayHead != nullptr && offset > 0) ? &offsetPh : activePlayHead;
 
         if (hasMidi)
         {
@@ -1075,7 +1147,12 @@ void MegaDelayProcessor::processInternal (juce::AudioBuffer<float>& buffer, juce
             sidechainBuf.copyFrom (1, 0, scR, chunk);
         }
 
-        processChunk (chunk, activePlayHead, isBypassed, bp);
+        // Mono 1->1 output safety: prevent Dry+-Wet opposite-polarity cancellation when folded to mono.
+        BlockParamsSnapshot chunkBp = bp;
+        if (mainOutChCount == 1 && chunkBp.wetPhaseMode == 2)
+            chunkBp.wetPhaseMode = 0;
+
+        processChunk (chunk, chunkPlayHead, isBypassed, chunkBp);
 
         buffer.copyFrom (0, offset, outScratchBuf, 0, 0, chunk);
         if (mainOutChCount >= 2)
@@ -1100,8 +1177,12 @@ void MegaDelayProcessor::processInternal (juce::AudioBuffer<float>& buffer, juce
 
 void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHead, bool isBypassed, const BlockParamsSnapshot& bp)
 {
-    if (safety.consumePanic())
+    if (resetRequested.exchange (false, std::memory_order_acq_rel) || safety.consumePanic())
+    {
         clearAllDelayState (true);
+        wasBypassedLastBlock = false;
+        inputSendNeedsSnap = true;
+    }
 
     const bool rubHeld   = momentaryRubber.load (std::memory_order_relaxed);
     const bool brakeHeld = momentaryBrake.load (std::memory_order_relaxed);
@@ -1112,7 +1193,8 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
     degradeCfg.fsrClockDrop = fsrHeld;
 
     const float mashFb      = juce::jlimit (0.0f, 1.18f, bp.baseFeedback + 0.35f * bp.mashAmt + bp.runawayBoost);
-    const float feedbackAmt = warpHeld ? juce::jmax (mashFb, 1.12f) : mashFb;
+    // Zero-delay FX-rack mode (delayOff) must suppress feedback send so no parasitic 129-sample comb rings.
+    const float feedbackAmt = bp.delayOff ? 0.0f : (warpHeld ? juce::jmax (mashFb, 1.12f) : mashFb);
     const float echoDensity = juce::jlimit (0.0f, 1.0f, juce::jmax (bp.baseDensity + 0.30f * bp.mashAmt, juce::jmax (bp.spectralCfg.ghostAmt * 0.55f, bp.netWarpAmt * 0.65f)));
     const float sweepDepth  = juce::jlimit (0.0f, 1.0f, bp.baseSweepD + 0.25f * bp.mashAmt);
 
@@ -1181,7 +1263,11 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
         for (int s = 0; s < n; ++s)
             blkPk = juce::jmax (blkPk, std::abs (envSrcL[s]), std::abs (envSrcR[s]));
         const float prevPk = liveInputEnvPeak.load (std::memory_order_relaxed);
-        const float smoothed = (blkPk > prevPk) ? (prevPk * 0.35f + blkPk * 0.65f) : (prevPk * 0.85f + blkPk * 0.15f);
+        const double envSr = sr > 0.0 ? sr : 44100.0;
+        const float attC = static_cast<float> (std::exp (-static_cast<double> (n) / (0.0025 * envSr)));
+        const float relC = static_cast<float> (std::exp (-static_cast<double> (n) / (0.0165 * envSr)));
+        const float smoothed = (blkPk > prevPk) ? (prevPk * attC + blkPk * (1.0f - attC))
+                                                : (prevPk * relC + blkPk * (1.0f - relC));
         liveInputEnvPeak.store (juce::jlimit (0.0f, 1.0f, smoothed), std::memory_order_relaxed);
     }
 
@@ -1723,6 +1809,7 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
                     if (! lvlSmoothing)
                         portalLvlSmoothers[pi].skip (n);
                     const int pValid = portalValidSamples[pi];
+                    const float portalDcPole = static_cast<float> (std::exp (-juce::MathConstants<double>::twoPi * 20.0 / juce::jmax (8000.0, sr)));
                     for (int s = 0; s < n; ++s)
                     {
                         const bool rdOk = (pValid + s >= dSamp);
@@ -1731,8 +1818,8 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
                         else if (rd >= portalRingSize) rd -= portalRingSize;
                         const float pInL = rdOk ? Layer4Safety::sanitizeSample (rL[rd]) : 0.0f;
                         const float pInR = rdOk ? Layer4Safety::sanitizeSample (rR[rd]) : 0.0f;
-                        const float fL = pInL - dcX[0] + 0.995f * dcY[0]; dcX[0] = pInL; dcY[0] = fL;
-                        const float fR = pInR - dcX[1] + 0.995f * dcY[1]; dcX[1] = pInR; dcY[1] = fR;
+                        const float fL = pInL - dcX[0] + portalDcPole * dcY[0]; dcX[0] = pInL; dcY[0] = fL;
+                        const float fR = pInR - dcX[1] + portalDcPole * dcY[1]; dcX[1] = pInR; dcY[1] = fR;
                         const float lvl = lvlSmoothing ? portalLvlSmoothers[pi].getNextValue() : constLvl;
                         dL[s] = fastTanh (dL[s] + fastTanh (fL) * lvl);
                         dR[s] = fastTanh (dR[s] + fastTanh (fR) * lvl);
@@ -1945,7 +2032,17 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
         auto alignPartnerBus = [this, n] (size_t busIdx, juce::AudioBuffer<float>& busView, int delaySamp) noexcept
         {
             if (delaySamp <= 0)
+            {
+                oddEvenAlignValidSamples[busIdx] = 0;
+                oddEvenAlignLastDelay[busIdx] = 0;
                 return;
+            }
+            if (oddEvenAlignLastDelay[busIdx] != delaySamp)
+            {
+                if (oddEvenAlignLastDelay[busIdx] == 0)
+                    oddEvenAlignValidSamples[busIdx] = 0;
+                oddEvenAlignLastDelay[busIdx] = delaySamp;
+            }
             auto* alignBuf = oddEvenAlignRings[busIdx].getAudioThread();
             if (alignBuf == nullptr || alignBuf->getNumSamples() < kMaxSerialAlignSamples)
                 return;
@@ -2020,6 +2117,9 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
     // Delay dryView (and adtScratchView if active) by dryPdcSamples (tap PDC + Master Wet Insert PDC) only when > 0 (P4).
     if (dryPdcSamples > 0 || lastReportedHostLatency > 0)
     {
+        if (dryPdcLastDelay == 0 && dryPdcSamples > 0)
+            dryPdcValidSamples = 0;
+        dryPdcLastDelay = dryPdcSamples;
         if (auto* dryRingBuf = dryPdcRing.getAudioThread();
             dryRingBuf != nullptr && dryRingBuf->getNumSamples() >= kMaxPdcRingSamples)
         {
@@ -2049,8 +2149,16 @@ void MegaDelayProcessor::processChunk (int n, juce::AudioPlayHead* activePlayHea
             }
         }
     }
+    else
+    {
+        dryPdcValidSamples = 0;
+        dryPdcLastDelay = 0;
+    }
     if (bp.adtEnable && dryPdcSamples > 0)
     {
+        if (adtPdcLastDelay == 0)
+            adtPdcValidSamples = 0;
+        adtPdcLastDelay = dryPdcSamples;
         if (auto* adtRingBuf = adtPdcRing.getAudioThread();
             adtRingBuf != nullptr && adtRingBuf->getNumSamples() >= kMaxPdcRingSamples)
         {
@@ -2368,6 +2476,21 @@ void MegaDelayProcessor::processGlobalSlotAudio (int slotIndex,
     auto& alignRing = globalSlotDryAlignRings[idx];
     int& alignWp = globalSlotDryAlignWritePos[idx];
     int& alignValid = globalSlotDryAlignValidSamples[idx];
+    int& alignLastDelay = globalSlotDryAlignLastDelay[idx];
+    if (slotLat <= 0)
+    {
+        alignValid = 0;
+        alignLastDelay = 0;
+    }
+    else if (alignLastDelay == 0)
+    {
+        alignValid = 0;
+        alignLastDelay = slotLat;
+    }
+    else
+    {
+        alignLastDelay = slotLat;
+    }
     auto* gAlignBuf = (alignDryForLatency && slotLat > 0) ? alignRing.getAudioThread() : nullptr;
     if (alignDryForLatency && slotLat > 0 && gAlignBuf != nullptr && gAlignBuf->getNumSamples() >= kMaxSerialAlignSamples)
     {

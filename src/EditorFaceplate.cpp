@@ -156,8 +156,13 @@ MegaDelayEditor::RigFaceplateView::RigFaceplateView (MegaDelayEditor& ownerEdito
     };
     timeKnob.valueFromTextFunction = [] (const juce::String& t)
     {
-        return juce::jlimit (1.0, kMaxDelaySec * 1000.0, t.trimCharactersAtEnd ("msMS ").getDoubleValue());
+        auto s = t.trim().toLowerCase();
+        const bool isSec = s.endsWith ("s") && ! s.endsWith ("ms");
+        const double v = s.trimCharactersAtEnd ("ms ").getDoubleValue();
+        return juce::jlimit (1.0, kMaxDelaySec * 1000.0, isSec ? (v * 1000.0) : v);
     };
+    if (auto* p = apvts.getParameter ("timeMs"))
+        timeKnob.setDoubleClickReturnValue (true, p->convertFrom0to1 (p->getDefaultValue()));
     timeKnob.updateText();
 
     configureRotaryKnob (fbKnob, "Delay feedback amount");
@@ -168,12 +173,16 @@ MegaDelayEditor::RigFaceplateView::RigFaceplateView (MegaDelayEditor& ownerEdito
     {
         return juce::jlimit (0.0, 1.20, text.trim().trimCharactersAtEnd ("%").getDoubleValue() * 0.01);
     };
+    if (auto* p = apvts.getParameter ("feedback"))
+        fbKnob.setDoubleClickReturnValue (true, p->convertFrom0to1 (p->getDefaultValue()));
     fbKnob.updateText();
 
     configureRotaryKnob (mixKnob, "Dry wet balance");
     mixKnob.getProperties().set ("clapParamId", "mix");
     mixAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "mix", mixKnob);
     configurePercentSliderFormatting (mixKnob);
+    if (auto* p = apvts.getParameter ("mix"))
+        mixKnob.setDoubleClickReturnValue (true, p->convertFrom0to1 (p->getDefaultValue()));
     mixKnob.updateText();
 
     static constexpr std::array<const char*, 4> kMacroTips {
@@ -187,6 +196,8 @@ MegaDelayEditor::RigFaceplateView::RigFaceplateView (MegaDelayEditor& ownerEdito
         macroKnobs[idx].getProperties().set ("clapParamId", "rigMacro" + juce::String (m));
         macroAtts[idx] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
             apvts, "rigMacro" + juce::String (m), macroKnobs[idx]);
+        if (auto* mp = apvts.getParameter ("rigMacro" + juce::String (m)))
+            macroKnobs[idx].setDoubleClickReturnValue (true, mp->convertFrom0to1 (mp->getDefaultValue()));
         macroKnobs[idx].onValueChange = [this]
         {
             proc.pollRigMacroAutomation();
@@ -235,7 +246,7 @@ void MegaDelayEditor::RigFaceplateView::configureRotaryKnob (juce::Slider& s, co
     s.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 78, 19);
     s.setRotaryParameters (juce::MathConstants<float>::pi * 1.25f,
                            juce::MathConstants<float>::pi * 2.75f, true);
-    s.setDoubleClickReturnValue (true, 0.5);
+    s.setScrollWheelEnabled (false);
     s.setTooltip (tooltip);
     addAndMakeVisible (s);
 }

@@ -31,6 +31,7 @@ struct ScanResult
 
 juce::File findScannerHelperExecutable();
 void setScannerHelperOverrideForTest (const juce::File& helperExe);
+bool checkScannerHelperHealth (juce::String* errorOut = nullptr);
 
 ScanResult runHelperCommand (const juce::StringArray& helperArgs,
                              int timeoutMs = 12000,
@@ -70,6 +71,8 @@ public:
 
     bool isScanning() const noexcept { return scanning.load (std::memory_order_acquire); }
     bool hasFinished() const noexcept { return finished.load (std::memory_order_acquire); }
+    bool wasHelperBlocked() const noexcept { return helperBlocked.load (std::memory_order_acquire); }
+    juce::String getHelperError() const;
     float getProgress() const noexcept;
     int getTotalCount() const noexcept { return totalItems.load (std::memory_order_acquire); }
     int getCompletedCount() const noexcept { return completedItems.load (std::memory_order_acquire); }
@@ -82,12 +85,22 @@ public:
 private:
     void run() override;
 
+    struct FormatScanPlan
+    {
+        juce::String formatName;
+        juce::FileSearchPath searchPaths;
+    };
+
+    std::vector<FormatScanPlan> formatPlans;
+    juce::StringArray initialBlacklisted;
+    juce::Array<juce::PluginDescription> initialKnownTypes;
     std::vector<WorkItem> queue;
     juce::File deadMansPedal;
     int timeoutMs = 12000;
     bool helperFound = false;
 
     std::atomic<bool> stopRequested { false };
+    std::atomic<bool> helperBlocked { false };
     std::atomic<bool> scanning { false };
     std::atomic<bool> finished { false };
     std::atomic<int> totalItems { 0 };
@@ -96,6 +109,7 @@ private:
 
     mutable juce::CriticalSection stateLock;
     juce::String currentItemLabel;
+    juce::String helperErrorMessage;
     std::vector<CompletedItem> pendingCompleted;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AsyncBatchScanner)

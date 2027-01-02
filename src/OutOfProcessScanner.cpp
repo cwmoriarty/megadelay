@@ -1,8 +1,17 @@
 #include "OutOfProcessScanner.h"
 #include "ProcessorHelpers.h"
+#if HAS_CLAP_JUCE_EXTENSIONS
+ #include "ClapHostFormat.h"
+#endif
 
 #include <atomic>
 #include <mutex>
+#if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX 1
+ #endif
+ #include <windows.h>
+#endif
 
 namespace megadelay::oop
 {
@@ -69,7 +78,10 @@ juce::File probeHelperNear (const juce::File& location)
     const auto bin = scannerBinaryName();
     auto isValidHelper = [] (const juce::File& f) -> bool
     {
-        return f.existsAsFile() && ! f.isSymbolicLink();
+        if (! f.exists())
+            return false;
+        const auto resolved = f.isSymbolicLink() ? f.getLinkedTarget() : f;
+        return resolved.existsAsFile();
     };
 
     // 1. Inside a macOS / VST3 / AU / CLAP / Standalone bundle: <bundle>/Contents/Helpers/MegaDelayScanner
@@ -141,6 +153,25 @@ juce::File findScannerHelperExecutable()
             return helperOverrideFile().existsAsFile() ? helperOverrideFile() : juce::File();
     }
 
+   #if JUCE_WINDOWS
+    // Resolve our own DLL/EXE module path directly (works for CLAP even when clap-juce-extensions has no DllMain).
+    {
+        HMODULE hMod = nullptr;
+        if (GetModuleHandleExW (GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                reinterpret_cast<LPCWSTR> (&findScannerHelperExecutable),
+                                &hMod) != 0 && hMod != nullptr)
+        {
+            wchar_t modPath[4096] {};
+            const DWORD len = GetModuleFileNameW (hMod, modPath, static_cast<DWORD> (std::size (modPath) - 1));
+            if (len > 0 && len < std::size (modPath) - 1)
+            {
+                if (auto found = probeHelperNear (juce::File (juce::String (modPath))); found.existsAsFile())
+                    return found;
+            }
+        }
+    }
+   #endif
+
     // Check currentApplicationFile first — for plugins (VST3/AU/CLAP), this points to OUR plugin bundle/binary,
     // NOT the host DAW executable.
     if (auto found = probeHelperNear (juce::File::getSpecialLocation (juce::File::currentApplicationFile));
@@ -156,7 +187,43 @@ juce::File findScannerHelperExecutable()
         return found;
     }
 
+    // Canonical shared helper locations for cross-format Windows/Linux installations
+    const auto bin = scannerBinaryName();
+   #if JUCE_WINDOWS
+    {
+        const auto commonFiles = juce::SystemStats::getEnvironmentVariable ("COMMONPROGRAMFILES", {});
+        if (commonFiles.isNotEmpty())
+        {
+            const auto shared = juce::File (commonFiles).getChildFile ("CWMFX").getChildFile ("MegaDelay").getChildFile (bin);
+            if (shared.existsAsFile())
+                return shared;
+        }
+    }
+   #elif JUCE_LINUX
+    {
+        const juce::File candidates[] = {
+            juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile (".local/libexec/megadelay").getChildFile (bin),
+            juce::File ("/usr/local/libexec/megadelay").getChildFile (bin),
+            juce::File ("/usr/libexec/megadelay").getChildFile (bin)
+        };
+        for (const auto& c : candidates)
+            if (c.exists() && c.getLinkedTarget().existsAsFile())
+                return c.getLinkedTarget();
+    }
+   #endif
+
     return {};
+}
+
+bool checkScannerHelperHealth (juce::String* errorOut)
+{
+    juce::StringArray args;
+    args.add ("--health-check");
+    const auto res = runHelperCommand (args, 5000, nullptr);
+    const bool ok = (res.status == ScanResult::Status::NoPluginsFound || res.status == ScanResult::Status::Success);
+    if (! ok && errorOut != nullptr)
+        *errorOut = res.errorMessage.isNotEmpty() ? res.errorMessage : "MegaDelayScanner failed health check.";
+    return ok;
 }
 
 ScanResult runHelperCommand (const juce::StringArray& helperArgs,
@@ -325,13 +392,13 @@ AsyncBatchScanner::AsyncBatchScanner (juce::AudioPluginFormatManager& formatMana
                                       const juce::File& deadMansPedalFile,
                                       int perPluginTimeoutMs)
     : juce::Thread ("MegaDelayPluginScanner"),
+      initialBlacklisted (existingPlugins.getBlacklistedFiles()),
+      initialKnownTypes (existingPlugins.getTypes()),
       deadMansPedal (deadMansPedalFile),
       timeoutMs (juce::jmax (500, perPluginTimeoutMs)),
       helperFound (findScannerHelperExecutable().existsAsFile())
 {
-    const auto blacklisted = existingPlugins.getBlacklistedFiles();
-    const auto existingTypes = existingPlugins.getTypes();
-
+    // Capture search plans quickly on the caller thread; perform directory walking off the UI thread in run().
     for (int i = 0; i < formatManager.getNumFormats(); ++i)
     {
         auto* fmt = formatManager.getFormat (i);
@@ -342,34 +409,8 @@ AsyncBatchScanner::AsyncBatchScanner (juce::AudioPluginFormatManager& formatMana
         if (searchPaths.getNumPaths() <= 0)
             continue;
 
-        const auto files = fmt->searchPathsForPlugins (searchPaths, true, false);
-        const auto fmtName = fmt->getName();
-
-        for (const auto& fileOrId : files)
-        {
-            if (fileOrId.isEmpty() || isDisallowedTarget (fileOrId))
-                continue;
-            if (blacklisted.contains (fileOrId))
-                continue;
-
-            bool alreadyFresh = false;
-            for (const auto& known : existingTypes)
-            {
-                if (known.pluginFormatName == fmtName && known.fileOrIdentifier == fileOrId)
-                {
-                    if (! fmt->pluginNeedsRescanning (known))
-                        alreadyFresh = true;
-                    break;
-                }
-            }
-            if (alreadyFresh)
-                continue;
-
-            queue.push_back ({ fmtName, fileOrId });
-        }
+        formatPlans.push_back ({ fmt->getName(), searchPaths });
     }
-
-    totalItems.store (static_cast<int> (queue.size()), std::memory_order_release);
 }
 
 AsyncBatchScanner::~AsyncBatchScanner()
@@ -379,13 +420,14 @@ AsyncBatchScanner::~AsyncBatchScanner()
 
 bool AsyncBatchScanner::startScanning()
 {
-    if (! helperFound || queue.empty())
+    if (! helperFound || formatPlans.empty())
     {
         finished.store (true, std::memory_order_release);
         return false;
     }
 
     stopRequested.store (false, std::memory_order_release);
+    helperBlocked.store (false, std::memory_order_release);
     scanning.store (true, std::memory_order_release);
     finished.store (false, std::memory_order_release);
     startThread (juce::Thread::Priority::background);
@@ -405,7 +447,7 @@ float AsyncBatchScanner::getProgress() const noexcept
 {
     const int tot = totalItems.load (std::memory_order_acquire);
     if (tot <= 0)
-        return 1.0f;
+        return finished.load (std::memory_order_acquire) ? 1.0f : 0.0f;
     const int done = completedItems.load (std::memory_order_acquire);
     return juce::jlimit (0.0f, 1.0f, static_cast<float> (done) / static_cast<float> (tot));
 }
@@ -414,6 +456,12 @@ juce::String AsyncBatchScanner::getCurrentPluginName() const
 {
     const juce::ScopedLock sl (stateLock);
     return currentItemLabel;
+}
+
+juce::String AsyncBatchScanner::getHelperError() const
+{
+    const juce::ScopedLock sl (stateLock);
+    return helperErrorMessage;
 }
 
 bool AsyncBatchScanner::drainCompletedInto (juce::KnownPluginList& targetList)
@@ -451,6 +499,81 @@ bool AsyncBatchScanner::drainCompletedInto (juce::KnownPluginList& targetList)
 
 void AsyncBatchScanner::run()
 {
+    // 1. Verify MegaDelayScanner can actually launch before scanning so Gatekeeper/AV/sandbox
+    //    blocks never poison the user's entire plugin blacklist.
+    juce::String healthErr;
+    if (! checkScannerHelperHealth (&healthErr))
+    {
+        {
+            const juce::ScopedLock sl (stateLock);
+            helperErrorMessage = healthErr;
+            currentItemLabel = "Scanner blocked: " + healthErr;
+        }
+        helperBlocked.store (true, std::memory_order_release);
+        scanning.store (false, std::memory_order_release);
+        finished.store (true, std::memory_order_release);
+        return;
+    }
+
+    // 2. Discover candidate plugin files off the UI thread.
+    {
+        const juce::ScopedLock sl (stateLock);
+        currentItemLabel = "Discovering plugin folders...";
+    }
+    juce::AudioPluginFormatManager workerFm;
+    juce::addDefaultFormatsToManager (workerFm);
+   #if HAS_CLAP_JUCE_EXTENSIONS
+    workerFm.addFormat (std::make_unique<megadelay::ClapHostPluginFormat>());
+   #endif
+
+    queue.clear();
+    for (const auto& plan : formatPlans)
+    {
+        if (threadShouldExit() || stopRequested.load (std::memory_order_acquire))
+            break;
+
+        juce::AudioPluginFormat* fmt = nullptr;
+        for (int i = 0; i < workerFm.getNumFormats(); ++i)
+        {
+            if (auto* cand = workerFm.getFormat (i); cand != nullptr && cand->getName() == plan.formatName)
+            {
+                fmt = cand;
+                break;
+            }
+        }
+        if (fmt == nullptr || ! fmt->canScanForPlugins())
+            continue;
+
+        const auto files = fmt->searchPathsForPlugins (plan.searchPaths, true, false);
+        for (const auto& fileOrId : files)
+        {
+            if (threadShouldExit() || stopRequested.load (std::memory_order_acquire))
+                break;
+            if (fileOrId.isEmpty() || isDisallowedTarget (fileOrId))
+                continue;
+            if (initialBlacklisted.contains (fileOrId))
+                continue;
+
+            bool alreadyFresh = false;
+            for (const auto& known : initialKnownTypes)
+            {
+                if (known.pluginFormatName == plan.formatName && known.fileOrIdentifier == fileOrId)
+                {
+                    if (! fmt->pluginNeedsRescanning (known))
+                        alreadyFresh = true;
+                    break;
+                }
+            }
+            if (alreadyFresh)
+                continue;
+
+            queue.push_back ({ plan.formatName, fileOrId });
+        }
+    }
+
+    totalItems.store (static_cast<int> (queue.size()), std::memory_order_release);
+
+    // 3. Scan each candidate out-of-process with timeout/crash isolation.
     for (size_t i = 0; i < queue.size(); ++i)
     {
         if (threadShouldExit() || stopRequested.load (std::memory_order_acquire))
@@ -472,6 +595,14 @@ void AsyncBatchScanner::run()
 
         if (res.status == ScanResult::Status::Cancelled || threadShouldExit())
             break;
+
+        if (res.status == ScanResult::Status::HelperMissing || res.status == ScanResult::Status::Failed)
+        {
+            // Launch failure (e.g. sandbox EPERM or AV block): count failure without blacklisting healthy plugins.
+            failedCount.fetch_add (1, std::memory_order_relaxed);
+            completedItems.fetch_add (1, std::memory_order_release);
+            continue;
+        }
 
         CompletedItem comp;
         comp.fileOrIdentifier = item.fileOrIdentifier;

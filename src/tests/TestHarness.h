@@ -310,3 +310,4 @@ void testV114ProductionReadinessAndDspPolish();
 void testCurated64EraRigsAndLazyBuffersAndThreeViews();
 void testV201AuditHardening();
 void testV202PerfAndParityFixes();
+void testProduction10kReadiness();

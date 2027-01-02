@@ -1,5 +1,13 @@
 #include "PluginProcessor.h"
 #include "ProcessorHelpers.h"
+#if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX 1
+ #endif
+ #include <windows.h>
+#else
+ #include <unistd.h>
+#endif
 #if HAS_CLAP_JUCE_EXTENSIONS
  #include <clap/factory/preset-discovery.h>
 #endif
@@ -106,7 +114,7 @@ bool parseFiniteNumber (const juce::String& text, double& outVal) noexcept
 
 bool decodeValidatedBase64 (const juce::String& b64,
                             juce::MemoryBlock& outBlock,
-                            size_t maxBytes = 16u * 1024u * 1024u)
+                            size_t maxBytes = 64u * 1024u * 1024u)
 {
     outBlock.reset();
     const auto trimmed = b64.trim();
@@ -1641,25 +1649,49 @@ void MegaDelayProcessor::applyTapRestores (std::array<PendingTapRestore, kNumTap
 {
     const double sr = getPreparedSampleRate();
 
-    // Safe-Load Crash Guard:
-    // 1) Holding Shift while loading a DAW project skips instantiating hosted plugins (preserving their chunks as MISSING).
-    // 2) If a previous project load crashed inside a third-party plugin's constructor/setStateInformation,
-    //    LoadCrashPedal.txt still exists on disk with its fileOrIdentifier; skip that plugin automatically on reopen.
+    // Safe-Load Crash Guard (PID-tagged + InterProcessLock so concurrent instances never poison each other):
+    const auto myPid = juce::String (juce::Time::getCurrentTime().toMilliseconds()) + ":" + juce::String::toHexString (reinterpret_cast<uintptr_t> (this));
     const auto pedalFile = getLoadCrashPedalFile();
     if (pedalFile.existsAsFile())
     {
-        const auto crashedId = pedalFile.loadFileAsString().trim();
-        if (crashedId.isNotEmpty())
+        juce::InterProcessLock ipLock ("MegaDelayLoadCrashPedalLock");
+        if (ipLock.enter (200))
         {
-            const juce::ScopedLock sl (userPresetLock);
-            if (! sessionCrashSkippedPlugins.contains (crashedId))
-                sessionCrashSkippedPlugins.add (crashedId);
+            if (pedalFile.existsAsFile())
+            {
+                const auto rawPedal = pedalFile.loadFileAsString().trim();
+                const int barPos = rawPedal.indexOfChar ('|');
+                const auto pedalPid = (barPos > 0) ? rawPedal.substring (0, barPos) : juce::String();
+                const auto crashedId = (barPos > 0) ? rawPedal.substring (barPos + 1).trim() : rawPedal;
+                const auto curPid = juce::String (
+                   #if JUCE_WINDOWS
+                    static_cast<int64_t> (GetCurrentProcessId())
+                   #else
+                    static_cast<int64_t> (getpid())
+                   #endif
+                );
+                // Treat pedal as a real crash only if written by a prior process (different PID) or untagged legacy pedal.
+                if (crashedId.isNotEmpty() && (pedalPid.isEmpty() || pedalPid != curPid))
+                {
+                    {
+                        const juce::ScopedLock sl (userPresetLock);
+                        if (! sessionCrashSkippedPlugins.contains (crashedId))
+                            sessionCrashSkippedPlugins.add (crashedId);
+                    }
+                    pedalFile.deleteFile();
+                }
+            }
+            ipLock.exit();
         }
-        pedalFile.deleteFile();
     }
 
+    const bool isMsgThread = []
+    {
+        auto* mm = juce::MessageManager::getInstanceWithoutCreating();
+        return mm != nullptr && mm->isThisTheMessageThread();
+    }();
     const bool shiftSafeLoad = safeLoadForceForTest.load (std::memory_order_acquire)
-                               || juce::ModifierKeys::getCurrentModifiersRealtime().isShiftDown();
+                               || (isMsgThread && juce::ModifierKeys::getCurrentModifiersRealtime().isShiftDown());
     bool triggeredThisRestore = false;
 
     const auto knownTypes = getKnownPlugins().getTypes();
@@ -1684,6 +1716,22 @@ void MegaDelayProcessor::applyTapRestores (std::array<PendingTapRestore, kNumTap
                 return true;
             }
         }
+        // Cross-machine / relocated folder fallback: match by format + uniqueId + identity (ignoring path differences).
+        for (const auto& k : knownTypes)
+        {
+            if (isMegaDelayPluginDescription (k))
+                continue;
+            if (k.pluginFormatName == candidate.pluginFormatName
+                && candidate.uniqueId != 0
+                && k.uniqueId == candidate.uniqueId
+                && ((candidate.descriptiveName.isNotEmpty() && k.descriptiveName == candidate.descriptiveName)
+                    || (candidate.name.isNotEmpty() && k.name == candidate.name
+                        && candidate.manufacturerName.isNotEmpty() && k.manufacturerName == candidate.manufacturerName)))
+            {
+                outDesc = k;
+                return true;
+            }
+        }
         if (isSafeUnscannedPluginRestore (candidate, getFormatManager()))
         {
             outDesc = candidate;
@@ -1691,6 +1739,15 @@ void MegaDelayProcessor::applyTapRestores (std::array<PendingTapRestore, kNumTap
         }
         return false;
     };
+
+    const auto curPidStr = juce::String (
+       #if JUCE_WINDOWS
+        static_cast<int64_t> (GetCurrentProcessId())
+       #else
+        static_cast<int64_t> (getpid())
+       #endif
+    );
+    (void) myPid;
 
     auto restoreOneSlot = [&] (HostedSlot& slot, PendingTapRestore& item)
     {
@@ -1723,12 +1780,24 @@ void MegaDelayProcessor::applyTapRestores (std::array<PendingTapRestore, kNumTap
 
             if (pedalFile != juce::File())
             {
-                pedalFile.getParentDirectory().createDirectory();
-                pedalFile.replaceWithText (key);
+                juce::InterProcessLock ipLock ("MegaDelayLoadCrashPedalLock");
+                if (ipLock.enter (200))
+                {
+                    pedalFile.getParentDirectory().createDirectory();
+                    pedalFile.replaceWithText (curPidStr + "|" + key);
+                    ipLock.exit();
+                }
             }
             const bool loadedOk = slot.loadPlugin (trustedDesc, getFormatManager(), sr, kMaxInternalChunk, &deletionPool, statePtr, nullptr);
             if (pedalFile != juce::File())
-                pedalFile.deleteFile();
+            {
+                juce::InterProcessLock ipLock ("MegaDelayLoadCrashPedalLock");
+                if (ipLock.enter (200))
+                {
+                    pedalFile.deleteFile();
+                    ipLock.exit();
+                }
+            }
 
             if (! loadedOk)
                 slot.setMissingPlugin (item.desc, statePtr, &deletionPool);
@@ -2235,11 +2304,23 @@ void MegaDelayProcessor::setStateInformation (const void* data, int sizeInBytes)
 
     if (auto root = parseBinaryXmlSafely (data, sizeInBytes, static_cast<size_t> (kMaxStateBytes)))
     {
+        const ScopedPollSuppress undoGuard (suppressUndoCapture);
+        const juce::ScopedLock treeSl (stateTreeLock);
         if (loadStateFromXml (*root))
         {
-            // Host session recall detaches any disk file handle while preserving the saved presetName display label.
-            const juce::ScopedLock sl (userPresetLock);
-            activeUserPresetFile = juce::File();
+            {
+                const juce::ScopedLock sl (userPresetLock);
+                activeUserPresetFile = juce::File();
+            }
+            // Clear stale A/B Compare & Undo history from prior session state.
+            {
+                const juce::ScopedLock sl (historyLock);
+                compareSlots[0] = {};
+                compareSlots[1] = {};
+                undoStack.clear();
+                undoCursor = -1;
+                undoQuietTicks = 0;
+            }
         }
     }
 }
@@ -2760,8 +2841,11 @@ MegaDelayProcessor::QuickStateSnapshot MegaDelayProcessor::captureQuickStateSnap
 {
     QuickStateSnapshot snap;
     snap.valid = true;
-    // apvts.copyState() already returns an independent deep copy (U1: remove redundant .createCopy()).
-    snap.params = const_cast<juce::AudioProcessorValueTreeState&> (apvts).copyState();
+    // apvts.copyState() already returns an independent deep copy (guarded against concurrent setStateInformation).
+    {
+        const juce::ScopedLock treeSl (stateTreeLock);
+        snap.params = const_cast<juce::AudioProcessorValueTreeState&> (apvts).copyState();
+    }
     snap.compareSlot = activeCompareSlot.load (std::memory_order_acquire);
     snap.programIndex = currentProgramIndex.load (std::memory_order_acquire);
     snap.rigIndex = activeRigIndex.load (std::memory_order_acquire);
@@ -3223,7 +3307,7 @@ MegaDelayProcessor::TapStripClipboard MegaDelayProcessor::captureTapStripData (i
     if (capturePluginState)
     {
         const auto& slot = taps[static_cast<size_t> (tapIndex)].getSlot();
-        if (slot.hasInstance())
+        if (slot.hasInstance() || slot.isMissing())
         {
             if (slot.getState (data.pluginDesc, data.pluginState))
                 data.hasPlugin = true;

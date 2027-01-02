@@ -1634,7 +1634,8 @@ int main (int argc, char** argv)
         { "testV114ProductionReadinessAndDspPolish", testV114ProductionReadinessAndDspPolish },
         { "testCurated64EraRigsAndLazyBuffersAndThreeViews", testCurated64EraRigsAndLazyBuffersAndThreeViews },
         { "testV201AuditHardening", testV201AuditHardening },
-        { "testV202PerfAndParityFixes", testV202PerfAndParityFixes }
+        { "testV202PerfAndParityFixes", testV202PerfAndParityFixes },
+        { "testProduction10kReadiness", testProduction10kReadiness }
     };
     for (const auto& t : kTests)
         invokeRegisteredTest (t.name, t.fn);

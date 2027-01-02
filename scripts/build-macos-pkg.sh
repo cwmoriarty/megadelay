@@ -5,8 +5,8 @@
 #   ./scripts/build-macos-pkg.sh <artefacts_or_zip> <version> <output_pkg>
 #
 # Examples:
-#   ./scripts/build-macos-pkg.sh dist/MegaDelay-1.8.2-macos_universal.zip 1.8.2 dist/MegaDelay-1.8.2-macos_universal.pkg
-#   ./scripts/build-macos-pkg.sh build/MegaDelay_artefacts/Release 1.8.2 dist/MegaDelay-1.8.2-macos_universal.pkg
+#   ./scripts/build-macos-pkg.sh dist/MegaDelay-2.0.1-macos_universal.zip 2.0.1 dist/MegaDelay-2.0.1-macos_universal.pkg
+#   ./scripts/build-macos-pkg.sh build/MegaDelay_artefacts/Release 2.0.1 dist/MegaDelay-2.0.1-macos_universal.pkg
 #
 # Signing & Notarization:
 #   Reads ~/Documents/dev/AppleKeys/apple-signing.env (or APPLE_KEYS_DIR) by default.
@@ -152,6 +152,17 @@ fi
 
 build_nonreloc_pkg "${APP_SRC}" "com.cwmoriarty.MegaDelay.standalone" "/Applications" "${COMP_DIR}/MegaDelay-Standalone.pkg"
 
+# Always install LICENSE & THIRD_PARTY_NOTICES.md to disk for AGPLv3/MIT compliance
+DOCS_STAGE="${TMP_DIR}/pkgroot_docs"
+mkdir -p "${DOCS_STAGE}"
+if [[ -f "${REPO_ROOT}/LICENSE" ]]; then cp "${REPO_ROOT}/LICENSE" "${DOCS_STAGE}/"; fi
+if [[ -f "${REPO_ROOT}/THIRD_PARTY_NOTICES.md" ]]; then cp "${REPO_ROOT}/THIRD_PARTY_NOTICES.md" "${DOCS_STAGE}/"; fi
+pkgbuild --root "${DOCS_STAGE}" \
+  --identifier "com.cwmoriarty.MegaDelay.docs" \
+  --version "${VERSION}" \
+  --install-location "/Library/Application Support/CWMFX/MegaDelay" \
+  "${COMP_DIR}/MegaDelay-Docs.pkg"
+
 CLAP_LINE=""
 CLAP_CHOICE=""
 CLAP_PKGREF=""
@@ -189,6 +200,7 @@ ${LICENSE_XML}
     <line choice="choice_au" />
 ${CLAP_LINE}
     <line choice="choice_standalone" />
+    <line choice="choice_docs" />
   </choices-outline>
   <choice id="choice_vst3" title="VST3 Plugin" description="Installs MegaDelay MD-1.vst3 into /Library/Audio/Plug-Ins/VST3.">
     <pkg-ref id="com.cwmoriarty.MegaDelay.vst3" />
@@ -200,10 +212,14 @@ ${CLAP_CHOICE}
   <choice id="choice_standalone" title="Standalone App" description="Installs MegaDelay MD-1.app into /Applications.">
     <pkg-ref id="com.cwmoriarty.MegaDelay.standalone" />
   </choice>
+  <choice id="choice_docs" title="Licenses &amp; Notices" visible="false" enabled="false" selected="true">
+    <pkg-ref id="com.cwmoriarty.MegaDelay.docs" />
+  </choice>
   <pkg-ref id="com.cwmoriarty.MegaDelay.vst3" version="${VERSION}">MegaDelay-VST3.pkg</pkg-ref>
   <pkg-ref id="com.cwmoriarty.MegaDelay.au" version="${VERSION}">MegaDelay-AU.pkg</pkg-ref>
 ${CLAP_PKGREF}
   <pkg-ref id="com.cwmoriarty.MegaDelay.standalone" version="${VERSION}">MegaDelay-Standalone.pkg</pkg-ref>
+  <pkg-ref id="com.cwmoriarty.MegaDelay.docs" version="${VERSION}">MegaDelay-Docs.pkg</pkg-ref>
 </installer-gui-script>
 EOF
 

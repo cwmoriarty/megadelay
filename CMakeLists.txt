@@ -62,7 +62,9 @@ juce_add_plugin(MegaDelay
     PLUGIN_CODE Mdly
     DESCRIPTION "MegaDelay MD-1 - Multi-tap delay with per-tap VST3/AU/CLAP hosting"
     COMPANY_NAME "CWMFX"
+    COMPANY_COPYRIGHT "Copyright (c) 2025-2026 Christopher Moriarty (CWMFX)"
     COMPANY_WEBSITE "https://megadelay.com"
+    COMPANY_EMAIL "support@megadelay.com"
     BUNDLE_ID "com.cwmoriarty.MegaDelay"
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT TRUE
@@ -127,6 +129,7 @@ target_include_directories(MegaDelay PRIVATE
 add_dependencies(MegaDelay MegaDelayBuildStamp)
 
 target_compile_definitions(MegaDelay PRIVATE
+    MEGADELAY_VERSION_STRING="${PROJECT_VERSION}"
     JUCE_PLUGINHOST_VST3=1
     JUCE_PLUGINHOST_VST=0
     JUCE_WEB_BROWSER=0
@@ -144,6 +147,9 @@ target_link_libraries(MegaDelay PRIVATE
 if(NOT MSVC)
     # Safe IEEE-754 optimizations: keeps NaN/Inf checks (std::isfinite) intact while enabling hardware sqrt/fma/vectorization
     target_compile_options(MegaDelay PRIVATE $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:-fno-math-errno -fno-trapping-math>)
+    if(NOT APPLE)
+        target_compile_options(MegaDelay PRIVATE $<$<CONFIG:Release>:-ffunction-sections -fdata-sections>)
+    endif()
 endif()
 
 juce_add_console_app(MegaDelayScanner PRODUCT_NAME "MegaDelayScanner")
@@ -154,6 +160,7 @@ if(MEGADELAY_BUILD_CLAP)
 endif()
 target_include_directories(MegaDelayScanner PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_definitions(MegaDelayScanner PRIVATE
+    MEGADELAY_VERSION_STRING="${PROJECT_VERSION}"
     JUCE_PLUGINHOST_VST3=1
     JUCE_PLUGINHOST_AU=$<BOOL:${MEGADELAY_PLUGINHOST_AU}>
     JUCE_PLUGINHOST_VST=0
@@ -162,10 +169,18 @@ target_compile_definitions(MegaDelayScanner PRIVATE
     JUCE_VST3_CAN_REPLACE_VST2=0
 )
 target_link_libraries(MegaDelayScanner PRIVATE
-    juce::juce_audio_utils
+    juce::juce_audio_processors
     juce::juce_recommended_config_flags
+    juce::juce_recommended_lto_flags
     juce::juce_recommended_warning_flags
 )
+if(APPLE)
+    target_link_libraries(MegaDelayScanner PRIVATE "-framework CoreAudioKit")
+    target_link_options(MegaDelayScanner PRIVATE $<$<CONFIG:Release>:-Wl,-dead_strip>)
+elseif(NOT MSVC)
+    target_compile_options(MegaDelayScanner PRIVATE $<$<CONFIG:Release>:-ffunction-sections -fdata-sections>)
+    target_link_options(MegaDelayScanner PRIVATE $<$<CONFIG:Release>:-Wl,--gc-sections>)
+endif()
 
 function(megadelay_stage_scanner target_name dest_dir_expr)
     if(TARGET ${target_name})
@@ -202,6 +217,7 @@ target_sources(MegaDelayTests PRIVATE
 )
 target_include_directories(MegaDelayTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_definitions(MegaDelayTests PRIVATE
+    MEGADELAY_VERSION_STRING="${PROJECT_VERSION}"
     JUCE_PLUGINHOST_VST3=1
     JUCE_PLUGINHOST_AU=$<BOOL:${MEGADELAY_PLUGINHOST_AU}>
     JUCE_PLUGINHOST_VST=0
@@ -216,6 +232,9 @@ target_link_libraries(MegaDelayTests PRIVATE
     juce::juce_recommended_config_flags
 )
 if(MSVC)
+    target_compile_options(MegaDelayTests PRIVATE /wd4005)
     target_link_options(MegaDelayTests PRIVATE /STACK:8388608)
+else()
+    target_compile_options(MegaDelayTests PRIVATE -Wno-macro-redefined)
 endif()
 megadelay_stage_scanner(MegaDelayTests "$<TARGET_FILE_DIR:MegaDelayTests>")

@@ -59,7 +59,7 @@ constexpr UiThemePalette kLightPalette
     0xff49504c, // ledCollar
     0xff171c19, // textPrimary (Braun charcoal ink)
     0xff46504b, // textSecond
-    0xff66706b, // textMuted
+    0xff4f5954, // textMuted (WCAG AA contrast on aluminum)
     0xff2d6a4f, // accentGreen (milkweed light)
     0xff23533d, // accentHover
     0xffffffff, // accentInk
@@ -239,6 +239,7 @@ void configureActionButton (juce::TextButton& btn)
 void configureLinearSlider (juce::Slider& s, juce::Slider::SliderStyle style, int tbWidth, int tbHeight)
 {
     s.setSliderStyle (style);
+    s.setScrollWheelEnabled (false);
     s.setTextBoxStyle (style == juce::Slider::LinearVertical ? juce::Slider::TextBoxBelow : juce::Slider::TextBoxRight,
                        false, tbWidth, tbHeight);
     s.setColour (juce::Slider::trackColourId, juce::Colour (kAccentGreen));
@@ -1148,9 +1149,10 @@ void MegaDelayEditor::IoPeakMeter::updatePeaks (float inL, float inR, float outL
 
         if (pk >= 0.96f)
         {
-            if (clipTicks[i] == 0)
+            if (clipTicks[i] == 0 || ! clipLatched[i])
                 changed = true;
             clipTicks[i] = 36;
+            clipLatched[i] = true;
         }
         else if (clipTicks[i] > 0)
         {
@@ -1160,6 +1162,15 @@ void MegaDelayEditor::IoPeakMeter::updatePeaks (float inL, float inR, float outL
     }
     if (changed)
         repaint();
+}
+
+void MegaDelayEditor::IoPeakMeter::mouseDown (const juce::MouseEvent&)
+{
+    clipLatched.fill (false);
+    clipTicks.fill (0);
+    holdNorm.fill (0.0f);
+    holdTicks.fill (0);
+    repaint();
 }
 
 void MegaDelayEditor::IoPeakMeter::paint (juce::Graphics& g)
@@ -1215,12 +1226,12 @@ void MegaDelayEditor::IoPeakMeter::paint (juce::Graphics& g)
             const float sy = barTop + barH - static_cast<float> (s + 1) * segH - static_cast<float> (s) * segGap;
             const bool isTop = (s == numSegs - 1);
             const bool isHot = (s >= numSegs - (compact ? 2 : 3) && ! isTop);
-            const bool on = (s < litSegs) || (s == holdSeg) || (isTop && clipTicks[ch] > 0);
+            const bool on = (s < litSegs) || (s == holdSeg) || (isTop && (clipTicks[ch] > 0 || clipLatched[ch]));
             if (on)
             {
                 const juce::Colour c = isTop ? juce::Colour (kDangerRed)
                                              : (isHot ? juce::Colour (kSoloAmber) : juce::Colour (kVfdAccent));
-                g.setColour (c.withAlpha (s < litSegs || (isTop && clipTicks[ch] > 0) ? 0.95f : 0.72f));
+                g.setColour (c.withAlpha (s < litSegs || (isTop && (clipTicks[ch] > 0 || clipLatched[ch])) ? 0.95f : 0.72f));
             }
             else
             {

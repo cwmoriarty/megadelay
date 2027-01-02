@@ -3,9 +3,9 @@ name: Tests
 on:
   push:
     branches: [main]
-    paths: ['src/**', 'CMakeLists.txt', '.github/workflows/test.yml']
+    paths: ['src/**', 'CMakeLists.txt', 'cmake/**', 'scripts/**', 'entitlements/**', '.github/workflows/test.yml']
   pull_request:
-    paths: ['src/**', 'CMakeLists.txt', '.github/workflows/test.yml']
+    paths: ['src/**', 'CMakeLists.txt', 'cmake/**', 'scripts/**', 'entitlements/**', '.github/workflows/test.yml']
 
 permissions:
   contents: read
@@ -40,7 +40,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ~/clap-juce-extensions
-          key: clap-juce-ext-${{ env.CLAP_JUCE_EXT_COMMIT }}
+          key: clap-juce-ext-${{ runner.os }}-${{ env.CLAP_JUCE_EXT_COMMIT }}
 
       - name: Clone clap-juce-extensions
         if: steps.cache-clap.outputs.cache-hit != 'true'
@@ -70,7 +70,7 @@ jobs:
             -DCLAP_JUCE_EXT_DIR="$HOME/clap-juce-extensions" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-          cmake --build build --config Release --target MegaDelayTests MegaDelay_VST3 MegaDelay_AU MegaDelay_CLAP --parallel
+          cmake --build build --config Release --target MegaDelayTests MegaDelay_VST3 MegaDelay_AU MegaDelay_CLAP MegaDelay_Standalone --parallel
           ccache --show-stats
 
       - name: Run headless tests
@@ -146,7 +146,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}/clap-juce-extensions
-          key: clap-juce-ext-${{ env.CLAP_JUCE_EXT_COMMIT }}
+          key: clap-juce-ext-${{ runner.os }}-${{ env.CLAP_JUCE_EXT_COMMIT }}
 
       - name: Clone clap-juce-extensions
         if: steps.cache-clap-win.outputs.cache-hit != 'true'
@@ -168,7 +168,7 @@ jobs:
           $clapDir = ("${{ runner.temp }}/clap-juce-extensions" -replace '\\', '/')
           cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCLAP_JUCE_EXT_DIR=$clapDir"
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          cmake --build build --config Release --target MegaDelayTests MegaDelay_VST3 MegaDelay_CLAP --parallel
+          cmake --build build --config Release --target MegaDelayTests MegaDelay_VST3 MegaDelay_CLAP MegaDelay_Standalone --parallel
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: Run headless tests
@@ -213,7 +213,7 @@ jobs:
 
   linux_tests:
     name: Build, test & VST3/CLAP validation (Linux x64)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v6
 
@@ -244,7 +244,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ~/clap-juce-extensions
-          key: clap-juce-ext-${{ env.CLAP_JUCE_EXT_COMMIT }}
+          key: clap-juce-ext-${{ runner.os }}-${{ env.CLAP_JUCE_EXT_COMMIT }}
 
       - name: Clone clap-juce-extensions
         if: steps.cache-clap-lin.outputs.cache-hit != 'true'
@@ -270,7 +270,7 @@ jobs:
             -DCLAP_JUCE_EXT_DIR="$HOME/clap-juce-extensions" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-          cmake --build build --config Release --target MegaDelayTests MegaDelay_VST3 MegaDelay_CLAP --parallel
+          cmake --build build --config Release --target MegaDelayTests MegaDelay_VST3 MegaDelay_CLAP MegaDelay_Standalone --parallel
           ccache --show-stats
 
       - name: Run headless tests under Xvfb

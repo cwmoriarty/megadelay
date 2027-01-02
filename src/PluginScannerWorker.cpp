@@ -1,4 +1,4 @@
-#include <juce_audio_utils/juce_audio_utils.h>
+#include <juce_audio_processors/juce_audio_processors.h>
 #include "ProcessorHelpers.h"
 #if HAS_CLAP_JUCE_EXTENSIONS
  #include "ClapHostFormat.h"
@@ -70,6 +70,7 @@ int main (int argc, char* argv[])
     bool testHang = false;
     int testHangMs = 30000;
     bool testEchoDummy = false;
+    bool healthCheck = false;
     juce::String dummyName = "DummyOutOfProcessFX";
 
     for (int i = 0; i < args.size(); ++i)
@@ -78,6 +79,10 @@ int main (int argc, char* argv[])
         if (a == "--out" && i + 1 < args.size())
         {
             outFile = juce::File (args[++i]);
+        }
+        else if (a == "--health-check")
+        {
+            healthCheck = true;
         }
         else if (a == "--scan" && i + 2 < args.size())
         {
@@ -105,6 +110,12 @@ int main (int argc, char* argv[])
             if (i + 1 < args.size() && ! args[i + 1].startsWith ("--"))
                 dummyName = args[++i];
         }
+    }
+
+    if (healthCheck)
+    {
+        juce::OwnedArray<juce::PluginDescription> empty;
+        return writeResultsXml (outFile, empty) ? 0 : 2;
     }
 
     if (testCrash)
@@ -153,6 +164,10 @@ int main (int argc, char* argv[])
         return writeResultsXml (outFile, empty) ? 0 : 2;
     }
 
+   #if JUCE_MAC
+    // Prevent bouncing macOS Dock icons for each out-of-process plugin scan.
+    juce::Process::setDockIconVisible (false);
+   #endif
     juce::ScopedJuceInitialiser_GUI juceInit;
 
     juce::AudioPluginFormatManager formatManager;

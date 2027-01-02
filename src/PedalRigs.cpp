@@ -344,7 +344,7 @@ std::vector<RigDefinition> buildAllRigs()
         {
             { "fbAllTaps", 0.0f }, { "fbComp", 1.0f },
             { "preampModel", 2.0f }, { "dacModel", 2.0f }, { "companderOn", 1.0f }, { "bbdStages", 2.0f },
-            { "tap0subdiv", 8.0f }, { "tap1subdiv", 8.0f },
+            { "tap0subdiv", 8.0f }, { "tap1subdiv", 7.0f },
             { "tap0pan", -0.18f }, { "tap1pan", 0.18f }, { "tap*loCut", 115.0f }
         },
         { "Custom", "%", 0.35f, { { "tap*hiCut", 1900.0f, 6200.0f, 1.6f, false }, { "tiltEqDb", -4.5f, 2.5f, 1.0f, false } } },
@@ -593,7 +593,7 @@ std::vector<RigDefinition> buildAllRigs()
             { "fbAllTaps", 0.0f }, { "fbComp", 1.0f },
             { "preampModel", 0.0f }, { "dacModel", 3.0f },
             { "microLoopMs", 95.0f },
-            { "tap0subdiv", 8.0f }, { "tap1subdiv", 8.0f },
+            { "tap0subdiv", 8.0f }, { "tap1subdiv", 7.0f },
             { "tap0pan", -0.18f }, { "tap1pan", 0.18f }, { "tap*loCut", 85.0f }
         },
         { "Hold", "%", 0.22f, { { "microLoopMix", 0.0f, 0.78f, 1.1f, false }, { "microLoopMs", 28.0f, 150.0f, 1.3f, false } } },
@@ -744,7 +744,7 @@ std::vector<RigDefinition> buildAllRigs()
         "Modern", 0, 2, 390.0f, 0.48f, 0.45f,
         {
             { "fbAllTaps", 0.0f }, { "fbComp", 1.0f },
-            { "preampModel", 2.0f }, { "dacModel", 5.0f },
+            { "preampModel", 2.0f }, { "dacModel", 8.0f },
             { "dualPtChaos", 0.24f },
             { "clockModWave", 1.0f }, { "clockModStereoPhase", 65.0f },
             { "tap0subdiv", 8.0f }, { "tap1subdiv", 7.0f },
@@ -887,7 +887,7 @@ std::vector<RigDefinition> buildAllRigs()
             { "fbAllTaps", 0.0f }, { "fbComp", 1.0f },
             { "preampModel", 0.0f }, { "dacModel", 0.0f },
             { "clockModWave", 1.0f }, { "clockModRate", 0.85f }, { "clockModDepth", 0.14f },
-            { "tap0subdiv", 8.0f }, { "tap1subdiv", 8.0f },
+            { "tap0subdiv", 8.0f }, { "tap1subdiv", 7.0f },
             { "tap0pan", -0.22f }, { "tap1pan", 0.22f },
             { "tap*loCut", 90.0f }, { "tap*hiCut", 12500.0f }
         },

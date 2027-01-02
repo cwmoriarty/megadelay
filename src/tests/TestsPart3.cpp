@@ -3877,5 +3877,336 @@ void testV202PerfAndParityFixes()
     }
 }
 
+void testProduction10kReadiness()
+{
+    juce::MidiBuffer midi;
+
+    // 1. Multi-sample-rate (44.1..192 kHz) & odd block sizes (1, 7, 13, 37, 512, 2048) + delayOff zero-comb guarantee
+    {
+        for (double sr : { 44100.0, 48000.0, 96000.0, 192000.0 })
+        {
+            auto runDelayOff = [&] (float fb) -> std::vector<float>
+            {
+                MegaDelayProcessor p;
+                p.prepareToPlay (sr, 2048);
+                p.setActiveTapCount (2);
+                setBoolParam (p, "delayOff", true);
+                setFloatParam (p, "feedback", fb);
+                setFloatParam (p, "mix", 1.0f);
+                setBoolParam (p, "killDry", true);
+                setBoolParam (p, "tap0on", true);
+                setFloatParam (p, "tap0gain", 1.0f);
+
+                std::vector<float> out;
+                juce::AudioBuffer<float> imp (2, 128);
+                imp.clear();
+                imp.setSample (0, 0, 0.8f);
+                imp.setSample (1, 0, 0.8f);
+                p.processBlock (imp, midi);
+                for (int s = 0; s < 128; ++s) out.push_back (imp.getSample (0, s));
+
+                for (int bs : { 1, 7, 13, 37, 512, 2048 })
+                {
+                    juce::AudioBuffer<float> buf (2, bs);
+                    buf.clear();
+                    p.processBlock (buf, midi);
+                    for (int s = 0; s < bs; ++s) out.push_back (buf.getSample (0, s));
+                }
+                return out;
+            };
+
+            const auto yFb0  = runDelayOff (0.0f);
+            const auto yFb90 = runDelayOff (0.90f);
+            EXPECT_TRUE (yFb0.size() == yFb90.size());
+            float maxDiff = 0.0f;
+            bool finite = true;
+            for (size_t i = 0; i < yFb0.size(); ++i)
+            {
+                if (! std::isfinite (yFb0[i]) || ! std::isfinite (yFb90[i])) finite = false;
+                maxDiff = juce::jmax (maxDiff, std::abs (yFb0[i] - yFb90[i]));
+            }
+            EXPECT_TRUE (finite);
+            EXPECT_TRUE (maxDiff < 1.0e-6f);
+        }
+    }
+
+    // 2. Mono 1->1 layout preserves wet signal in Dry+-Wet (wetPhaseMode == 2, Rigs 40 & 61)
+    {
+        MegaDelayProcessor p;
+        juce::AudioProcessor::BusesLayout monoLayout;
+        monoLayout.inputBuses.add (juce::AudioChannelSet::mono());
+        monoLayout.inputBuses.add (juce::AudioChannelSet::disabled());
+        monoLayout.outputBuses.add (juce::AudioChannelSet::mono());
+        EXPECT_TRUE (p.setBusesLayout (monoLayout));
+        p.prepareToPlay (48000.0, 128);
+        p.setActiveTapCount (1);
+        setFloatParam (p, "timeMs", 20.0f);
+        setChoiceParam (p, "tap0subdiv", 8); // 1/4 = 20 ms = 960 samples
+        setFloatParam (p, "mix", 1.0f);
+        setBoolParam (p, "killDry", true);
+        setChoiceParam (p, "wetPhaseMode", 2); // Dry+-Wet
+        setBoolParam (p, "tap0on", true);
+        setFloatParam (p, "tap0gain", 1.0f);
+
+        float wetPeak = 0.0f;
+        juce::AudioBuffer<float> monoBuf (1, 128);
+        for (int b = 0; b < 14; ++b)
+        {
+            monoBuf.clear();
+            if (b == 0)
+                for (int s = 0; s < 16; ++s)
+                    monoBuf.setSample (0, s, 0.7f);
+            p.processBlock (monoBuf, midi);
+            if (b >= 6)
+                wetPeak = juce::jmax (wetPeak, monoBuf.getMagnitude (0, 128));
+        }
+        EXPECT_TRUE (wetPeak > 0.15f);
+    }
+
+    // 3. Offline bounce (isNonRealtime()) advances Rig Macros sample-clocked without wall-clock Timer
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (48000.0, 128);
+        p.loadPedalRig (15); // Tube 24dB Ladder (macro 1 = Cutoff -> tap*hiCut)
+        p.setNonRealtime (true);
+        setFloatParam (p, "rigMacro1", 0.05f);
+        juce::AudioBuffer<float> buf (2, 128);
+        buf.clear();
+        p.processBlock (buf, midi);
+        const float loCut = getRawParam (p, "tap0hiCut");
+
+        setFloatParam (p, "rigMacro1", 0.95f);
+        buf.clear();
+        p.processBlock (buf, midi);
+        const float hiCut = getRawParam (p, "tap0hiCut");
+        EXPECT_TRUE (hiCut > loCut + 4000.0f);
+    }
+
+    // 4. Click-free Half-Speed Blur across multiple 360 ms wrap boundaries
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (48000.0, 128);
+        p.setActiveTapCount (1);
+        setFloatParam (p, "timeMs", 20.0f);
+        setChoiceParam (p, "tap0subdiv", 8);
+        setFloatParam (p, "mix", 1.0f);
+        setBoolParam (p, "killDry", true);
+        setFloatParam (p, "halfSpeedBlur", 0.85f);
+        p.ensureActiveLazyBuffersOffThread();
+
+        juce::AudioBuffer<float> buf (2, 128);
+        float maxStepDiff = 0.0f;
+        float prevL = 0.0f;
+        bool finite = true;
+        for (int b = 0; b < 380; ++b) // ~1.01 seconds (> 2 wrap cycles)
+        {
+            for (int s = 0; s < 128; ++s)
+            {
+                const float x = 0.35f * std::sin (2.0f * juce::MathConstants<float>::pi * 220.0f * static_cast<float> (b * 128 + s) / 48000.0f);
+                buf.setSample (0, s, x);
+                buf.setSample (1, s, x);
+            }
+            p.processBlock (buf, midi);
+            for (int s = 0; s < 128; ++s)
+            {
+                const float v = buf.getSample (0, s);
+                if (! std::isfinite (v)) finite = false;
+                if (b > 20)
+                    maxStepDiff = juce::jmax (maxStepDiff, std::abs (v - prevL));
+                prevL = v;
+            }
+        }
+        EXPECT_TRUE (finite);
+        EXPECT_TRUE (maxStepDiff < 0.35f);
+    }
+
+    // 5. Security & Host Resilience: XML depth cap, identifier path safety, OffsetPlayHead, exception safety, scanner health, post-release safety
+    {
+        // 5a. Deep XML nesting DoS rejected (> 64 levels)
+        juce::String deepXml;
+        for (int i = 0; i < 120; ++i) deepXml << "<a>";
+        for (int i = 0; i < 120; ++i) deepXml << "</a>";
+        EXPECT_TRUE (parseXmlStringSafely (deepXml) == nullptr);
+        EXPECT_TRUE (parseXmlStringSafely ("<MegaDelayState><Params><PARAM id=\"mix\" value=\"0.5\"/></Params></MegaDelayState>") != nullptr);
+
+        // 5b. Parent folder named "MegaDelay" must NOT block unrelated third-party plugins
+        EXPECT_TRUE (! isMegaDelayPluginIdentifier ("/Users/MegaDelayFan/VST3/ValhallaDelay.vst3"));
+        EXPECT_TRUE (isMegaDelayPluginIdentifier ("/Library/Audio/Plug-Ins/VST3/MegaDelay MD-1.vst3"));
+        EXPECT_TRUE (isMegaDelayPluginIdentifier ("com.cwmoriarty.MegaDelay"));
+
+        // 5c. OffsetPlayHead advances timeInSamples across 128-sample chunks + exception-throwing plugin never crashes DAW
+        class OffsetAndThrowPlugin final : public juce::AudioPluginInstance
+        {
+        public:
+            OffsetAndThrowPlugin()
+                : AudioPluginInstance (BusesProperties()
+                                           .withInput ("Input", juce::AudioChannelSet::stereo(), true)
+                                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true))
+            {}
+            const juce::String getName() const override { return "OffsetAndThrowPlugin"; }
+            void fillInPluginDescription (juce::PluginDescription& d) const override
+            {
+                d.name = "OffsetAndThrowPlugin";
+                d.pluginFormatName = "Internal";
+                d.fileOrIdentifier = "OffsetAndThrowPlugin";
+                d.numInputChannels = 2;
+                d.numOutputChannels = 2;
+            }
+            void prepareToPlay (double, int) override {}
+            void releaseResources() override {}
+            void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override
+            {
+                if (throwOnProcess)
+                    throw std::runtime_error ("Simulated buggy plugin process exception");
+                if (auto* ph = getPlayHead())
+                    if (auto pos = ph->getPosition())
+                        if (auto s = pos->getTimeInSamples(); s.hasValue())
+                            observedSamples.push_back (*s);
+            }
+            double getTailLengthSeconds() const override { return 0.0; }
+            bool acceptsMidi() const override { return false; }
+            bool producesMidi() const override { return false; }
+            juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+            bool hasEditor() const override { return false; }
+            int getNumPrograms() override { return 1; }
+            int getCurrentProgram() override { return 0; }
+            void setCurrentProgram (int) override {}
+            const juce::String getProgramName (int) override { return {}; }
+            void changeProgramName (int, const juce::String&) override {}
+            void getStateInformation (juce::MemoryBlock&) override
+            {
+                if (throwOnState)
+                    throw std::runtime_error ("Simulated buggy plugin state exception");
+            }
+            void setStateInformation (const void*, int) override {}
+
+            std::vector<int64_t> observedSamples;
+            bool throwOnProcess = false;
+            bool throwOnState = false;
+        };
+
+        struct BasePlayHead final : juce::AudioPlayHead
+        {
+            juce::Optional<PositionInfo> getPosition() const override
+            {
+                PositionInfo info;
+                info.setIsPlaying (true);
+                info.setBpm (120.0);
+                info.setTimeInSamples (1000);
+                info.setTimeInSeconds (1000.0 / 48000.0);
+                info.setPpqPosition (1.0);
+                return info;
+            }
+        } basePh;
+
+        MegaDelayProcessor p;
+        p.prepareToPlay (48000.0, 512);
+        p.setPlayHead (&basePh);
+        p.setActiveTapCount (1);
+        setFloatParam (p, "timeMs", 10.0f);
+        setFloatParam (p, "mix", 1.0f);
+        setBoolParam (p, "tap0on", true);
+        setFloatParam (p, "tap0gain", 1.0f);
+
+        auto plug = std::make_unique<OffsetAndThrowPlugin>();
+        auto* rawPlug = plug.get();
+        juce::PluginDescription pd;
+        plug->fillInPluginDescription (pd);
+        EXPECT_TRUE (p.getGlobalSlot (MegaDelayProcessor::kGlobalSlotMasterWet).loadPluginInstance (
+            std::move (plug), pd, 48000.0, 128, &p.getDeletionPool()));
+
+        juce::AudioBuffer<float> bigBuf (2, 512);
+        bigBuf.clear();
+        p.processBlock (bigBuf, midi);
+        EXPECT_TRUE (rawPlug->observedSamples.size() == 4);
+        if (rawPlug->observedSamples.size() == 4)
+        {
+            EXPECT_TRUE (rawPlug->observedSamples[0] == 1000);
+            EXPECT_TRUE (rawPlug->observedSamples[1] == 1128);
+            EXPECT_TRUE (rawPlug->observedSamples[2] == 1256);
+            EXPECT_TRUE (rawPlug->observedSamples[3] == 1384);
+        }
+
+        // Buggy plugin throwing in processBlock & getStateInformation must be caught cleanly (no std::terminate!)
+        rawPlug->throwOnProcess = true;
+        rawPlug->throwOnState = true;
+        p.processBlock (bigBuf, midi);
+        juce::MemoryBlock state;
+        p.getStateInformation (state);
+        EXPECT_TRUE (state.getSize() > 0);
+        rawPlug->throwOnProcess = false;
+
+        // Post-releaseResources() processBlock must not crash or invoke released plugins
+        p.releaseResources();
+        const size_t beforeReleaseCalls = rawPlug->observedSamples.size();
+        p.processBlock (bigBuf, midi);
+        EXPECT_TRUE (rawPlug->observedSamples.size() == beforeReleaseCalls);
+        p.setPlayHead (nullptr);
+
+        // 5d. MegaDelayScanner --health-check probe passes
+        juce::String healthErr;
+        EXPECT_TRUE (megadelay::oop::checkScannerHelperHealth (&healthErr));
+    }
+
+    // 6. UX Guarantees: Faceplate TIME double-click default == 500.0 & "0.5 s" parsing, ToneModView scroll-wheel disabled, About diagnostics
+    {
+        MegaDelayProcessor p;
+        p.prepareToPlay (48000.0, 128);
+        p.loadPedalRig (0);
+        MegaDelayEditor ed (p);
+        ed.setMainView (MegaDelayEditor::MainView::Faceplate);
+
+        juce::Slider* timeKnob = nullptr;
+        std::function<void (juce::Component&)> findTimeKnob = [&] (juce::Component& c)
+        {
+            if (auto* s = dynamic_cast<juce::Slider*> (&c))
+                if (s->getProperties()["clapParamId"].toString() == "timeMs"
+                    && s->getSliderStyle() == juce::Slider::RotaryHorizontalVerticalDrag)
+                    timeKnob = s;
+            for (int i = 0; i < c.getNumChildComponents(); ++i)
+                findTimeKnob (*c.getChildComponent (i));
+        };
+        findTimeKnob (ed);
+        EXPECT_TRUE (timeKnob != nullptr);
+        if (timeKnob != nullptr)
+        {
+            EXPECT_TRUE (timeKnob->isDoubleClickReturnEnabled());
+            EXPECT_NEAR (timeKnob->getDoubleClickReturnValue(), 500.0, 0.1);
+            EXPECT_NEAR (timeKnob->getValueFromText ("0.5 s"), 500.0, 0.1);
+            EXPECT_TRUE (! timeKnob->isScrollWheelEnabled());
+        }
+
+        // All Tone & Mod sliders must disable scroll-wheel hijacking
+        ed.setMainView (MegaDelayEditor::MainView::ToneAndMod);
+        int checkedSliders = 0;
+        bool allScrollWheelDisabled = true;
+        std::function<void (juce::Component&)> checkScrollWheel = [&] (juce::Component& c)
+        {
+            if (auto* s = dynamic_cast<juce::Slider*> (&c))
+            {
+                ++checkedSliders;
+                if (s->isScrollWheelEnabled())
+                    allScrollWheelDisabled = false;
+            }
+            for (int i = 0; i < c.getNumChildComponents(); ++i)
+                checkScrollWheel (*c.getChildComponent (i));
+        };
+        checkScrollWheel (ed);
+        EXPECT_TRUE (checkedSliders > 20);
+        EXPECT_TRUE (allScrollWheelDisabled);
+
+        // AboutCallout includes Copy Diagnostics button
+        auto about = ed.createAboutCalloutForTest();
+        EXPECT_TRUE (about != nullptr);
+        if (about != nullptr)
+        {
+            juce::StringArray lbls, btns;
+            collectLabelsAndCheckControlsRecursive (*about, true, lbls, btns);
+            EXPECT_TRUE (btns.contains ("Copy Diagnostics"));
+        }
+    }
+}
+
+
 
 

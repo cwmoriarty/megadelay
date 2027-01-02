@@ -116,7 +116,15 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
     addAndMakeVisible (timeSlider);
     timeAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "timeMs", timeSlider);
     timeSlider.textFromValueFunction = [] (double val) { return juce::String (val, 1) + " MS"; };
-    timeSlider.valueFromTextFunction = [] (const juce::String& t) { return t.toUpperCase().trimCharactersAtEnd ("MS ").getDoubleValue(); };
+    timeSlider.valueFromTextFunction = [] (const juce::String& t)
+    {
+        auto s = t.trim().toLowerCase();
+        const bool isSec = s.endsWith ("s") && ! s.endsWith ("ms");
+        const double v = s.trimCharactersAtEnd ("ms ").getDoubleValue();
+        return juce::jlimit (1.0, 9000.0, isSec ? (v * 1000.0) : v);
+    };
+    if (auto* p = apvts.getParameter ("timeMs"))
+        timeSlider.setDoubleClickReturnValue (true, p->convertFrom0to1 (p->getDefaultValue()));
     timeSlider.updateText();
 
     configureActionButton (serialModeBtn);
@@ -151,6 +159,8 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
         timeline.refresh();
         routingDiagram.refresh();
     };
+    if (auto* p = apvts.getParameter ("feedback"))
+        feedbackSlider.setDoubleClickReturnValue (true, p->convertFrom0to1 (p->getDefaultValue()));
     feedbackSlider.updateText();
 
     configureSmallLabel (mixLabel, juce::Justification::centredLeft, 11.5f, juce::Colour (kTextSecond));
@@ -162,6 +172,8 @@ MegaDelayEditor::MegaDelayEditor (MegaDelayProcessor& ownerProcessor)
     mixAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, "mix", mixSlider);
     mixSlider.textFromValueFunction = [] (double val) { return juce::String (juce::roundToInt (val * 100.0)) + "%"; };
     mixSlider.valueFromTextFunction = [] (const juce::String& t) { return t.trimCharactersAtEnd ("%").getDoubleValue() * 0.01; };
+    if (auto* p = apvts.getParameter ("mix"))
+        mixSlider.setDoubleClickReturnValue (true, p->convertFrom0to1 (p->getDefaultValue()));
     mixSlider.updateText();
 
     configureToggleTextButton (killDryBtn);
@@ -1664,6 +1676,11 @@ bool MegaDelayEditor::keyPressed (const juce::KeyPress& key)
         showPresetBrowserCallout();
         return true;
     }
+    if (mods.isCommandDown() && ! mods.isShiftDown() && key.getKeyCode() == '0')
+    {
+        applyUiZoom (1.0f, true);
+        return true;
+    }
     return false;
 }
 
@@ -2257,31 +2274,37 @@ bool MegaDelayEditor::processDroppedFiles (const juce::StringArray& files, juce:
             if (! isPluginDropFile (f))
                 continue;
 
+            const bool isGlobal = (dropKind == FileDropKind::GlobalPlugin);
             juce::Component::SafePointer<MegaDelayEditor> safeEd (this);
-            juce::OwnedArray<juce::PluginDescription> found;
-            if (! proc.scanPluginFileSafely (f, found) || safeEd == nullptr || found.isEmpty() || found[0] == nullptr)
-                return false;
-
-            if (dropKind == FileDropKind::GlobalPlugin)
+            proc.scanPluginFileAsync (f, [safeEd, isGlobal, targetIdx] (bool ok, juce::Array<juce::PluginDescription> found, juce::String err)
             {
-                safeEd->closeGlobalHostWindow (targetIdx);
-                const bool ok = safeEd->proc.loadPluginOnGlobalSlot (targetIdx, *found[0]);
-                if (safeEd != nullptr)
+                if (safeEd == nullptr)
+                    return;
+                if (! ok || found.isEmpty())
                 {
+                    juce::AlertWindow::showMessageBoxAsync (
+                        juce::AlertWindow::WarningIcon,
+                        "Plugin Load Failed",
+                        err.isNotEmpty() ? err : "No compatible plugin found in dropped file.");
+                    return;
+                }
+                juce::String loadErr;
+                if (isGlobal)
+                {
+                    safeEd->closeGlobalHostWindow (targetIdx);
+                    if (! safeEd->proc.loadPluginOnGlobalSlot (targetIdx, found[0], &loadErr) && loadErr.isNotEmpty())
+                        juce::AlertWindow::showMessageBoxAsync (juce::AlertWindow::WarningIcon, "Plugin Load Failed", loadErr);
                     safeEd->toneModView.refreshLiveState();
                     safeEd->refreshModeRailState();
+                    return;
                 }
-                return ok;
-            }
-
-            safeEd->closeHostWindow (targetIdx);
-            const bool ok = safeEd->proc.loadPluginOnTap (targetIdx, *found[0]);
-            if (safeEd != nullptr)
-            {
+                safeEd->closeHostWindow (targetIdx);
+                if (! safeEd->proc.loadPluginOnTap (targetIdx, found[0], &loadErr) && loadErr.isNotEmpty())
+                    juce::AlertWindow::showMessageBoxAsync (juce::AlertWindow::WarningIcon, "Plugin Load Failed", loadErr);
                 safeEd->timeline.refresh();
                 safeEd->routingDiagram.refresh();
-            }
-            return ok;
+            });
+            return true;
         }
     }
 
